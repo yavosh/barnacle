@@ -35,6 +35,14 @@ pub(super) fn check_phase_masks(executable: &Path, miss: &str) -> io::Result<()>
     let lf_lf = change(b" >>\nstream\n", b">> stream\n\n");
     let two_extra = change(b" /Length 44 >>\nstream\n", b"/Length 44>>stream\r\n\n\n");
     let cr_retry = change(b" /Length 44 >>\nstream\n", b"/Length 46 >>stream\rX\n");
+    let direct_lengths: Vec<_> = (42..=46)
+        .map(|length| {
+            change(
+                b"44 >>\nstream\n",
+                format!("{length}\t>>\nstream\r").as_bytes(),
+            )
+        })
+        .collect();
     let attachment = b"Quarterly statement from accounting.";
     let hash = barnacle::hash_reader(attachment.as_slice())?;
     let hdb = db.join("attachment.hdb");
@@ -63,6 +71,9 @@ pub(super) fn check_phase_masks(executable: &Path, miss: &str) -> io::Result<()>
         check(&lf_lf)?;
         check(&two_extra)?;
         check(&cr_retry)?;
+        for pdf in &direct_lengths {
+            check(pdf)?;
+        }
     }
     fs::remove_file(hdb)?;
     fs::write(db.join("phase.cbc"), super::scalar::pdf_phase_mask())?;
@@ -74,15 +85,8 @@ pub(super) fn check_phase_masks(executable: &Path, miss: &str) -> io::Result<()>
     let lone_cr = change(b">>\nstream\n", b">>\nstream\r");
     let late_cr = change(b"32 >>\nstream\n", b"32 >>\nstream\r");
     let prefixed = [b" \n".as_slice(), &lone_cr].concat();
-    let direct = change(b"44 >>\nstream\n", b"44\t>>\nstream\r");
     let normal = [(4, 0), (1, 0), (2, 0), (2, 0)];
     let flagged = [(4, 0), (1, 0), (2, 128), (2, 128), (3, 128)];
-    let unknown = "stream: unsupported CBC PDF flags for this phase. ERROR\0";
-    let (direct_reply, direct_phases) = if miss == super::STOCK_MISS {
-        (miss, flagged.as_slice())
-    } else {
-        (unknown, &normal[..1])
-    };
     let retry = [(4, 0), (1, 0), (2, 64), (2, 64), (3, 64)];
     let mut log = File::open(root.path().join("clamd.log"))?;
     for (bytes, reply, phases) in [
@@ -106,8 +110,13 @@ pub(super) fn check_phase_masks(executable: &Path, miss: &str) -> io::Result<()>
             miss,
             &[(4, 2), (1, 2), (2, 130), (2, 130), (3, 130)],
         ),
-        (&direct, direct_reply, direct_phases),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        direct_lengths
+            .iter()
+            .map(|pdf| (pdf.as_slice(), miss, flagged.as_slice())),
+    ) {
         log.seek(SeekFrom::End(0))?;
         assert_eq!(
             super::unix_request(&socket, &super::stream_frame(bytes)?)?,
@@ -144,6 +153,7 @@ pub(super) fn check_filtered_files(
     let short = change(b"/FlateDecode", b"/Fl         ");
     let missing = change(b"/Contents 7 0 R", b"/Contents 9 0 R");
     let generation = change(b"/Contents 7 0 R", b"/Contents 7 1 R");
+    let direct_cr = change(b"44 >>\nstream\n", b"44\t>>\nstream\r");
     let retry = change(b" >>\nstream\n", b">> stream\n\n");
     let extra_lf = change(b" >>\nstream\n", b">>stream\r\n\n");
     let lone_cr = change(b">>\nstream\n", b">>\nstream\r");
@@ -170,6 +180,7 @@ pub(super) fn check_filtered_files(
         (&missing, 3, Some("0x200")),
         (&generation, 3, Some("0x200")),
         (&lone_cr, 2, Some("0x80")),
+        (&direct_cr, 2, Some("0x80")),
     ];
     for &(pdf, dumps, flag) in cases {
         let mut log = File::open(root.join("clamd.log"))?;

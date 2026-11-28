@@ -156,38 +156,43 @@ pub(super) fn flate_fails_at_start(
     Ok(retry.is_empty() || invalid_zlib_header(retry))
 }
 
-pub(super) fn retry_flate(
+pub(super) fn bounded_flate(
     data: &[u8],
+    retry: bool,
     limit: u64,
     retain: bool,
     sink: &mut dyn ChildSink,
 ) -> io::Result<Output> {
-    if !invalid_zlib_header(data) {
-        return Ok(Output::Malformed);
-    }
-    let retry = after_line(data, || sink.check())?;
+    let data = if retry {
+        if !invalid_zlib_header(data) {
+            return Ok(Output::Malformed);
+        }
+        after_line(data, || sink.check())?
+    } else {
+        data
+    };
     sink.check()?;
-    inflate_retry(
-        retry,
+    inflate_once(
+        data,
         limit,
         retain.then(|| Snapshot::new(sink.temporary_directory())),
     )
 }
 
-fn inflate_retry(retry: &[u8], limit: u64, output_file: Option<Snapshot>) -> io::Result<Output> {
+fn inflate_once(data: &[u8], limit: u64, output_file: Option<Snapshot>) -> io::Result<Output> {
     use flate2::{Decompress, FlushDecompress, Status};
-    if retry.is_empty() || retry.len() > super::TOKEN_BLOCK {
+    if data.is_empty() || data.len() > super::TOKEN_BLOCK {
         return Ok(Output::Malformed);
     }
-    // This bounded retry fits stock's first 256 KiB inflate buffer. Keep its
+    // This input fits stock's first 256 KiB inflate buffer. Keep its
     // single-call status, including Z_OK when the input ends before the trailer.
     let mut decoder = Decompress::new(true);
     let mut output = vec![0; super::TOKEN_BLOCK + 1];
-    let status = decoder.decompress(retry, &mut output, FlushDecompress::None);
+    let status = decoder.decompress(data, &mut output, FlushDecompress::None);
     let size = decoder.total_out();
     let accepted = match status {
         Ok(Status::StreamEnd) => true,
-        Ok(Status::Ok) => decoder.total_in() == retry.len() as u64,
+        Ok(Status::Ok) => decoder.total_in() == data.len() as u64,
         _ => false,
     };
     if !accepted || size == 0 || size > super::TOKEN_BLOCK as u64 {
@@ -559,7 +564,7 @@ pub(super) fn chain(
 
 #[cfg(test)]
 mod tests {
-    use super::{Output, after_line, inflate_retry};
+    use super::{Output, after_line, inflate_once};
     use crate::objects::pdf::TOKEN_BLOCK;
     use std::io::{self, Write};
 
@@ -592,26 +597,26 @@ mod tests {
         let mut bytes = compress(b"receipt")?;
         let last = bytes.len() - 1;
         assert!(matches!(
-            inflate_retry(&bytes[..last], 7, None)?,
+            inflate_once(&bytes[..last], 7, None)?,
             Output::Counted(7)
         ));
         assert!(matches!(
-            inflate_retry(&bytes, 6, None)?,
+            inflate_once(&bytes, 6, None)?,
             Output::TooLarge(7)
         ));
         bytes[last] ^= 1;
-        assert!(matches!(inflate_retry(&bytes, 7, None)?, Output::Malformed));
+        assert!(matches!(inflate_once(&bytes, 7, None)?, Output::Malformed));
         assert!(matches!(
-            inflate_retry(&bytes[..2], 7, None)?,
+            inflate_once(&bytes[..2], 7, None)?,
             Output::Malformed
         ));
         assert!(matches!(
-            inflate_retry(&compress(b"")?, 7, None)?,
+            inflate_once(&compress(b"")?, 7, None)?,
             Output::Malformed
         ));
         let over = compress(&vec![b' '; TOKEN_BLOCK + 1])?;
         assert!(matches!(
-            inflate_retry(&over, u64::MAX, None)?,
+            inflate_once(&over, u64::MAX, None)?,
             Output::Malformed
         ));
         Ok(())

@@ -187,15 +187,15 @@ impl<'a> Hooks<'a> {
         let object = field(&mut p);
         if generation != Some(id.1)
             || object != Some(id.0)
-            || contains(head, b"obj", sink)?
-            || contains(&data[start..end - 6], b"endobj", sink)?
+            || contains(head, b"obj", || sink.check())?
+            || contains(&data[start..end - 6], b"endobj", || sink.check())?
         {
             self.unknown_objects();
             self.unknown_flags();
         }
         // The tokenizer skips comments. Stock's raw dictionary scan can still
         // recognize names in those bytes, so the exact flags are unknown.
-        if self.flags.is_some() && contains(&data[start..end - 6], b"%", sink)? {
+        if self.flags.is_some() && contains(&data[start..end - 6], b"%", || sink.check())? {
             self.unknown_flags();
         }
         self.physical_end = end;
@@ -204,7 +204,11 @@ impl<'a> Hooks<'a> {
     }
 
     pub fn finish_discovery(&mut self, sink: &mut dyn ChildSink) -> io::Result<()> {
-        if contains(&self.parent[self.start + self.physical_end..], b"obj", sink)? {
+        if contains(
+            &self.parent[self.start + self.physical_end..],
+            b"obj",
+            || sink.check(),
+        )? {
             self.unknown_objects();
             self.unknown_flags();
         }
@@ -317,10 +321,10 @@ pub(super) fn direct_contents(rest: &[u8]) -> bool {
 pub(super) struct FlateStart {
     lone_cr: bool,
     pub retry: bool,
+    pub direct_trim: Option<u8>,
 }
 
-// Prove identical input bounds without changing either the length fallback or
-// the decoder. Stock searches for the first raw "stream" in the object's body.
+// Stock measures from the first raw "stream" in the object's body.
 pub(super) fn flate_start(body: &[u8], encoded: &[u8]) -> Option<FlateStart> {
     let at = memmem::find(&body[..body.len().min(TOKEN_BLOCK)], b"stream")?;
     let header = &body[..at];
@@ -364,16 +368,26 @@ pub(super) fn flate_start(body: &[u8], encoded: &[u8]) -> Option<FlateStart> {
     let (lone_cr, payload) = match &body[at + 6..] {
         [b'\r', b'\n', b'\n', rest @ ..] => (false, rest),
         [b'\r', b'\n', rest @ ..] | [b'\n', rest @ ..] => (false, rest),
-        // Stock retains this CR in the raw length, then skips it inside Flate.
-        // Only the full-stream fallback preserves the same compressed slice.
-        [b'\r', rest @ ..] if full_stream && encoded.len() > 2 => (true, rest),
+        [b'\r', rest @ ..] if encoded.len() > 2 => (true, rest),
         _ => return None,
+    };
+    // Stock counts the CR against the direct length before Flate removes it.
+    // Three extra raw bytes select the whole stream instead of the direct length.
+    let direct_trim = if lone_cr && !full_stream {
+        match encoded.len().checked_add(1)?.saturating_sub(length) {
+            n @ 0..=2 => Some(n as u8),
+            3 => Some(0),
+            _ => return None,
+        }
+    } else {
+        None
     };
     let retry = super::filters::invalid_zlib_header(encoded);
     if !filtered
         || matches!(encoded.first(), None | Some(b'\r'))
         || !std::ptr::eq(encoded.as_ptr(), payload.as_ptr())
-        || !(matches!(encoded.get(length..), Some(b"" | b"\r\n" | b"\n"))
+        || !(direct_trim.is_some()
+            || matches!(encoded.get(length..), Some(b"" | b"\r\n" | b"\n"))
             || retry && !full_stream && encoded.get(length..).is_some_and(|tail| tail.len() <= 2))
         || encoded.starts_with(b"\n") && !retry
     {
@@ -385,13 +399,34 @@ pub(super) fn flate_start(body: &[u8], encoded: &[u8]) -> Option<FlateStart> {
         .is_some_and(|tail| {
             tail.len() <= TOKEN_BLOCK && tail.iter().all(|b| b" \r\n\t".contains(b))
         })
-        .then_some(FlateStart { lone_cr, retry })
+        .then_some(FlateStart {
+            lone_cr,
+            retry,
+            direct_trim,
+        })
 }
 
-pub(super) fn contains(data: &[u8], pattern: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {
+pub(super) fn direct_flate_end(
+    bytes: &[u8],
+    trim: u8,
+    aligned: bool,
+    check: impl FnMut() -> io::Result<()>,
+) -> io::Result<Option<usize>> {
+    // Stock's first raw endobj can shorten the stream before the declared length applies.
+    if !aligned && contains(bytes, b"endobj", check)? {
+        return Ok(None);
+    }
+    Ok(bytes.len().checked_sub(usize::from(trim)))
+}
+
+pub(super) fn contains(
+    data: &[u8],
+    pattern: &[u8],
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<bool> {
     let finder = memmem::Finder::new(pattern);
     for start in (0..data.len()).step_by(TOKEN_BLOCK) {
-        sink.check()?;
+        check()?;
         if finder
             .find(&data[start..data.len().min(start + TOKEN_BLOCK + pattern.len() - 1)])
             .is_some()
@@ -502,6 +537,18 @@ mod tests {
             dict.observe(token, tokens.pos);
         }
         dict
+    }
+
+    #[test]
+    fn direct_length_requires_an_aligned_physical_end() -> io::Result<()> {
+        let mut bytes = vec![b' '; TOKEN_BLOCK - 2];
+        bytes.extend_from_slice(b"endobj");
+        assert_eq!(direct_flate_end(&bytes, 2, false, || Ok(()))?, None);
+        assert_eq!(direct_flate_end(b"receipt", 2, false, || Ok(()))?, Some(5));
+        let err = direct_flate_end(&bytes, 2, false, || Err(io::ErrorKind::Interrupted.into()))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        Ok(())
     }
 
     #[test]

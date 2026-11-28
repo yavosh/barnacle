@@ -228,9 +228,12 @@ The attachment keeps its hash. PARSED reports zero, and POSTDUMP and END report 
 With a lone CR opening and a failed zlib header, the successful retry sets both start flags (`0xc0`).
 Corrupt checksums and unverified retries leave the scan incomplete.
 Stock retains a lone CR when measuring a Flate stream, then strips it before decoding.
-When both decoders receive the same bytes through the full-stream fallback, Barnacle sets `BAD_STREAMSTART` (`0x80`) after decoding.
+For the 44-byte compressed attachment, that CR makes the raw stream 45 bytes long.
+Direct lengths 43 and 44 clip two and one trailer bytes, respectively. Length 42 selects the full stream.
+Lengths 45 and 46 also preserve all compressed bytes. Both engines recover the same 36-byte attachment in each case.
+Barnacle uses the bounded inflater for clipped spans and sets `BAD_STREAMSTART` (`0x80`) after successful decoding.
+An earlier raw object terminator inside the encoded data leaves direct-length extraction incomplete.
 POSTDUMP sees the new bit for that stream. PARSED and earlier streams retain their prior flags.
-An honored direct length that gives the decoders different input spans remains unverified.
 Missing or ambiguous page references, unverified stream boundaries, and incomplete decoding preserve uncertainty.
 Stock reports clean on all four fixtures.
 

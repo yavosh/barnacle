@@ -583,6 +583,7 @@ fn parse<'a>(
         let mut has_opening = false;
         let mut standard_filter = false;
         let mut saw_filter = false;
+        let mut lone_cr_opening = false;
         let mut escaped_name = None;
         let mut dictionary = Dictionary::default();
         let mut passive_escape = false;
@@ -650,10 +651,14 @@ fn parse<'a>(
                     obj.embedded = flags.embedded;
                     pdf.obfuscated_name |= flags.obfuscated;
                     obj.directory = object_stream::Directory::read(&data[obj.start..input.pos]);
+                    lone_cr_opening =
+                        matches!(&data[input.pos..], [b'\r', next, ..] if *next != b'\n');
                     // Stock uses the first raw marker. A complete endstream supplies
                     // its minimum remaining span even when the payload is empty.
                     obj.extra_stream_lf = data[input.pos..].starts_with(b"\r\n\n")
-                        && !hooks::contains(&data[obj.start..input.pos - 6], b"stream", sink)?;
+                        && !hooks::contains(&data[obj.start..input.pos - 6], b"stream", || {
+                            sink.check()
+                        })?;
                     let Some(encoded) = read_stream(&mut input, &mut || sink.check())? else {
                         return Ok(None);
                     };
@@ -743,6 +748,7 @@ fn parse<'a>(
             && obj.filters.as_slice() == [Filter::Flate]
             && let Some(encoded) = obj.stream_bytes()
             && (hooks.as_deref().is_some_and(Hooks::can_verify_object)
+                || lone_cr_opening
                 || filters::invalid_zlib_header(encoded))
         {
             obj.flate_start = hooks::flate_start(&data[obj.start..input.pos - 6], encoded);
@@ -944,7 +950,16 @@ pub(super) fn extract(
         // The pinned fallback determines EOL width relative to the indirect object header.
         let visible_flate =
             obj.filters.first() != Some(&Filter::Crypt) && obj.filters.contains(&Filter::Flate);
-        let end = if length == 0 && !visible_flate {
+        let clear_flate = obj
+            .flate_start
+            .filter(|_| !locked && pdf.security.is_none());
+        let end = if let Some(trim) = clear_flate.and_then(|start| start.direct_trim) {
+            let aligned = hooks.as_ref().is_some_and(Hooks::can_verify_object);
+            let Some(end) = hooks::direct_flate_end(bytes, trim, aligned, || sink.check())? else {
+                return Ok(Handling::Incomplete);
+            };
+            end
+        } else if length == 0 && !visible_flate {
             trim_eol(&data[obj.start..obj.start + bytes.len()]).len()
         } else if bytes.len().saturating_sub(length) > 2 {
             bytes.len()
@@ -1075,11 +1090,10 @@ pub(super) fn extract(
             };
             let mut input_verdict = None;
             let mut next = |data: &[u8]| {
-                let result = if obj.flate_start.is_some_and(|start| start.retry)
-                    && !locked
-                    && pdf.security.is_none()
+                let result = if let Some(start) = clear_flate
+                    && (start.retry || start.direct_trim.unwrap_or(0) != 0)
                 {
-                    filters::retry_flate(data, limit, retain, sink)?
+                    filters::bounded_flate(data, start.retry, limit, retain, sink)?
                 } else {
                     filter.decode(data, limit, retain, sink)?
                 };
