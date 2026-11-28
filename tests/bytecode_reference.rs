@@ -9,6 +9,8 @@ mod kriz;
 mod magistr;
 #[path = "bytecode_reference/parite.rs"]
 mod parite;
+#[path = "bytecode_reference/pdf_signed.rs"]
+mod pdf_signed;
 #[path = "common/pe.rs"]
 mod pe;
 #[path = "common/pe_icons.rs"]
@@ -23,7 +25,6 @@ mod scalar;
 mod zip;
 
 use daemon::{Daemon, stream_frame, unix_request};
-use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -1093,23 +1094,18 @@ fn stock_pe_all_hook_execution() -> io::Result<()> {
 fn stock_and_barnacle_run_verified_pdf_modules() -> io::Result<()> {
     use barnacle::PINNED_FLEVEL;
     use barnacle::bytecode::{PINNED_ARCHIVE, PdfHookContext, PdfHookResult, PdfPhase, Program};
+    use std::io::{Seek, SeekFrom};
+    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     verify_stock()?;
     let snapshot = std::env::var_os("BARNACLE_CVD_DIR")
         .ok_or_else(|| io::Error::other("set BARNACLE_CVD_DIR to the verified snapshot"))?;
-    let (archive_name, size, digest) = PINNED_ARCHIVE;
+    let (archive_name, size, _) = PINNED_ARCHIVE;
     let mut archive = Vec::new();
     fs::File::open(Path::new(&snapshot).join(archive_name))?
         .take(size + 1)
         .read_to_end(&mut archive)?;
-    let actual: String = Sha256::digest(&archive)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    assert_eq!(archive.len() as u64, size);
-    assert_eq!(actual, digest);
-
     let (ordinary, _, _) = receipt_pdf(false);
     let before_discovery = PdfHookContext {
         phase: PdfPhase::Pre,
@@ -1119,15 +1115,9 @@ fn stock_and_barnacle_run_verified_pdf_modules() -> io::Result<()> {
         size: ordinary.len(),
     };
     let mut modules = Vec::new();
-    let mut tar = tar::Archive::new(GzDecoder::new(&archive[512..]));
-    for entry in tar.entries()? {
-        let mut entry = entry?;
-        if entry.path()?.extension().and_then(|s| s.to_str()) != Some("cbc") {
-            continue;
-        }
-        let mut contents = Vec::new();
-        entry.read_to_end(&mut contents)?;
-        if let Ok(Some(program)) = Program::compile(&contents, u64::from(PINNED_FLEVEL))
+    let mut programs = Vec::new();
+    barnacle::bytecode::visit_verified_members(archive.as_slice(), |_, contents| {
+        if let Ok(Some(program)) = Program::compile(contents, u64::from(PINNED_FLEVEL))
             && program.is_pdf_hook()
         {
             let mut entered = false;
@@ -1142,12 +1132,19 @@ fn stock_and_barnacle_run_verified_pdf_modules() -> io::Result<()> {
                 },
             )?;
             assert!(entered && matches!(outcome, PdfHookResult::Continue));
-            modules.push(contents);
+            modules.push(contents.to_vec());
+            programs.push(program);
         }
-    }
+        Ok(())
+    })?;
     assert_eq!(modules.len(), 2);
 
     let (escaped, _, _) = receipt_pdf(true);
+    let phase_counts = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+    if phase_counts {
+        pdf_signed::check_traversal(&programs, &ordinary, false)?;
+        pdf_signed::check_traversal(&programs, &escaped, true)?;
+    }
     let prefixed = [b" \n".as_slice(), &ordinary].concat();
     let stock = Path::new("/usr/sbin/clamd");
     let barnacle = Path::new(env!("CARGO_BIN_EXE_barnacle"));
@@ -1171,7 +1168,9 @@ fn stock_and_barnacle_run_verified_pdf_modules() -> io::Result<()> {
             PARTIAL_MISS,
         ),
     ] {
-        let root = tempfile::tempdir_in("/tmp")?;
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")?;
         let db = root.path().join("db");
         fs::create_dir(&db)?;
         if signed {
@@ -1186,8 +1185,10 @@ fn stock_and_barnacle_run_verified_pdf_modules() -> io::Result<()> {
         }
         let unsigned = if signed { "no" } else { "yes" };
         let bytecode = if enabled { "yes" } else { "no" };
+        let trace = phase_counts && signed && enabled && executable == stock;
+        let debug = if trace { "Debug yes\n" } else { "" };
         let options = format!(
-            "Bytecode {bytecode}\nBytecodeUnsigned {unsigned}\nBytecodeMode ForceInterpreter\n"
+            "{debug}Bytecode {bytecode}\nBytecodeUnsigned {unsigned}\nBytecodeMode ForceInterpreter\n"
         );
         let (_daemon, socket) = start(root.path(), executable, &options)?;
         for (case, bytes, expected) in [
@@ -1205,8 +1206,20 @@ fn stock_and_barnacle_run_verified_pdf_modules() -> io::Result<()> {
                 },
             ),
         ] {
+            let mut log = if trace && matches!(case, "ordinary PDF" | "escaped common name") {
+                let mut log = fs::File::open(root.path().join("clamd.log"))?;
+                log.seek(SeekFrom::End(0))?;
+                Some(log)
+            } else {
+                None
+            };
             let reply = unix_request(&socket, &stream_frame(bytes)?)?;
             assert_eq!(reply, expected, "{label}: {case}");
+            if let Some(log) = &mut log {
+                let mut scan = String::new();
+                log.read_to_string(&mut scan)?;
+                pdf_signed::check_stock_trace(&scan, case == "escaped common name");
+            }
         }
     }
     Ok(())

@@ -209,7 +209,18 @@ Conditional PDF hooks and unverified parser metadata remain unsupported.
 Unsupported metadata produces an explicit error when a hook queries it.
 An uncertain END phase leaves the scan incomplete. [PDF hook comparisons](../tests/bytecode_reference.rs)
 
+With the verified hooks attached, Barnacle reports incomplete coverage on four filtered PDF fixtures.
+Stock reports clean on `ordinary.pdf`, `lzw.pdf`, `hex-lzw.pdf`, and `lzw-late.pdf`.
+Stock skips END on the ordinary fixture and runs END with the many-filters flag on the three LZW fixtures.
+
 The test invokes both verified modules directly at the PRE phase on an ordinary PDF.
+On Debian arm64, the ordinary receipt reaches PRE, PARSED and POSTDUMP. The escaped receipt also reaches END.
+Stock records 8 and 7 opcodes at PRE, 5 and 14 at PARSED, and 5 and 7 at each later phase.
+Both programs return zero without output at each invocation.
+Barnacle traverses each receipt with both programs, then with each alone. Each scan visits the 39-byte attachment and its normalized view.
+The first program adds 15 checks on the ordinary receipt and 19 on the escaped receipt. The second adds 25 and 31.
+The comparison isolates work before and after the attachment. Each stock invocation counts one additional synthetic entry call.
+The ordinary receipt gives a matcher miss. The escaped receipt gives `Heuristics.PDF.ObfuscatedNameObject`.
 The daemon smoke comparison uses all three signed archives in both daemons, plus separate profiles with extracted PDF modules.
 Local profiles report the escaped common-name alert and preserve their expected replies on ordinary documents and plain text.
 Full-archive qualification remains open: Barnacle's CVD policy prevents matching and suppresses this stock heuristic verdict.
