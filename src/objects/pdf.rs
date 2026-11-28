@@ -229,6 +229,7 @@ struct Object<'a> {
     length_ref: Option<Id>,
     raw_destination: bool,
     encoded: Option<&'a [u8]>,
+    extra_stream_lf: bool,
     filters: Vec<Filter>,
     flate_start: Option<FlateStart>,
     image: bool,
@@ -238,6 +239,17 @@ struct Object<'a> {
     xref: bool,
     directory: Option<object_stream::Directory>,
     unsupported: bool,
+}
+
+impl<'a> Object<'a> {
+    fn stream_bytes(&self) -> Option<&'a [u8]> {
+        let bytes = self.encoded?;
+        if self.extra_stream_lf {
+            bytes.strip_prefix(b"\n")
+        } else {
+            Some(bytes)
+        }
+    }
 }
 
 struct Pdf<'a> {
@@ -638,6 +650,10 @@ fn parse<'a>(
                     obj.embedded = flags.embedded;
                     pdf.obfuscated_name |= flags.obfuscated;
                     obj.directory = object_stream::Directory::read(&data[obj.start..input.pos]);
+                    // Stock uses the first raw marker. A complete endstream supplies
+                    // its minimum remaining span even when the payload is empty.
+                    obj.extra_stream_lf = data[input.pos..].starts_with(b"\r\n\n")
+                        && !hooks::contains(&data[obj.start..input.pos - 6], b"stream", sink)?;
                     let Some(encoded) = read_stream(&mut input, &mut || sink.check())? else {
                         return Ok(None);
                     };
@@ -724,7 +740,7 @@ fn parse<'a>(
             hooks.physical(obj.id, obj.start, input.pos, sink)?;
             if saw_filter {
                 if hooks.can_verify_object() && obj.filters.as_slice() == [Filter::Flate] {
-                    obj.flate_start = obj.encoded.and_then(|encoded| {
+                    obj.flate_start = obj.stream_bytes().and_then(|encoded| {
                         hooks::flate_start(&data[obj.start..input.pos - 6], encoded)
                     });
                 }
@@ -872,7 +888,9 @@ pub(super) fn extract(
         {
             hooks.unknown_objects();
         }
-        let Some(bytes) = obj.encoded else { continue };
+        let Some(bytes) = obj.stream_bytes() else {
+            continue;
+        };
         if obj.raw_destination {
             // Stock checks file count, then dictionary bytes, then recursion.
             if sink.child_limit() != Some(Limit::MaxFiles)

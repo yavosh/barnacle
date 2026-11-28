@@ -13,9 +13,13 @@ use std::{
 const ORDINARY: &[u8] = include_bytes!("../fixtures/pdf/open/ordinary.pdf");
 
 fn change(from: &[u8], to: &[u8]) -> Vec<u8> {
-    // Preserve the ordinary document's object and xref offsets.
+    replace(ORDINARY, from, to)
+}
+
+fn replace(pdf: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    // Preserve the document's object and xref offsets.
     assert_eq!(from.len(), to.len());
-    let mut bytes = ORDINARY.to_vec();
+    let mut bytes = pdf.to_vec();
     let at = memchr::memmem::find(&bytes, from).unwrap();
     bytes[at..at + from.len()].copy_from_slice(to);
     bytes
@@ -27,6 +31,30 @@ pub(super) fn check_phase_masks(executable: &Path, miss: &str) -> io::Result<()>
         .tempdir_in("/tmp")?;
     let db = root.path().join("db");
     fs::create_dir(&db)?;
+    let extra_lf = change(b" >>\nstream\n", b">>stream\r\n\n");
+    let attachment = b"Quarterly statement from accounting.";
+    let hash = barnacle::hash_reader(attachment.as_slice())?;
+    let hdb = db.join("attachment.hdb");
+    fs::write(
+        &hdb,
+        format!("{}:{}:Pdf.Attachment\n", hash.md5_hex(), attachment.len()),
+    )?;
+    {
+        let (_daemon, socket) = super::start(root.path(), executable, "Bytecode no\n")?;
+        for pdf in [
+            ORDINARY,
+            include_bytes!("../fixtures/pdf/open/r6.pdf").as_slice(),
+            include_bytes!("../fixtures/pdf/open/r2-rc4.pdf").as_slice(),
+        ] {
+            for bytes in [pdf, &replace(pdf, b" >>\nstream\n", b">>stream\r\n\n")] {
+                assert_eq!(
+                    super::unix_request(&socket, &super::stream_frame(bytes)?)?,
+                    "stream: Pdf.Attachment.UNOFFICIAL FOUND\0"
+                );
+            }
+        }
+    }
+    fs::remove_file(hdb)?;
     fs::write(db.join("phase.cbc"), super::scalar::pdf_phase_mask())?;
     let (_daemon, socket) = super::start(
         root.path(),
@@ -37,6 +65,8 @@ pub(super) fn check_phase_masks(executable: &Path, miss: &str) -> io::Result<()>
     let late_cr = change(b"32 >>\nstream\n", b"32 >>\nstream\r");
     let prefixed = [b" \n".as_slice(), &lone_cr].concat();
     let direct = change(b"44 >>\nstream\n", b"44\t>>\nstream\r");
+    let lf_lf = change(b" >>\nstream\n", b">> stream\n\n");
+    let two_extra = change(b" /Length 44 >>\nstream\n", b"/Length 44>>stream\r\n\n\n");
     let normal = [(4, 0), (1, 0), (2, 0), (2, 0)];
     let flagged = [(4, 0), (1, 0), (2, 128), (2, 128), (3, 128)];
     let unknown = "stream: unsupported CBC PDF flags for this phase. ERROR\0";
@@ -45,9 +75,18 @@ pub(super) fn check_phase_masks(executable: &Path, miss: &str) -> io::Result<()>
     } else {
         (unknown, &normal[..1])
     };
+    let retry = [(4, 0), (1, 0), (2, 64), (2, 64), (3, 64)];
+    let (retry_reply, retry_phases) = if miss == super::STOCK_MISS {
+        (miss, retry.as_slice())
+    } else {
+        (unknown, &normal[..1])
+    };
     let mut log = File::open(root.path().join("clamd.log"))?;
     for (bytes, reply, phases) in [
         (ORDINARY, miss, normal.as_slice()),
+        (&extra_lf, miss, normal.as_slice()),
+        (&lf_lf, retry_reply, retry_phases),
+        (&two_extra, retry_reply, retry_phases),
         (&lone_cr, miss, flagged.as_slice()),
         (
             &late_cr,
@@ -97,6 +136,7 @@ pub(super) fn check_filtered_files(
     let short = change(b"/FlateDecode", b"/Fl         ");
     let missing = change(b"/Contents 7 0 R", b"/Contents 9 0 R");
     let generation = change(b"/Contents 7 0 R", b"/Contents 7 1 R");
+    let extra_lf = change(b" >>\nstream\n", b">>stream\r\n\n");
     let lone_cr = change(b">>\nstream\n", b">>\nstream\r");
     let cases: &[(&[u8], usize, Option<&str>)] = &[
         (
@@ -115,6 +155,7 @@ pub(super) fn check_filtered_files(
             Some("0x4000"),
         ),
         (ORDINARY, 2, None),
+        (&extra_lf, 2, None),
         (&short, 2, None),
         (&missing, 3, Some("0x200")),
         (&generation, 3, Some("0x200")),

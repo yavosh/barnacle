@@ -358,6 +358,7 @@ pub(super) fn flate_start(body: &[u8], encoded: &[u8]) -> Option<FlateStart> {
     }
     let (length, full_stream) = length.filter(|&(n, _)| n > 0)?;
     let (start, payload) = match &body[at + 6..] {
+        [b'\r', b'\n', b'\n', rest @ ..] => (FlateStart::Normal, rest),
         [b'\r', b'\n', rest @ ..] | [b'\n', rest @ ..] => (FlateStart::Normal, rest),
         // Stock retains this CR in the raw length, then skips it inside Flate.
         // Only the full-stream fallback preserves the same compressed slice.
@@ -380,7 +381,7 @@ pub(super) fn flate_start(body: &[u8], encoded: &[u8]) -> Option<FlateStart> {
         .then_some(start)
 }
 
-fn contains(data: &[u8], pattern: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {
+pub(super) fn contains(data: &[u8], pattern: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {
     let finder = memmem::Finder::new(pattern);
     for start in (0..data.len()).step_by(TOKEN_BLOCK) {
         sink.check()?;

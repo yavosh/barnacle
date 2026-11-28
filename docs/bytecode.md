@@ -218,6 +218,10 @@ With the signed hooks, Barnacle reaches END and returns a matcher miss on `lzw.p
 Both engines skip END on `ordinary.pdf`. Barnacle verifies its passive metadata and its direct page-content reference to a unique physical Flate stream.
 For a single `FlateDecode` or `Fl` filter, Barnacle checks the raw stream marker, line ending, and declared length.
 The existing decoder must complete with nonempty output of at most 64 KiB under the active limits.
+During physical stream discovery, both engines skip one extra LF immediately after CRLF at the first raw stream marker.
+The cleartext, AES R6, and RC4 R2 fixtures retain the same decoded 36-byte attachment.
+Both cleartext POSTDUMP phases report zero flags.
+An LF after an LF opening or a second extra LF requires a Flate retry and remains unverified.
 Stock retains a lone CR when measuring a Flate stream, then strips it before decoding.
 When both decoders receive the same bytes through the full-stream fallback, Barnacle sets `BAD_STREAMSTART` (`0x80`) after decoding.
 POSTDUMP sees the new bit for that stream. PARSED and earlier streams retain their prior flags.
