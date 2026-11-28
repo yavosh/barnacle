@@ -217,7 +217,7 @@ A proven bit schedules END even if other document flags remain unknown.
 With the signed hooks, Barnacle reaches END and returns a matcher miss on `lzw.pdf`, `hex-lzw.pdf`, and `lzw-late.pdf`.
 Both engines skip END on `ordinary.pdf`. Barnacle verifies its passive metadata and its direct page-content reference to a unique physical Flate stream.
 For a single `FlateDecode` or `Fl` filter, Barnacle checks the raw stream marker, line ending, and declared length.
-The existing decoder must complete with nonempty output of at most 64 KiB under the active limits.
+Hook flag verification requires nonempty decoded output of at most 64 KiB under the active scan limits.
 During physical stream discovery, both engines skip one extra LF immediately after CRLF at the first raw stream marker.
 The cleartext, AES R6, and RC4 R2 fixtures retain the same decoded 36-byte attachment.
 Both cleartext POSTDUMP phases report zero flags.
@@ -231,7 +231,10 @@ Stock retains a lone CR when measuring a Flate stream, then strips it before dec
 For the 44-byte compressed attachment, that CR makes the raw stream 45 bytes long.
 Direct lengths 43 and 44 clip two and one trailer bytes, respectively. Length 42 selects the full stream.
 Lengths 45 and 46 also preserve all compressed bytes. Both engines recover the same 36-byte attachment in each case.
-Barnacle uses the bounded inflater for clipped spans and sets `BAD_STREAMSTART` (`0x80`) after successful decoding.
+Barnacle streams direct-length output under the active scan limits, including attachments larger than 64 KiB.
+For a clipped span, the decoder accepts exhausted input after producing bytes.
+Stock can scan bytes produced before a checksum error. Barnacle reports an incomplete scan in that case.
+Barnacle sets `BAD_STREAMSTART` (`0x80`) after a qualifying decode.
 An earlier raw object terminator inside the encoded data leaves direct-length extraction incomplete.
 POSTDUMP sees the new bit for that stream. PARSED and earlier streams retain their prior flags.
 Missing or ambiguous page references, unverified stream boundaries, and incomplete decoding preserve uncertainty.

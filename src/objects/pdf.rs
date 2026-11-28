@@ -1090,12 +1090,12 @@ pub(super) fn extract(
             };
             let mut input_verdict = None;
             let mut next = |data: &[u8]| {
-                let result = if let Some(start) = clear_flate
-                    && (start.retry || start.direct_trim.unwrap_or(0) != 0)
-                {
-                    filters::bounded_flate(data, start.retry, limit, retain, sink)?
+                let result = if clear_flate.is_some_and(|start| start.retry) {
+                    filters::retry_flate(data, limit, retain, sink)?
                 } else {
-                    filter.decode(data, limit, retain, sink)?
+                    let cropped_flate =
+                        clear_flate.is_some_and(|start| start.direct_trim.unwrap_or(0) != 0);
+                    filter.decode(data, limit, retain, cropped_flate, sink)?
                 };
                 let result = match result {
                     // Ciphertext fails stock's Flate stage before any output.

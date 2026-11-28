@@ -51,6 +51,7 @@ impl Filter {
         data: &[u8],
         limit: u64,
         retain: bool,
+        cropped_flate: bool,
         sink: &mut dyn ChildSink,
     ) -> io::Result<Output> {
         if self == Self::Lzw {
@@ -66,6 +67,8 @@ impl Filter {
             let n = match source.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => n,
+                // The selected direct length can end before the zlib trailer.
+                Err(e) if cropped_flate && e.kind() == io::ErrorKind::UnexpectedEof => break,
                 // The filter reads only the immutable PDF bytes. Check and scratch
                 // errors arise separately and retain their original error kinds.
                 Err(e)
@@ -87,6 +90,9 @@ impl Filter {
             if let Some(file) = &mut snapshot {
                 file.write_all(&buf[..n])?;
             }
+        }
+        if cropped_flate && size == 0 {
+            return Ok(Output::Malformed);
         }
         Ok(snapshot.map_or(Output::Counted(size), Output::Decoded))
     }
@@ -156,21 +162,16 @@ pub(super) fn flate_fails_at_start(
     Ok(retry.is_empty() || invalid_zlib_header(retry))
 }
 
-pub(super) fn bounded_flate(
+pub(super) fn retry_flate(
     data: &[u8],
-    retry: bool,
     limit: u64,
     retain: bool,
     sink: &mut dyn ChildSink,
 ) -> io::Result<Output> {
-    let data = if retry {
-        if !invalid_zlib_header(data) {
-            return Ok(Output::Malformed);
-        }
-        after_line(data, || sink.check())?
-    } else {
-        data
-    };
+    if !invalid_zlib_header(data) {
+        return Ok(Output::Malformed);
+    }
+    let data = after_line(data, || sink.check())?;
     sink.check()?;
     inflate_once(
         data,
