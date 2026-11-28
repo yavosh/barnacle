@@ -111,27 +111,96 @@ impl Filter {
         })
     }
 }
-// Stock skips one leading CR. When inflation writes nothing, it retries once
-// after the next line break and otherwise keeps the stream bytes. Report only
-// inputs whose zlib headers fail at both points before producing output.
-pub(super) fn flate_fails_at_start(data: &[u8]) -> bool {
-    let header_fails = |d: &[u8]| match d {
+// A bad header cannot produce even one byte of inflated output.
+pub(super) fn invalid_zlib_header(data: &[u8]) -> bool {
+    match data {
         [cmf, flg, ..] => {
             (u16::from(*cmf) << 8 | u16::from(*flg)) % 31 != 0 || cmf & 0x0f != 8 || cmf >> 4 > 7
         }
         _ => false,
-    };
-    let data = data.strip_prefix(b"\r").unwrap_or(data);
-    if !header_fails(data) {
-        return false;
     }
-    let line = |b: &u8| matches!(b, b'\n' | b'\r');
-    let Some(at) = data.iter().position(line) else {
-        return true;
+}
+
+fn after_line(data: &[u8], mut check: impl FnMut() -> io::Result<()>) -> io::Result<&[u8]> {
+    let mut found = false;
+    for (block, chunk) in data.chunks(super::TOKEN_BLOCK).enumerate() {
+        check()?;
+        let start = if found {
+            0
+        } else if let Some(at) = memchr::memchr2(b'\r', b'\n', chunk) {
+            found = true;
+            at + 1
+        } else {
+            continue;
+        };
+        if let Some(at) = chunk[start..]
+            .iter()
+            .position(|b| !matches!(b, b'\r' | b'\n'))
+        {
+            return Ok(&data[block * super::TOKEN_BLOCK + start + at..]);
+        }
+    }
+    Ok(&[])
+}
+
+pub(super) fn flate_fails_at_start(
+    data: &[u8],
+    check: impl FnMut() -> io::Result<()>,
+) -> io::Result<bool> {
+    // For locked streams, stock falls back to the input if both headers fail.
+    let data = data.strip_prefix(b"\r").unwrap_or(data);
+    if !invalid_zlib_header(data) {
+        return Ok(false);
+    }
+    let retry = after_line(data, check)?;
+    Ok(retry.is_empty() || invalid_zlib_header(retry))
+}
+
+pub(super) fn retry_flate(
+    data: &[u8],
+    limit: u64,
+    retain: bool,
+    sink: &mut dyn ChildSink,
+) -> io::Result<Output> {
+    if !invalid_zlib_header(data) {
+        return Ok(Output::Malformed);
+    }
+    let retry = after_line(data, || sink.check())?;
+    sink.check()?;
+    inflate_retry(
+        retry,
+        limit,
+        retain.then(|| Snapshot::new(sink.temporary_directory())),
+    )
+}
+
+fn inflate_retry(retry: &[u8], limit: u64, output_file: Option<Snapshot>) -> io::Result<Output> {
+    use flate2::{Decompress, FlushDecompress, Status};
+    if retry.is_empty() || retry.len() > super::TOKEN_BLOCK {
+        return Ok(Output::Malformed);
+    }
+    // This bounded retry fits stock's first 256 KiB inflate buffer. Keep its
+    // single-call status, including Z_OK when the input ends before the trailer.
+    let mut decoder = Decompress::new(true);
+    let mut output = vec![0; super::TOKEN_BLOCK + 1];
+    let status = decoder.decompress(retry, &mut output, FlushDecompress::None);
+    let size = decoder.total_out();
+    let accepted = match status {
+        Ok(Status::StreamEnd) => true,
+        Ok(Status::Ok) => decoder.total_in() == retry.len() as u64,
+        _ => false,
     };
-    let retry = &data[at..];
-    let retry = &retry[retry.iter().position(|b| !line(b)).unwrap_or(retry.len())..];
-    retry.is_empty() || header_fails(retry)
+    if !accepted || size == 0 || size > super::TOKEN_BLOCK as u64 {
+        return Ok(Output::Malformed);
+    }
+    if size > limit {
+        return Ok(Output::TooLarge(limit + 1));
+    }
+    let Some(mut file) = output_file else {
+        return Ok(Output::Counted(size));
+    };
+    file.write_all(&output[..size as usize])?;
+    Ok(Output::Decoded(file))
 }
 
 fn invalid() -> io::Error {
@@ -490,10 +559,68 @@ pub(super) fn chain(
 
 #[cfg(test)]
 mod tests {
-    use super::flate_fails_at_start;
+    use super::{Output, after_line, inflate_retry};
+    use crate::objects::pdf::TOKEN_BLOCK;
+    use std::io::{self, Write};
+
+    #[test]
+    fn flate_retry_checks_line_search_across_blocks() -> io::Result<()> {
+        let mut bytes = vec![b' '; TOKEN_BLOCK - 1];
+        bytes.extend_from_slice(b"\r\n\nreceipt");
+        assert_eq!(after_line(&bytes, || Ok(()))?, b"receipt");
+        let mut checks = 0;
+        let err = after_line(&bytes, || {
+            checks += 1;
+            if checks == 2 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        Ok(())
+    }
+
+    #[test]
+    fn flate_retry_checks_status_and_bounds() -> io::Result<()> {
+        let compress = |data: &[u8]| -> io::Result<Vec<u8>> {
+            let mut writer =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            writer.write_all(data)?;
+            writer.finish()
+        };
+        let mut bytes = compress(b"receipt")?;
+        let last = bytes.len() - 1;
+        assert!(matches!(
+            inflate_retry(&bytes[..last], 7, None)?,
+            Output::Counted(7)
+        ));
+        assert!(matches!(
+            inflate_retry(&bytes, 6, None)?,
+            Output::TooLarge(7)
+        ));
+        bytes[last] ^= 1;
+        assert!(matches!(inflate_retry(&bytes, 7, None)?, Output::Malformed));
+        assert!(matches!(
+            inflate_retry(&bytes[..2], 7, None)?,
+            Output::Malformed
+        ));
+        assert!(matches!(
+            inflate_retry(&compress(b"")?, 7, None)?,
+            Output::Malformed
+        ));
+        let over = compress(&vec![b' '; TOKEN_BLOCK + 1])?;
+        assert!(matches!(
+            inflate_retry(&over, u64::MAX, None)?,
+            Output::Malformed
+        ));
+        Ok(())
+    }
 
     #[test]
     fn flate_failure_follows_the_reference_retry() {
+        let flate_fails_at_start =
+            |data: &[u8]| super::flate_fails_at_start(data, || Ok(())).unwrap();
         // 0x78 0x9c is a valid zlib header. 0x78 0x00 fails the header checksum.
         assert!(flate_fails_at_start(b"\x78\x00garbage"));
         assert!(flate_fails_at_start(b"\r\x78\x00garbage"));

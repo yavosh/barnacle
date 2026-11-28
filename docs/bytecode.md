@@ -221,7 +221,12 @@ The existing decoder must complete with nonempty output of at most 64 KiB under 
 During physical stream discovery, both engines skip one extra LF immediately after CRLF at the first raw stream marker.
 The cleartext, AES R6, and RC4 R2 fixtures retain the same decoded 36-byte attachment.
 Both cleartext POSTDUMP phases report zero flags.
-An LF after an LF opening or a second extra LF requires a Flate retry and remains unverified.
+An LF after an LF opening or a second extra LF triggers one cleartext Flate retry.
+Barnacle verifies that the first zlib header cannot produce output, then skips the first run of line breaks.
+Retry input and output are limited to 64 KiB. Nonempty output can succeed when the declared length clips the zlib trailer.
+The attachment keeps its hash. PARSED reports zero, and POSTDUMP and END report `BAD_FLATESTART` (`0x40`).
+With a lone CR opening and a failed zlib header, the successful retry sets both start flags (`0xc0`).
+Corrupt checksums and unverified retries leave the scan incomplete.
 Stock retains a lone CR when measuring a Flate stream, then strips it before decoding.
 When both decoders receive the same bytes through the full-stream fallback, Barnacle sets `BAD_STREAMSTART` (`0x80`) after decoding.
 POSTDUMP sees the new bit for that stream. PARSED and earlier streams retain their prior flags.

@@ -71,10 +71,14 @@ impl<'a> Hooks<'a> {
         self.set_flag(1 << 11);
     }
 
-    pub fn bad_stream_start(&mut self) {
-        // Stock clears BAD_STREAMSTART before END on encrypted documents.
-        if self.flags.is_some_and(|bits| bits & (1 << 17) == 0) {
-            self.set_flag(1 << 7);
+    pub fn flate_decoded(&mut self, start: FlateStart) {
+        let bits = (u32::from(start.lone_cr) << 7) | (u32::from(start.retry) << 6);
+        if bits == 0 {
+            return;
+        }
+        // Stock clears both Flate start flags before END on encrypted documents.
+        if self.objects.is_some() && self.flags.is_some_and(|bits| bits & (1 << 17) == 0) {
+            self.set_flag(bits);
         } else {
             self.unknown_flags();
         }
@@ -309,10 +313,10 @@ pub(super) fn direct_contents(rest: &[u8]) -> bool {
             .is_some_and(|tail| matches!(tail, [b'R', b' ' | b'\r' | b'\n' | b'\t' | b'>', ..]))
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum FlateStart {
-    Normal,
-    LoneCr,
+#[derive(Clone, Copy)]
+pub(super) struct FlateStart {
+    lone_cr: bool,
+    pub retry: bool,
 }
 
 // Prove identical input bounds without changing either the length fallback or
@@ -357,18 +361,21 @@ pub(super) fn flate_start(body: &[u8], encoded: &[u8]) -> Option<FlateStart> {
         }
     }
     let (length, full_stream) = length.filter(|&(n, _)| n > 0)?;
-    let (start, payload) = match &body[at + 6..] {
-        [b'\r', b'\n', b'\n', rest @ ..] => (FlateStart::Normal, rest),
-        [b'\r', b'\n', rest @ ..] | [b'\n', rest @ ..] => (FlateStart::Normal, rest),
+    let (lone_cr, payload) = match &body[at + 6..] {
+        [b'\r', b'\n', b'\n', rest @ ..] => (false, rest),
+        [b'\r', b'\n', rest @ ..] | [b'\n', rest @ ..] => (false, rest),
         // Stock retains this CR in the raw length, then skips it inside Flate.
         // Only the full-stream fallback preserves the same compressed slice.
-        [b'\r', rest @ ..] if full_stream && encoded.len() > 2 => (FlateStart::LoneCr, rest),
+        [b'\r', rest @ ..] if full_stream && encoded.len() > 2 => (true, rest),
         _ => return None,
     };
+    let retry = super::filters::invalid_zlib_header(encoded);
     if !filtered
-        || matches!(encoded.first(), None | Some(b'\r' | b'\n'))
+        || matches!(encoded.first(), None | Some(b'\r'))
         || !std::ptr::eq(encoded.as_ptr(), payload.as_ptr())
-        || !matches!(encoded.get(length..), Some(b"" | b"\r\n" | b"\n"))
+        || !(matches!(encoded.get(length..), Some(b"" | b"\r\n" | b"\n"))
+            || retry && !full_stream && encoded.get(length..).is_some_and(|tail| tail.len() <= 2))
+        || encoded.starts_with(b"\n") && !retry
     {
         return None;
     }
@@ -378,7 +385,7 @@ pub(super) fn flate_start(body: &[u8], encoded: &[u8]) -> Option<FlateStart> {
         .is_some_and(|tail| {
             tail.len() <= TOKEN_BLOCK && tail.iter().all(|b| b" \r\n\t".contains(b))
         })
-        .then_some(start)
+        .then_some(FlateStart { lone_cr, retry })
 }
 
 pub(super) fn contains(data: &[u8], pattern: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {

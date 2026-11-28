@@ -738,15 +738,18 @@ fn parse<'a>(
         }
         if let Some(hooks) = hooks.as_deref_mut() {
             hooks.physical(obj.id, obj.start, input.pos, sink)?;
-            if saw_filter {
-                if hooks.can_verify_object() && obj.filters.as_slice() == [Filter::Flate] {
-                    obj.flate_start = obj.stream_bytes().and_then(|encoded| {
-                        hooks::flate_start(&data[obj.start..input.pos - 6], encoded)
-                    });
-                }
-                if obj.flate_start.is_none() {
-                    hooks.unknown_flags();
-                }
+        }
+        if saw_filter
+            && obj.filters.as_slice() == [Filter::Flate]
+            && let Some(encoded) = obj.stream_bytes()
+            && (hooks.as_deref().is_some_and(Hooks::can_verify_object)
+                || filters::invalid_zlib_header(encoded))
+        {
+            obj.flate_start = hooks::flate_start(&data[obj.start..input.pos - 6], encoded);
+        }
+        if let Some(hooks) = hooks.as_deref_mut() {
+            if saw_filter && (obj.flate_start.is_none() || !hooks.can_verify_object()) {
+                hooks.unknown_flags();
             }
             if obj.filters.contains(&Filter::Jpeg) || obj.filters.len() > 1 {
                 hooks.filter_dictionary(&data[obj.start..input.pos], &dictionary);
@@ -1072,13 +1075,21 @@ pub(super) fn extract(
             };
             let mut input_verdict = None;
             let mut next = |data: &[u8]| {
-                let result = match filter.decode(data, limit, retain, sink)? {
+                let result = if obj.flate_start.is_some_and(|start| start.retry)
+                    && !locked
+                    && pdf.security.is_none()
+                {
+                    filters::retry_flate(data, limit, retain, sink)?
+                } else {
+                    filter.decode(data, limit, retain, sink)?
+                };
+                let result = match result {
                     // Ciphertext fails stock's Flate stage before any output.
                     Output::Malformed
                         if locked
                             && first_stage
                             && filter == Filter::Flate
-                            && filters::flate_fails_at_start(data) =>
+                            && filters::flate_fails_at_start(data, || sink.check())? =>
                     {
                         Output::UseInput
                     }
@@ -1138,8 +1149,8 @@ pub(super) fn extract(
                 || data.len() as u64 > sink.max_file_size()
             {
                 hooks.unknown_flags();
-            } else if start == FlateStart::LoneCr && !locked && pdf.security.is_none() {
-                hooks.bad_stream_start();
+            } else if !locked && pdf.security.is_none() {
+                hooks.flate_decoded(start);
             }
         }
         let (retain, skipped) =

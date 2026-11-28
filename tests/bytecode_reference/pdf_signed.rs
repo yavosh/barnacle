@@ -32,6 +32,9 @@ pub(super) fn check_phase_masks(executable: &Path, miss: &str) -> io::Result<()>
     let db = root.path().join("db");
     fs::create_dir(&db)?;
     let extra_lf = change(b" >>\nstream\n", b">>stream\r\n\n");
+    let lf_lf = change(b" >>\nstream\n", b">> stream\n\n");
+    let two_extra = change(b" /Length 44 >>\nstream\n", b"/Length 44>>stream\r\n\n\n");
+    let cr_retry = change(b" /Length 44 >>\nstream\n", b"/Length 46 >>stream\rX\n");
     let attachment = b"Quarterly statement from accounting.";
     let hash = barnacle::hash_reader(attachment.as_slice())?;
     let hdb = db.join("attachment.hdb");
@@ -41,18 +44,25 @@ pub(super) fn check_phase_masks(executable: &Path, miss: &str) -> io::Result<()>
     )?;
     {
         let (_daemon, socket) = super::start(root.path(), executable, "Bytecode no\n")?;
+        let check = |bytes: &[u8]| -> io::Result<()> {
+            assert_eq!(
+                super::unix_request(&socket, &super::stream_frame(bytes)?)?,
+                "stream: Pdf.Attachment.UNOFFICIAL FOUND\0"
+            );
+            Ok(())
+        };
         for pdf in [
             ORDINARY,
             include_bytes!("../fixtures/pdf/open/r6.pdf").as_slice(),
             include_bytes!("../fixtures/pdf/open/r2-rc4.pdf").as_slice(),
         ] {
             for bytes in [pdf, &replace(pdf, b" >>\nstream\n", b">>stream\r\n\n")] {
-                assert_eq!(
-                    super::unix_request(&socket, &super::stream_frame(bytes)?)?,
-                    "stream: Pdf.Attachment.UNOFFICIAL FOUND\0"
-                );
+                check(bytes)?;
             }
         }
+        check(&lf_lf)?;
+        check(&two_extra)?;
+        check(&cr_retry)?;
     }
     fs::remove_file(hdb)?;
     fs::write(db.join("phase.cbc"), super::scalar::pdf_phase_mask())?;
@@ -65,8 +75,6 @@ pub(super) fn check_phase_masks(executable: &Path, miss: &str) -> io::Result<()>
     let late_cr = change(b"32 >>\nstream\n", b"32 >>\nstream\r");
     let prefixed = [b" \n".as_slice(), &lone_cr].concat();
     let direct = change(b"44 >>\nstream\n", b"44\t>>\nstream\r");
-    let lf_lf = change(b" >>\nstream\n", b">> stream\n\n");
-    let two_extra = change(b" /Length 44 >>\nstream\n", b"/Length 44>>stream\r\n\n\n");
     let normal = [(4, 0), (1, 0), (2, 0), (2, 0)];
     let flagged = [(4, 0), (1, 0), (2, 128), (2, 128), (3, 128)];
     let unknown = "stream: unsupported CBC PDF flags for this phase. ERROR\0";
@@ -76,17 +84,17 @@ pub(super) fn check_phase_masks(executable: &Path, miss: &str) -> io::Result<()>
         (unknown, &normal[..1])
     };
     let retry = [(4, 0), (1, 0), (2, 64), (2, 64), (3, 64)];
-    let (retry_reply, retry_phases) = if miss == super::STOCK_MISS {
-        (miss, retry.as_slice())
-    } else {
-        (unknown, &normal[..1])
-    };
     let mut log = File::open(root.path().join("clamd.log"))?;
     for (bytes, reply, phases) in [
         (ORDINARY, miss, normal.as_slice()),
         (&extra_lf, miss, normal.as_slice()),
-        (&lf_lf, retry_reply, retry_phases),
-        (&two_extra, retry_reply, retry_phases),
+        (&lf_lf, miss, retry.as_slice()),
+        (&two_extra, miss, retry.as_slice()),
+        (
+            &cr_retry,
+            miss,
+            &[(4, 0), (1, 0), (2, 192), (2, 192), (3, 192)],
+        ),
         (&lone_cr, miss, flagged.as_slice()),
         (
             &late_cr,
@@ -136,6 +144,7 @@ pub(super) fn check_filtered_files(
     let short = change(b"/FlateDecode", b"/Fl         ");
     let missing = change(b"/Contents 7 0 R", b"/Contents 9 0 R");
     let generation = change(b"/Contents 7 0 R", b"/Contents 7 1 R");
+    let retry = change(b" >>\nstream\n", b">> stream\n\n");
     let extra_lf = change(b" >>\nstream\n", b">>stream\r\n\n");
     let lone_cr = change(b">>\nstream\n", b">>\nstream\r");
     let cases: &[(&[u8], usize, Option<&str>)] = &[
@@ -155,6 +164,7 @@ pub(super) fn check_filtered_files(
             Some("0x4000"),
         ),
         (ORDINARY, 2, None),
+        (&retry, 2, Some("0x40")),
         (&extra_lf, 2, None),
         (&short, 2, None),
         (&missing, 3, Some("0x200")),
@@ -185,7 +195,7 @@ pub(super) fn check_filtered_files(
             calls
         );
 
-        let complete = matches!(flag, None | Some("0x4000" | "0x80"));
+        let complete = matches!(flag, None | Some("0x4000" | "0x80" | "0x40"));
         let scan = |subset| {
             let mut checks = 0usize;
             let verdict = scan_with_pdf_hooks(
