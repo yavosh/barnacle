@@ -230,6 +230,7 @@ struct Object<'a> {
     raw_destination: bool,
     encoded: Option<&'a [u8]>,
     filters: Vec<Filter>,
+    ordinary_flate: bool,
     image: bool,
     embedded: bool,
     metadata: bool,
@@ -569,6 +570,7 @@ fn parse<'a>(
         };
         let mut has_opening = false;
         let mut standard_filter = false;
+        let mut saw_filter = false;
         let mut escaped_name = None;
         let mut dictionary = Dictionary::default();
         let mut passive_escape = false;
@@ -585,6 +587,7 @@ fn parse<'a>(
             };
             dictionary.observe(tok, input.pos - obj.start);
             if let Some(hooks) = hooks.as_deref_mut()
+                && !matches!(tok, b"/Filter" | b"/Contents")
                 && !hooks::passive_token(tok)
             {
                 hooks.unknown_flags();
@@ -641,6 +644,13 @@ fn parse<'a>(
                     obj.encoded = Some(encoded);
                 }
                 b"/Contents" => {
+                    if let Some(hooks) = hooks.as_deref_mut()
+                        && (dictionary.depth != 1
+                            || dictionary.end.is_some()
+                            || !hooks::direct_contents(&data[input.pos..]))
+                    {
+                        hooks.unknown_flags();
+                    }
                     if let Some(id) = input.reference() {
                         pdf.contents.insert(id);
                         if pdf.contents.len() > MAX_OBJECTS {
@@ -657,6 +667,7 @@ fn parse<'a>(
                     }
                 }
                 b"/Filter" => {
+                    saw_filter = true;
                     if !obj.filters.is_empty() {
                         return Ok(None);
                     }
@@ -711,6 +722,16 @@ fn parse<'a>(
         }
         if let Some(hooks) = hooks.as_deref_mut() {
             hooks.physical(obj.id, obj.start, input.pos, sink)?;
+            if saw_filter {
+                obj.ordinary_flate = hooks.can_verify_object()
+                    && obj.filters.as_slice() == [Filter::Flate]
+                    && obj.encoded.is_some_and(|encoded| {
+                        hooks::ordinary_flate(&data[obj.start..input.pos - 6], encoded)
+                    });
+                if !obj.ordinary_flate {
+                    hooks.unknown_flags();
+                }
+            }
             if obj.filters.contains(&Filter::Jpeg) || obj.filters.len() > 1 {
                 hooks.filter_dictionary(&data[obj.start..input.pos], &dictionary);
             }
@@ -759,6 +780,7 @@ fn parse<'a>(
     }
     if let Some(hooks) = hooks {
         hooks.finish_discovery(sink)?;
+        hooks.validate_contents(&pdf, sink)?;
         if pdf.obfuscated_name {
             hooks.obfuscated_name();
         }
@@ -1005,7 +1027,8 @@ pub(super) fn extract(
             return Ok(Handling::Incomplete);
         }
         if let Some(hooks) = &mut hooks
-            && (!obj.filters.is_empty() || (length > 0 && bytes.len() > length.saturating_add(20)))
+            && ((!obj.filters.is_empty() && !obj.ordinary_flate)
+                || (length > 0 && bytes.len() > length.saturating_add(20)))
         {
             hooks.unknown_flags();
         }
@@ -1043,6 +1066,12 @@ pub(super) fn extract(
                     }
                     result => result,
                 };
+                if obj.ordinary_flate
+                    && !matches!(result, Output::Decoded(_))
+                    && let Some(hooks) = &mut hooks
+                {
+                    hooks.unknown_flags();
+                }
                 if let Output::UseInput = result {
                     // The current stage still owns this borrowed input, including earlier filters' output.
                     input_verdict = Some(visit_stream(data, content, hooks.as_ref(), sink)?);
@@ -1081,6 +1110,16 @@ pub(super) fn extract(
             None => input_bytes,
         };
         let data = source.as_ref();
+        if obj.ordinary_flate
+            && (data.is_empty()
+                || data.len() > TOKEN_BLOCK
+                || sink.child_limit().is_some()
+                || data.len() as u64 > sink.remaining()
+                || data.len() as u64 > sink.max_file_size())
+            && let Some(hooks) = &mut hooks
+        {
+            hooks.unknown_flags();
+        }
         let (retain, skipped) =
             if let (Some(directory), Some(packed)) = (directory, packed.as_mut()) {
                 let retain = packed.inspect(

@@ -89,6 +89,42 @@ impl<'a> Hooks<'a> {
         self.flags = None;
     }
 
+    pub fn can_verify_object(&self) -> bool {
+        self.flags.is_some() && self.objects.is_some()
+    }
+
+    pub fn validate_contents(
+        &mut self,
+        pdf: &super::Pdf<'_>,
+        sink: &mut dyn ChildSink,
+    ) -> io::Result<()> {
+        if self.flags.is_none() || pdf.contents.is_empty() {
+            return Ok(());
+        }
+        let mut streams = std::collections::HashSet::new();
+        for (index, object) in pdf.objects.iter().enumerate() {
+            if index % 1024 == 0 {
+                sink.check()?;
+            }
+            if object.ordinary_flate && pdf.contents.contains(&object.id) {
+                streams.insert(((object.id.0 << 8) | object.id.1) as u32);
+            }
+        }
+        // Stock resolves the packed ID against every physical object. An absent,
+        // aliased or non-stream target needs its own flag or extraction behavior.
+        let mut matches = 0;
+        for (index, object) in self.objects.iter().flatten().enumerate() {
+            if index % 1024 == 0 {
+                sink.check()?;
+            }
+            matches += usize::from(streams.contains(&object.id));
+        }
+        if streams.len() != pdf.contents.len() || matches != streams.len() {
+            self.unknown_flags();
+        }
+        Ok(())
+    }
+
     pub fn unknown_objects(&mut self) {
         self.objects = None;
     }
@@ -248,6 +284,90 @@ fn many_filters(body: &[u8], dictionary: &Dictionary) -> bool {
     many
 }
 
+pub(super) fn direct_contents(rest: &[u8]) -> bool {
+    let mut fields = rest[..rest.len().min(32)].splitn(4, |&b| b == b' ');
+    matches!(fields.next(), Some(b""))
+        && fields
+            .next()
+            .and_then(number)
+            .is_some_and(|id| id <= 0xff_ffff)
+        && fields
+            .next()
+            .and_then(number)
+            .is_some_and(|generation| generation <= 255)
+        && fields
+            .next()
+            .is_some_and(|tail| matches!(tail, [b'R', b' ' | b'\r' | b'\n' | b'\t' | b'>', ..]))
+}
+
+// Prove identical input bounds without changing either the length fallback or
+// the decoder. Stock searches for the first raw "stream" in the object's body.
+pub(super) fn ordinary_flate(body: &[u8], encoded: &[u8]) -> bool {
+    let Some(at) = memmem::find(&body[..body.len().min(TOKEN_BLOCK)], b"stream") else {
+        return false;
+    };
+    let header = &body[..at];
+    if !header
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || b" \r\t\n/<>".contains(b))
+    {
+        return false;
+    }
+    let mut tokens = Tokens {
+        data: header,
+        pos: 0,
+    };
+    if tokens.next() != Some(b"<<") {
+        return false;
+    }
+    let mut filtered = false;
+    let mut embedded = false;
+    let mut length = None;
+    loop {
+        match tokens.next() {
+            Some(b"/Filter")
+                if !filtered && matches!(tokens.next(), Some(b"/FlateDecode" | b"/Fl")) =>
+            {
+                filtered = true
+            }
+            Some(b"/Type") if !embedded && tokens.next() == Some(b"/EmbeddedFile") => {
+                embedded = true
+            }
+            Some(b"/Length") if length.is_none() => {
+                let Some(value) = tokens.next().and_then(number) else {
+                    return false;
+                };
+                length = Some(value);
+            }
+            Some(b">>") if tokens.next().is_none() => break,
+            _ => return false,
+        }
+    }
+    let Some(length) = length.filter(|&n| n > 0) else {
+        return false;
+    };
+    let after = &body[at + 6..];
+    let Some(payload) = after
+        .strip_prefix(b"\r\n")
+        .or_else(|| after.strip_prefix(b"\n"))
+    else {
+        return false;
+    };
+    if !filtered
+        || matches!(encoded.first(), None | Some(b'\r' | b'\n'))
+        || !std::ptr::eq(encoded.as_ptr(), payload.as_ptr())
+        || !matches!(encoded.get(length..), Some(b"" | b"\r\n" | b"\n"))
+    {
+        return false;
+    }
+    payload
+        .get(encoded.len()..)
+        .and_then(|tail| tail.strip_prefix(b"endstream"))
+        .is_some_and(|tail| {
+            tail.len() <= TOKEN_BLOCK && tail.iter().all(|b| b" \r\n\t".contains(b))
+        })
+}
+
 fn contains(data: &[u8], pattern: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {
     let finder = memmem::Finder::new(pattern);
     for start in (0..data.len()).step_by(TOKEN_BLOCK) {
@@ -303,6 +423,16 @@ fn header_flags(parent: &[u8], start: usize) -> Option<u32> {
 /// These physical object tokens do not set flags during stock name parsing.
 /// Other dictionaries can still use the phase, file and object APIs.
 pub(super) fn passive_token(token: &[u8]) -> bool {
+    if let Some(text) = token
+        .strip_prefix(b"(")
+        .and_then(|value| value.strip_suffix(b")"))
+    {
+        return text.len() <= TOKEN_BLOCK
+            && text
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(b))
+            && memmem::find(text, b"stream").is_none();
+    }
     if token.starts_with(b"/") && token.len() <= 64 && token.contains(&b'#') {
         return matches!(
             super::escaped_token(token, &mut [0; 63]),
@@ -331,6 +461,11 @@ pub(super) fn passive_token(token: &[u8]) -> bool {
             | b"/EmbeddedFile"
             | b"/Names"
             | b"/EmbeddedFiles"
+            | b"/Title"
+            | b"/Filespec"
+            | b"/EF"
+            | b"/F"
+            | b"/Resources"
     ) || token.len() <= 20
         && token.first().is_some_and(u8::is_ascii_digit)
         && token.iter().all(u8::is_ascii_digit)

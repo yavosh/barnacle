@@ -215,7 +215,10 @@ Barnacle checks direct names and flat filter arrays in the first aligned physica
 The check accepts simple stream and image fields. Comments, strings, nested dictionaries and crypt filters leave the flag uncertain.
 A proven bit schedules END even if other document flags remain unknown.
 With the signed hooks, Barnacle reaches END and returns a matcher miss on `lzw.pdf`, `hex-lzw.pdf`, and `lzw-late.pdf`.
-On `ordinary.pdf`, stock skips END and Barnacle reports incomplete because other flags remain unknown.
+Both engines skip END on `ordinary.pdf`. Barnacle verifies its passive metadata and its direct page-content reference to a unique physical Flate stream.
+For a single `FlateDecode` or `Fl` filter, Barnacle checks the raw stream marker, line ending, and declared length.
+The existing decoder must complete with nonempty output of at most 64 KiB under the active limits.
+Missing or ambiguous page references, unverified stream boundaries, and incomplete decoding preserve uncertainty.
 Stock reports clean on all four fixtures.
 
 The test invokes both verified modules directly at the PRE phase on an ordinary PDF.

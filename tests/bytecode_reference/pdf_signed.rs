@@ -20,17 +20,42 @@ pub(super) fn check_filtered_files(
     socket: &Path,
     root: &Path,
 ) -> io::Result<()> {
-    let cases: &[(&[u8], usize, bool)] = &[
-        (include_bytes!("../fixtures/pdf/open/hex-lzw.pdf"), 3, true),
-        (include_bytes!("../fixtures/pdf/open/lzw.pdf"), 3, true),
-        (include_bytes!("../fixtures/pdf/open/lzw-late.pdf"), 2, true),
+    let ordinary = include_bytes!("../fixtures/pdf/open/ordinary.pdf");
+    let change = |from: &[u8], to: &[u8]| {
+        // Preserve the ordinary document's object and xref offsets.
+        assert_eq!(from.len(), to.len());
+        let mut bytes = ordinary.to_vec();
+        let at = memchr::memmem::find(&bytes, from).unwrap();
+        bytes[at..at + from.len()].copy_from_slice(to);
+        bytes
+    };
+    let short = change(b"/FlateDecode", b"/Fl         ");
+    let missing = change(b"/Contents 7 0 R", b"/Contents 9 0 R");
+    let generation = change(b"/Contents 7 0 R", b"/Contents 7 1 R");
+    let lone_cr = change(b">>\nstream\n", b">>\nstream\r");
+    let cases: &[(&[u8], usize, Option<&str>)] = &[
         (
-            include_bytes!("../fixtures/pdf/open/ordinary.pdf"),
-            2,
-            false,
+            include_bytes!("../fixtures/pdf/open/hex-lzw.pdf"),
+            3,
+            Some("0x4000"),
         ),
+        (
+            include_bytes!("../fixtures/pdf/open/lzw.pdf"),
+            3,
+            Some("0x4000"),
+        ),
+        (
+            include_bytes!("../fixtures/pdf/open/lzw-late.pdf"),
+            2,
+            Some("0x4000"),
+        ),
+        (ordinary, 2, None),
+        (&short, 2, None),
+        (&missing, 3, Some("0x200")),
+        (&generation, 3, Some("0x200")),
+        (&lone_cr, 2, Some("0x80")),
     ];
-    for &(pdf, dumps, end) in cases {
+    for &(pdf, dumps, flag) in cases {
         let mut log = File::open(root.join("clamd.log"))?;
         log.seek(SeekFrom::End(0))?;
         assert_eq!(
@@ -43,8 +68,9 @@ pub(super) fn check_filtered_files(
             .lines()
             .filter_map(|line| line.split_once("cli_pdf: flags ").map(|(_, value)| value))
             .collect();
-        assert_eq!(flags, end.then_some("0x4000").as_slice());
+        assert_eq!(flags, flag.as_slice());
         assert_eq!(trace.matches("pdf_extract_obj: extracted").count(), dumps);
+        let end = flag.is_some();
         let calls = 2 + dumps + usize::from(end);
         assert_eq!(
             trace
@@ -53,6 +79,7 @@ pub(super) fn check_filtered_files(
             calls
         );
 
+        let complete = matches!(flag, None | Some("0x4000"));
         let scan = |subset| {
             let mut checks = 0usize;
             let verdict = scan_with_pdf_hooks(
@@ -72,7 +99,7 @@ pub(super) fn check_filtered_files(
             )?;
             assert_eq!(
                 verdict,
-                if end {
+                if complete {
                     Verdict::Miss
                 } else {
                     Verdict::Incomplete
@@ -81,6 +108,9 @@ pub(super) fn check_filtered_files(
             Ok::<_, io::Error>(checks)
         };
         let both = scan(programs)?;
+        if !complete {
+            continue;
+        }
         // The second module checks 6 instructions at PRE, 13 at PARSED, and 6 at each later phase.
         assert_eq!(
             both - scan(&programs[..1])?,
