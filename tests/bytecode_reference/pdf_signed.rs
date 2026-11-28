@@ -1,12 +1,93 @@
 use barnacle::bytecode::Program;
 use barnacle::objects::{Options, PdfHooks, Verdict, scan_with_pdf_hooks};
-use std::{cell::Cell, io, time::Duration};
+use std::{
+    cell::Cell,
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    path::Path,
+    time::Duration,
+};
 
 // Stock opcodes per signed program in PRE, PARSED, POSTDUMP and END order.
 const PHASES: [[usize; 2]; 4] = [[8, 7], [5, 14], [5, 7], [5, 7]];
 
 fn stock_phases(escaped: bool) -> &'static [[usize; 2]] {
     if escaped { &PHASES } else { &PHASES[..3] }
+}
+
+pub(super) fn check_filtered_files(
+    programs: &[Program],
+    socket: &Path,
+    root: &Path,
+) -> io::Result<()> {
+    let cases: &[(&[u8], usize, bool)] = &[
+        (include_bytes!("../fixtures/pdf/open/hex-lzw.pdf"), 3, true),
+        (include_bytes!("../fixtures/pdf/open/lzw.pdf"), 3, true),
+        (include_bytes!("../fixtures/pdf/open/lzw-late.pdf"), 2, true),
+        (
+            include_bytes!("../fixtures/pdf/open/ordinary.pdf"),
+            2,
+            false,
+        ),
+    ];
+    for &(pdf, dumps, end) in cases {
+        let mut log = File::open(root.join("clamd.log"))?;
+        log.seek(SeekFrom::End(0))?;
+        assert_eq!(
+            super::unix_request(socket, &super::stream_frame(pdf)?)?,
+            super::STOCK_MISS
+        );
+        let mut trace = String::new();
+        log.read_to_string(&mut trace)?;
+        let flags: Vec<_> = trace
+            .lines()
+            .filter_map(|line| line.split_once("cli_pdf: flags ").map(|(_, value)| value))
+            .collect();
+        assert_eq!(flags, end.then_some("0x4000").as_slice());
+        assert_eq!(trace.matches("pdf_extract_obj: extracted").count(), dumps);
+        let calls = 2 + dumps + usize::from(end);
+        assert_eq!(
+            trace
+                .matches("Bytecode executing hook id 258 (2 hooks)")
+                .count(),
+            calls
+        );
+
+        let scan = |subset| {
+            let mut checks = 0usize;
+            let verdict = scan_with_pdf_hooks(
+                pdf,
+                &Options::default(),
+                root,
+                Some(PdfHooks {
+                    programs: subset,
+                    debug: false,
+                    timeout: Duration::from_secs(10),
+                }),
+                |_, _| Ok(Verdict::Miss),
+                || {
+                    checks += 1;
+                    Ok(())
+                },
+            )?;
+            assert_eq!(
+                verdict,
+                if end {
+                    Verdict::Miss
+                } else {
+                    Verdict::Incomplete
+                }
+            );
+            Ok::<_, io::Error>(checks)
+        };
+        let both = scan(programs)?;
+        // The second module checks 6 instructions at PRE, 13 at PARSED, and 6 at each later phase.
+        assert_eq!(
+            both - scan(&programs[..1])?,
+            6 + 13 + 6 * (dumps + usize::from(end))
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn check_stock_trace(log: &str, escaped: bool) {

@@ -209,9 +209,14 @@ Conditional PDF hooks and unverified parser metadata remain unsupported.
 Unsupported metadata produces an explicit error when a hook queries it.
 An uncertain END phase leaves the scan incomplete. [PDF hook comparisons](../tests/bytecode_reference.rs)
 
-With the verified hooks attached, Barnacle reports incomplete coverage on four filtered PDF fixtures.
-Stock reports clean on `ordinary.pdf`, `lzw.pdf`, `hex-lzw.pdf`, and `lzw-late.pdf`.
-Stock skips END on the ordinary fixture and runs END with the many-filters flag on the three LZW fixtures.
+Stock sets `MANY_FILTERS` (`0x4000`) when distinct filter families account for more than two registered filter names.
+DCT alone qualifies. ASCIIHex and LZW together also qualify. Repeating one LZW family counts only once.
+Barnacle checks direct names and flat filter arrays in the first aligned physical dictionary, up to 64 KiB.
+The check accepts simple stream and image fields. Comments, strings, nested dictionaries and crypt filters leave the flag uncertain.
+A proven bit schedules END even if other document flags remain unknown.
+With the signed hooks, Barnacle reaches END and returns a matcher miss on `lzw.pdf`, `hex-lzw.pdf`, and `lzw-late.pdf`.
+On `ordinary.pdf`, stock skips END and Barnacle reports incomplete because other flags remain unknown.
+Stock reports clean on all four fixtures.
 
 The test invokes both verified modules directly at the PRE phase on an ordinary PDF.
 On Debian arm64, the ordinary receipt reaches PRE, PARSED and POSTDUMP. The escaped receipt also reaches END.

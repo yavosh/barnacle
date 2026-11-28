@@ -711,6 +711,9 @@ fn parse<'a>(
         }
         if let Some(hooks) = hooks.as_deref_mut() {
             hooks.physical(obj.id, obj.start, input.pos, sink)?;
+            if obj.filters.contains(&Filter::Jpeg) || obj.filters.len() > 1 {
+                hooks.filter_dictionary(&data[obj.start..input.pos], &dictionary);
+            }
             if obj.unsupported
                 || obj.object_stream
                 || obj.xref

@@ -1,5 +1,8 @@
 //! Metadata attached to one PDF parser invocation, independent of its current input map.
-use super::{ChildSink, Handling, HookControl, Id, MAX_OBJECTS, TOKEN_BLOCK, number, white};
+use super::{
+    ChildSink, Dictionary, Filter, Handling, HookControl, Id, MAX_OBJECTS, TOKEN_BLOCK, Tokens,
+    number, white,
+};
 use crate::bytecode::{PdfHookContext, PdfHookObject, PdfPhase};
 use memchr::memmem;
 use std::io;
@@ -65,9 +68,20 @@ impl<'a> Hooks<'a> {
     }
 
     pub fn obfuscated_name(&mut self) {
+        self.set_flag(1 << 11);
+    }
+
+    fn set_flag(&mut self, bit: u32) {
         self.known_nonzero = true;
         if let Some(flags) = &mut self.flags {
-            *flags |= 1 << 11;
+            *flags |= bit;
+        }
+    }
+
+    pub fn filter_dictionary(&mut self, body: &[u8], dictionary: &Dictionary) {
+        // A positive bit proves END is needed even when the full word is unknown.
+        if self.objects.is_some() && many_filters(body, dictionary) {
+            self.set_flag(1 << 14);
         }
     }
 
@@ -147,6 +161,91 @@ impl<'a> Hooks<'a> {
         }
         Ok(())
     }
+}
+
+// Stock counts the names registered for each distinct filter family. DCT has
+// three names. Each other stream filter modeled here has two.
+fn many_filters(body: &[u8], dictionary: &Dictionary) -> bool {
+    let Some(range) = dictionary.range() else {
+        return false;
+    };
+    // Limit extra work per physical object. Stock also needs a raw opening and
+    // closing pair; comments, strings and nested dictionaries can change them.
+    if range.end > TOKEN_BLOCK
+        || !body[..range.start]
+            .strip_suffix(b"<<")
+            .is_some_and(|prefix| prefix.iter().all(|b| b" \t\r\n".contains(b)))
+    {
+        return false;
+    }
+    let dict = &body[range];
+    if !dict
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || b" \t\r\n/[]".contains(b))
+    {
+        return false;
+    }
+    let mut tokens = Tokens { data: dict, pos: 0 };
+    let mut first = None;
+    let mut many = false;
+    while let Some(key) = tokens.next() {
+        let Some(value) = tokens.next() else {
+            return false;
+        };
+        if key != b"/Filter" {
+            if !matches!(
+                key,
+                b"/Type"
+                    | b"/Subtype"
+                    | b"/ColorSpace"
+                    | b"/BitsPerComponent"
+                    | b"/Width"
+                    | b"/Height"
+                    | b"/Length"
+            ) || !(value.iter().all(u8::is_ascii_digit)
+                || matches!(
+                    value,
+                    b"/XObject"
+                        | b"/Image"
+                        | b"/DeviceGray"
+                        | b"/DeviceRGB"
+                        | b"/DeviceCMYK"
+                        | b"/EmbeddedFile"
+                ))
+            {
+                return false;
+            }
+            continue;
+        }
+        if first.is_some() {
+            return false;
+        }
+        let array = value == b"[";
+        let mut token = value;
+        loop {
+            if array {
+                let Some(next) = tokens.next() else {
+                    return false;
+                };
+                if next == b"]" {
+                    if first.is_none() {
+                        return false;
+                    }
+                    break;
+                }
+                token = next;
+            }
+            let filter = Filter::parse(token);
+            if matches!(filter, Filter::Crypt | Filter::Unsupported) {
+                return false;
+            }
+            many |= *first.get_or_insert(filter) != filter || filter == Filter::Jpeg;
+            if !array {
+                break;
+            }
+        }
+    }
+    many
 }
 
 fn contains(data: &[u8], pattern: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {
@@ -235,4 +334,59 @@ pub(super) fn passive_token(token: &[u8]) -> bool {
     ) || token.len() <= 20
         && token.first().is_some_and(u8::is_ascii_digit)
         && token.iter().all(u8::is_ascii_digit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dictionary(body: &[u8]) -> Dictionary {
+        let mut dict = Dictionary::default();
+        let mut tokens = Tokens { data: body, pos: 0 };
+        while let Some(token) = tokens.next() {
+            dict.observe(token, tokens.pos);
+        }
+        dict
+    }
+
+    #[test]
+    fn many_filters_counts_distinct_families_in_a_direct_dictionary() {
+        for (body, expected) in [
+            (b"<< /Filter /DCTDecode >>".as_slice(), true),
+            (b"<</Filter/DCT>>", true),
+            (b"<< /ColorSpace /DeviceRGB /Filter /DCT >>", true),
+            (b"<< /ColorSpace /DeviceCMYK /Filter /DCT >>", true),
+            (b"<< /Filter [/AHx /LZW] >>", true),
+            (b"<< /Filter /LZW >>", false),
+            (b"<< /Filter [/LZW /LZWDecode] >>", false),
+            (b"<< /Filter [/Crypt /DCT] >>", false),
+            (b"<< /Type /DCT >>", false),
+            (b"<< /Length 1 >> << /Filter /DCT >>", false),
+            (b"<< /Title (>>) /Filter /DCT >>", false),
+            (b"<< /Filter % comment\n/DCT >>", false),
+        ] {
+            assert_eq!(many_filters(body, &dictionary(body)), expected);
+        }
+        let mut long = vec![b' '; TOKEN_BLOCK];
+        long.extend_from_slice(b"<< /Filter /DCT >>");
+        assert!(!many_filters(&long, &dictionary(&long)));
+    }
+
+    #[test]
+    fn a_proven_filter_flag_preserves_unknown_metadata() {
+        let body = b"<< /Filter /DCT >>";
+        let dict = dictionary(body);
+        let header = b"%PDF-1.5\nxref\nstartxref\n9\n%%EOF";
+        let mut hooks = Hooks::new(header, 0);
+        assert_eq!(hooks.flags, Some(0));
+        assert!(!hooks.known_nonzero);
+        hooks.unknown_flags();
+        hooks.filter_dictionary(body, &dict);
+        assert!(hooks.known_nonzero);
+        assert_eq!(hooks.flags, None);
+
+        let mut hooks = Hooks::new(header, 0);
+        hooks.filter_dictionary(body, &dict);
+        assert_eq!(hooks.flags, Some(1 << 14));
+    }
 }

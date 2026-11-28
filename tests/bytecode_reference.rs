@@ -1221,6 +1221,9 @@ fn stock_and_barnacle_run_verified_pdf_modules() -> io::Result<()> {
                 pdf_signed::check_stock_trace(&scan, case == "escaped common name");
             }
         }
+        if trace {
+            pdf_signed::check_filtered_files(&programs, &socket, root.path())?;
+        }
     }
     Ok(())
 }
