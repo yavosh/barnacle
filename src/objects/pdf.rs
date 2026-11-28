@@ -1,10 +1,13 @@
 //! Scan PDF streams after the raw PDF matcher, in physical indirect-object order.
-use super::{ChildSink, Handling, Limit, ObjectBytes, Snapshot};
+use super::{ChildSink, Handling, HookControl, Limit, ObjectBytes, Snapshot};
+use crate::bytecode::PdfPhase;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
 mod destination;
 mod filters;
+mod hooks;
+use hooks::{FlateStart, Hooks};
 mod object_stream;
 mod security;
 use filters::{Filter, Output};
@@ -226,7 +229,9 @@ struct Object<'a> {
     length_ref: Option<Id>,
     raw_destination: bool,
     encoded: Option<&'a [u8]>,
+    extra_stream_lf: bool,
     filters: Vec<Filter>,
+    flate_start: Option<FlateStart>,
     image: bool,
     embedded: bool,
     metadata: bool,
@@ -236,9 +241,21 @@ struct Object<'a> {
     unsupported: bool,
 }
 
+impl<'a> Object<'a> {
+    fn stream_bytes(&self) -> Option<&'a [u8]> {
+        let bytes = self.encoded?;
+        if self.extra_stream_lf {
+            bytes.strip_prefix(b"\n")
+        } else {
+            Some(bytes)
+        }
+    }
+}
+
 struct Pdf<'a> {
     objects: Vec<Object<'a>>,
     count: usize,
+    obfuscated_name: bool,
     lengths: HashMap<Id, usize>,
     contents: HashSet<Id>,
     security: Option<security::Security>,
@@ -281,10 +298,98 @@ fn read_stream<'a>(
     Ok(None)
 }
 
+// Use the first complete dictionary in an object. Positions are relative to its body.
+#[derive(Default)]
+struct Dictionary {
+    start: usize,
+    depth: usize,
+    end: Option<usize>,
+}
+
+impl Dictionary {
+    fn observe(&mut self, token: &[u8], pos: usize) {
+        if self.end.is_some() {
+            return;
+        }
+        match token {
+            b"<<" => {
+                if self.depth == 0 {
+                    self.start = pos;
+                }
+                self.depth += 1;
+            }
+            b">>" if self.depth > 0 => {
+                self.depth -= 1;
+                if self.depth == 0 {
+                    self.end = Some(pos - 2);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn range(&self) -> Option<std::ops::Range<usize>> {
+        Some(self.start..self.end?)
+    }
+}
+
+#[derive(Default)]
+struct NameFlags {
+    embedded: bool,
+    obfuscated: bool,
+    escaped_child_structure: bool,
+}
+
+fn obfuscated_dictionary(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {
+    for chunk in bytes.chunks(TOKEN_BLOCK) {
+        sink.check()?;
+        if memchr::memchr(b'#', chunk).is_some() {
+            return Ok(name_flags(bytes, Some(0..bytes.len()), &mut || sink.check())?.obfuscated);
+        }
+    }
+    Ok(false)
+}
+
+fn read_name(bytes: &[u8], output: &mut [u8; 63]) -> (usize, usize, bool) {
+    let (mut at, mut len, mut escaped) = (0, 0, false);
+    while len < output.len() && at < bytes.len() {
+        let b = bytes[at];
+        if b == b'#' {
+            let Some(byte) = bytes
+                .get(at + 1..at + 3)
+                .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+                .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())
+            else {
+                break;
+            };
+            output[len] = byte;
+            at += 3;
+            escaped = true;
+        } else if b" \t\r\n/>[]<(".contains(&b) {
+            break;
+        } else {
+            output[len] = b;
+            at += 1;
+        }
+        len += 1;
+    }
+    (at, len, escaped)
+}
+
+fn escaped_token<'a>(token: &[u8], output: &'a mut [u8; 63]) -> Option<&'a [u8]> {
+    let bytes = token.strip_prefix(b"/")?;
+    let (used, len, escaped) = read_name(bytes, output);
+    (escaped && used == bytes.len()).then_some(&output[..len])
+}
+
 // Stock reads every `/` in a dictionary through a small name state machine.
 // `/EmbeddedFile` sets its flag only in the idle state. `/Filter` keeps the
 // filter state until `/Length` or `/Crypt`, so a later type name is ignored.
-fn embedded_flag(dict: &[u8]) -> bool {
+fn name_flags(
+    dict: &[u8],
+    heuristic_range: Option<std::ops::Range<usize>>,
+    check: &mut impl FnMut() -> io::Result<()>,
+) -> io::Result<NameFlags> {
     #[derive(PartialEq)]
     enum State {
         Idle,
@@ -336,39 +441,66 @@ fn embedded_flag(dict: &[u8]) -> bool {
         b"Length",
     ];
     let mut state = State::Idle;
-    let mut flag = false;
+    let mut flags = NameFlags::default();
     let mut at = 0;
-    let mut name = Vec::with_capacity(63);
-    while let Some(slash) = memchr::memchr(b'/', &dict[at..]) {
-        at += slash + 1;
-        name.clear();
-        // The reference keeps at most 63 bytes and decodes `#xx` escapes.
-        while name.len() < 63 && at < dict.len() {
-            let b = dict[at];
-            if b == b'#' {
-                let Some(byte) = dict
-                    .get(at + 1..at + 3)
-                    .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())
-                else {
-                    break;
-                };
-                name.push(byte);
-                at += 3;
-                continue;
-            }
-            if b" \t\r\n/>[]<(".contains(&b) {
-                break;
-            }
-            name.push(b);
-            at += 1;
+    let mut next_check = 0;
+    let mut name = [0; 63];
+    while at < dict.len() {
+        if at >= next_check {
+            check()?;
+            next_check = at.saturating_add(TOKEN_BLOCK);
         }
-        let name = name.as_slice();
+        let end = dict.len().min(next_check);
+        let Some(slash) = memchr::memchr(b'/', &dict[at..end]) else {
+            at = end;
+            continue;
+        };
+        at += slash + 1;
+        let start = at - 1;
+        let (used, len, escaped) = read_name(&dict[at..], &mut name);
+        at += used;
+        let name = &name[..len];
+        if escaped && heuristic_range.as_ref().is_some_and(|r| r.contains(&start)) {
+            let common = name.split(|&b| b == 0).next().unwrap_or_default();
+            // Packed action, content and filter layouts need their own child scheduling.
+            flags.escaped_child_structure |= FILTER_NAMES.contains(&common)
+                || matches!(
+                    common,
+                    b"Contents"
+                        | b"OpenAction"
+                        | b"JavaScript"
+                        | b"JS"
+                        | b"Launch"
+                        | b"Filter"
+                        | b"Linearized"
+                        | b"Image"
+                        | b"Catalog"
+                );
+            flags.obfuscated |= FILTER_NAMES.contains(&common)
+                || matches!(
+                    common,
+                    b"EmbeddedFile"
+                        | b"Image"
+                        | b"Type"
+                        | b"Page"
+                        | b"Linearized"
+                        | b"Contents"
+                        | b"S"
+                        | b"Filter"
+                        | b"Launch"
+                        | b"Sig"
+                        | b"V"
+                        | b"R"
+                        | b"JavaScript"
+                        | b"OpenAction"
+                );
+        }
         state = match name {
             b"Filter" => State::Filter,
             b"Launch" => State::Launch,
             b"Sig" | b"V" | b"R" | b"JavaScript" | b"OpenAction" => State::Idle,
             _ if IDLE_NAMES.contains(&name) && state == State::Idle => {
-                flag |= name == b"EmbeddedFile";
+                flags.embedded |= name == b"EmbeddedFile";
                 if name == b"S" { State::S } else { State::Idle }
             }
             _ if FILTER_NAMES.contains(&name) && state == State::Filter => {
@@ -387,7 +519,7 @@ fn embedded_flag(dict: &[u8]) -> bool {
             _ => state,
         };
     }
-    flag
+    Ok(flags)
 }
 
 fn trim_eol(bytes: &[u8]) -> &[u8] {
@@ -398,12 +530,18 @@ fn trim_eol(bytes: &[u8]) -> &[u8] {
         .unwrap_or(bytes)
 }
 
-fn parse<'a>(data: &'a [u8], sink: &mut dyn ChildSink) -> io::Result<Option<Pdf<'a>>> {
+fn parse<'a>(
+    data: &'a [u8],
+    heuristic_alerts: bool,
+    mut hooks: Option<&mut Hooks<'_>>,
+    sink: &mut dyn ChildSink,
+) -> io::Result<Option<Pdf<'a>>> {
     let mut input = Tokens { data, pos: 0 };
     let mut token_budget = TokenBudget::default();
     let mut pdf = Pdf {
         objects: Vec::new(),
         count: 0,
+        obfuscated_name: false,
         lengths: HashMap::new(),
         contents: HashSet::new(),
         security: None,
@@ -444,7 +582,11 @@ fn parse<'a>(data: &'a [u8], sink: &mut dyn ChildSink) -> io::Result<Option<Pdf<
         };
         let mut has_opening = false;
         let mut standard_filter = false;
+        let mut saw_filter = false;
+        let mut lone_cr_opening = false;
         let mut escaped_name = None;
+        let mut dictionary = Dictionary::default();
+        let mut passive_escape = false;
         let mut encrypt_entry = false;
         let mut copy = input.clone();
         if let Some(n) = copy.next_checked(&mut token_budget, sink)?.and_then(number)
@@ -456,8 +598,25 @@ fn parse<'a>(data: &'a [u8], sink: &mut dyn ChildSink) -> io::Result<Option<Pdf<
             let Some(tok) = input.next_checked(&mut token_budget, sink)? else {
                 return Ok(None);
             };
+            dictionary.observe(tok, input.pos - obj.start);
+            if let Some(hooks) = hooks.as_deref_mut()
+                && !matches!(tok, b"/Filter" | b"/Contents")
+                && !hooks::passive_token(tok)
+            {
+                hooks.unknown_flags();
+            }
+
             match tok {
                 b"endobj" => {
+                    if obj.encoded.is_none()
+                        && heuristic_alerts
+                        && !pdf.obfuscated_name
+                        && let Some(r) = dictionary.range()
+                    {
+                        let bytes = &data[obj.start + r.start..obj.start + r.end];
+                        pdf.obfuscated_name = obfuscated_dictionary(bytes, sink)?;
+                    }
+                    obj.unsupported |= passive_escape && (obj.encoded.is_some() || has_opening);
                     if let Some(name) = escaped_name {
                         obj.unsupported |= obj.encoded.is_none()
                             || !security::embedded_mime(&data[obj.start..input.pos], name);
@@ -482,14 +641,37 @@ fn parse<'a>(data: &'a [u8], sink: &mut dyn ChildSink) -> io::Result<Option<Pdf<
                     break;
                 }
                 b"stream" => {
-                    obj.embedded = embedded_flag(&data[obj.start..input.pos]);
+                    let flags = name_flags(
+                        &data[obj.start..input.pos],
+                        dictionary
+                            .range()
+                            .filter(|_| heuristic_alerts && !pdf.obfuscated_name),
+                        &mut || sink.check(),
+                    )?;
+                    obj.embedded = flags.embedded;
+                    pdf.obfuscated_name |= flags.obfuscated;
                     obj.directory = object_stream::Directory::read(&data[obj.start..input.pos]);
+                    lone_cr_opening =
+                        matches!(&data[input.pos..], [b'\r', next, ..] if *next != b'\n');
+                    // Stock uses the first raw marker. A complete endstream supplies
+                    // its minimum remaining span even when the payload is empty.
+                    obj.extra_stream_lf = data[input.pos..].starts_with(b"\r\n\n")
+                        && !hooks::contains(&data[obj.start..input.pos - 6], b"stream", || {
+                            sink.check()
+                        })?;
                     let Some(encoded) = read_stream(&mut input, &mut || sink.check())? else {
                         return Ok(None);
                     };
                     obj.encoded = Some(encoded);
                 }
                 b"/Contents" => {
+                    if let Some(hooks) = hooks.as_deref_mut()
+                        && (dictionary.depth != 1
+                            || dictionary.end.is_some()
+                            || !hooks::direct_contents(&data[input.pos..]))
+                    {
+                        hooks.unknown_flags();
+                    }
                     if let Some(id) = input.reference() {
                         pdf.contents.insert(id);
                         if pdf.contents.len() > MAX_OBJECTS {
@@ -506,6 +688,7 @@ fn parse<'a>(data: &'a [u8], sink: &mut dyn ChildSink) -> io::Result<Option<Pdf<
                     }
                 }
                 b"/Filter" => {
+                    saw_filter = true;
                     if !obj.filters.is_empty() {
                         return Ok(None);
                     }
@@ -548,9 +731,43 @@ fn parse<'a>(data: &'a [u8], sink: &mut dyn ChildSink) -> io::Result<Option<Pdf<
                 b"/Encrypt" if !encrypt_entry => encrypt_entry = true,
                 b"/Encrypt" => return Ok(None),
                 n if n.first() == Some(&b'/') && n.contains(&b'#') => {
-                    obj.unsupported |= escaped_name.replace(n).is_some();
+                    // These names alone add no child to an ordinary non-stream object.
+                    if matches!(escaped_token(n, &mut [0; 63]), Some(b"Type" | b"Page")) {
+                        passive_escape = true;
+                    } else {
+                        obj.unsupported |= escaped_name.replace(n).is_some();
+                    }
                 }
                 _ => (),
+            }
+        }
+        if let Some(hooks) = hooks.as_deref_mut() {
+            hooks.physical(obj.id, obj.start, input.pos, sink)?;
+        }
+        if saw_filter
+            && obj.filters.as_slice() == [Filter::Flate]
+            && let Some(encoded) = obj.stream_bytes()
+            && (hooks.as_deref().is_some_and(Hooks::can_verify_object)
+                || lone_cr_opening
+                || filters::invalid_zlib_header(encoded))
+        {
+            obj.flate_start = hooks::flate_start(&data[obj.start..input.pos - 6], encoded);
+        }
+        if let Some(hooks) = hooks.as_deref_mut() {
+            if saw_filter && (obj.flate_start.is_none() || !hooks.can_verify_object()) {
+                hooks.unknown_flags();
+            }
+            if obj.filters.contains(&Filter::Jpeg) || obj.filters.len() > 1 {
+                hooks.filter_dictionary(&data[obj.start..input.pos], &dictionary);
+            }
+            if obj.unsupported
+                || obj.object_stream
+                || obj.xref
+                || standard_filter
+                || encrypt_entry
+                || dictionary.depth != 0
+            {
+                hooks.unknown_flags();
             }
         }
         if encrypt_entry {
@@ -586,6 +803,16 @@ fn parse<'a>(data: &'a [u8], sink: &mut dyn ChildSink) -> io::Result<Option<Pdf<
     if !destination::resolve(data, &mut pdf.objects, &requests, sink)? {
         return Ok(None);
     }
+    if let Some(hooks) = hooks {
+        hooks.finish_discovery(sink)?;
+        hooks.validate_contents(&pdf, sink)?;
+        if pdf.obfuscated_name {
+            hooks.obfuscated_name();
+        }
+        if encrypted {
+            hooks.unknown_flags();
+        }
+    }
     pdf.count = count;
     Ok(Some(pdf))
 }
@@ -596,18 +823,49 @@ pub(super) fn header_type(data: &[u8]) -> bool {
         .any(|w| (w.starts_with(b"%PDF-") || w.starts_with(b"%pdf-")) && w[6] == b'.')
 }
 
-pub(super) fn extract(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
+pub(super) fn extract(
+    data: &[u8],
+    options: &super::Options,
+    sink: &mut dyn ChildSink,
+) -> io::Result<Handling> {
     let Some(start) = data[..data.len().min(1032)]
         .windows(5)
         .position(|w| w == b"%PDF-")
     else {
         return Ok(Handling::Complete);
     };
+    let mut hooks = sink.pdf_hooks_enabled().then(|| Hooks::new(data, start));
+    if let Some(hooks) = &hooks {
+        if data.len().min(1032) - start < 8 {
+            return Ok(Handling::Incomplete);
+        }
+        if let Some(result) = hooks.parent_phase(PdfPhase::Pre, sink)? {
+            return Ok(result);
+        }
+    }
     let data = &data[start..];
-    let Some(mut pdf) = parse(data, sink)? else {
+
+    let Some(mut pdf) = parse(
+        data,
+        options.heuristic_alerts || hooks.is_some(),
+        hooks.as_mut(),
+        sink,
+    )?
+    else {
         return Ok(Handling::Incomplete);
     };
     sink.check()?;
+    if pdf.locked
+        && options.alert_encrypted_doc
+        && sink.report_heuristic("Heuristics.Encrypted.PDF")
+    {
+        return Ok(Handling::Stopped);
+    }
+    if let Some(hooks) = &hooks
+        && let Some(result) = hooks.parent_phase(PdfPhase::Parsed, sink)?
+    {
+        return Ok(result);
+    }
     let directories = pdf
         .objects
         .iter()
@@ -621,18 +879,27 @@ pub(super) fn extract(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handl
             sink.temporary_directory(),
             sink.remaining(),
             pdf.count,
+            options.heuristic_alerts || hooks.is_some(),
             pdf.objects
                 .iter()
                 .filter(|obj| obj.unsupported || obj.encoded.is_some() && !obj.raw_destination)
                 .map(|obj| obj.id),
         )
     });
-    'objects: for mut obj in pdf.objects {
+    'objects: for mut obj in std::mem::take(&mut pdf.objects) {
         sink.check()?;
         if obj.unsupported {
             return Ok(Handling::Incomplete);
         }
-        let Some(bytes) = obj.encoded else { continue };
+        if obj.object_stream
+            && obj.directory.is_none()
+            && let Some(hooks) = &mut hooks
+        {
+            hooks.unknown_objects();
+        }
+        let Some(bytes) = obj.stream_bytes() else {
+            continue;
+        };
         if obj.raw_destination {
             // Stock checks file count, then dictionary bytes, then recursion.
             if sink.child_limit() != Some(Limit::MaxFiles)
@@ -640,7 +907,7 @@ pub(super) fn extract(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handl
             {
                 continue;
             }
-            if sink.child_bytes(bytes, None)? {
+            if visit_dump(bytes, hooks.as_ref(), sink)? {
                 return Ok(Handling::Stopped);
             }
             continue;
@@ -683,7 +950,16 @@ pub(super) fn extract(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handl
         // The pinned fallback determines EOL width relative to the indirect object header.
         let visible_flate =
             obj.filters.first() != Some(&Filter::Crypt) && obj.filters.contains(&Filter::Flate);
-        let end = if length == 0 && !visible_flate {
+        let clear_flate = obj
+            .flate_start
+            .filter(|_| !locked && pdf.security.is_none());
+        let end = if let Some(trim) = clear_flate.and_then(|start| start.direct_trim) {
+            let aligned = hooks.as_ref().is_some_and(Hooks::can_verify_object);
+            let Some(end) = hooks::direct_flate_end(bytes, trim, aligned, || sink.check())? else {
+                return Ok(Handling::Incomplete);
+            };
+            end
+        } else if length == 0 && !visible_flate {
             trim_eol(&data[obj.start..obj.start + bytes.len()]).len()
         } else if bytes.len().saturating_sub(length) > 2 {
             bytes.len()
@@ -700,7 +976,7 @@ pub(super) fn extract(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handl
             }
             // A leading DCT stage stops stock's chain before the decrypted bytes are kept.
             if name.is_none() && matches!(obj.filters.as_slice(), [] | [Filter::Jpeg]) {
-                if physical_stream(&bytes[..end], content, sink)? {
+                if physical_stream(&bytes[..end], content, hooks.as_ref(), sink)? {
                     return Ok(Handling::Stopped);
                 }
                 continue;
@@ -723,7 +999,7 @@ pub(super) fn extract(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handl
                     Output::Decoded(file) => decoded = Some(file),
                     Output::StageLimit(0, required) => {
                         sink.skip_declared_size(required);
-                        if physical_stream(&bytes[..end], content, sink)? {
+                        if physical_stream(&bytes[..end], content, hooks.as_ref(), sink)? {
                             return Ok(Handling::Stopped);
                         }
                         continue;
@@ -750,7 +1026,9 @@ pub(super) fn extract(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handl
                 loop {
                     match handler.decode(&obj, name, stream.bytes, retain, sink)? {
                         Output::Decoded(file) => {
-                            if file.with_bytes(|b| visit_stream(b, content, sink))? {
+                            if file
+                                .with_bytes(|b| visit_stream(b, content, hooks.as_ref(), sink))?
+                            {
                                 return Ok(Handling::Stopped);
                             }
                         }
@@ -765,7 +1043,7 @@ pub(super) fn extract(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handl
                         Output::StageLimit(index, required) => {
                             sink.skip_declared_size(required);
                             if index == 0 {
-                                if physical_stream(&bytes[..end], content, sink)? {
+                                if physical_stream(&bytes[..end], content, hooks.as_ref(), sink)? {
                                     return Ok(Handling::Stopped);
                                 }
                             } else {
@@ -783,6 +1061,12 @@ pub(super) fn extract(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handl
         }
         if obj.filters.contains(&Filter::Crypt) {
             return Ok(Handling::Incomplete);
+        }
+        if let Some(hooks) = &mut hooks
+            && ((!obj.filters.is_empty() && obj.flate_start.is_none())
+                || (length > 0 && bytes.len() > length.saturating_add(20)))
+        {
+            hooks.unknown_flags();
         }
         let input_bytes = ObjectBytes::Borrowed(&bytes[..end]);
         let mut directory = obj.directory;
@@ -806,21 +1090,34 @@ pub(super) fn extract(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handl
             };
             let mut input_verdict = None;
             let mut next = |data: &[u8]| {
-                let result = match filter.decode(data, limit, retain, sink)? {
+                let result = if clear_flate.is_some_and(|start| start.retry) {
+                    filters::retry_flate(data, limit, retain, sink)?
+                } else {
+                    let cropped_flate =
+                        clear_flate.is_some_and(|start| start.direct_trim.unwrap_or(0) != 0);
+                    filter.decode(data, limit, retain, cropped_flate, sink)?
+                };
+                let result = match result {
                     // Ciphertext fails stock's Flate stage before any output.
                     Output::Malformed
                         if locked
                             && first_stage
                             && filter == Filter::Flate
-                            && filters::flate_fails_at_start(data) =>
+                            && filters::flate_fails_at_start(data, || sink.check())? =>
                     {
                         Output::UseInput
                     }
                     result => result,
                 };
+                if obj.flate_start.is_some()
+                    && !matches!(result, Output::Decoded(_))
+                    && let Some(hooks) = &mut hooks
+                {
+                    hooks.unknown_flags();
+                }
                 if let Output::UseInput = result {
                     // The current stage still owns this borrowed input, including earlier filters' output.
-                    input_verdict = Some(visit_stream(data, content, sink)?);
+                    input_verdict = Some(visit_stream(data, content, hooks.as_ref(), sink)?);
                 }
                 Ok(result)
             };
@@ -856,37 +1153,77 @@ pub(super) fn extract(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handl
             None => input_bytes,
         };
         let data = source.as_ref();
+        if let Some(start) = obj.flate_start
+            && let Some(hooks) = &mut hooks
+        {
+            if data.is_empty()
+                || data.len() > TOKEN_BLOCK
+                || sink.child_limit().is_some()
+                || data.len() as u64 > sink.remaining()
+                || data.len() as u64 > sink.max_file_size()
+            {
+                hooks.unknown_flags();
+            } else if !locked && pdf.security.is_none() {
+                hooks.flate_decoded(start);
+            }
+        }
         let (retain, skipped) =
             if let (Some(directory), Some(packed)) = (directory, packed.as_mut()) {
                 let retain = packed.inspect(
                     directory,
                     directories == 1,
                     &source,
-                    &mut pdf.lengths,
-                    &mut pdf.contents,
+                    &mut pdf,
+                    hooks.as_mut(),
                     sink,
                 )?;
                 (retain, sink.skip_declared_size(data.len() as u64))
             } else {
                 (false, false)
             };
-        if !skipped && visit_stream(data, content, sink)? {
+        if !skipped && visit_stream(data, content, hooks.as_ref(), sink)? {
             return Ok(Handling::Stopped);
         }
         if retain {
             retained = Some(source);
         }
     }
-    packed.map_or(Ok(Handling::Complete), |packed| {
-        packed.finish(retained.as_ref().map(AsRef::as_ref), sink)
-    })
+    if let Some(packed) = packed {
+        if packed.obfuscated_name
+            && let Some(hooks) = &mut hooks
+        {
+            hooks.obfuscated_name();
+        }
+        pdf.obfuscated_name |= packed.obfuscated_name;
+        let result = packed.finish(retained.as_ref().map(AsRef::as_ref), hooks.as_ref(), sink)?;
+        if result != Handling::Complete {
+            return Ok(result);
+        }
+    }
+    if let Some(hooks) = &hooks
+        && let Some(result) = hooks.finish(sink)?
+    {
+        return Ok(result);
+    }
+    if options.heuristic_alerts
+        && pdf.obfuscated_name
+        && sink.report_heuristic("Heuristics.PDF.ObfuscatedNameObject")
+    {
+        return Ok(Handling::Stopped);
+    }
+    Ok(Handling::Complete)
 }
 
-fn physical_stream(data: &[u8], content: bool, sink: &mut dyn ChildSink) -> io::Result<bool> {
+fn physical_stream(
+    data: &[u8],
+    content: bool,
+    hooks: Option<&Hooks<'_>>,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
     if sink.skip_declared_size(data.len() as u64) {
         return Ok(false);
     }
-    visit_stream(data, content, sink)
+    visit_stream(data, content, hooks, sink)
 }
 
 fn record_child_limit(size: u64, sink: &mut dyn ChildSink) {
@@ -895,16 +1232,43 @@ fn record_child_limit(size: u64, sink: &mut dyn ChildSink) {
     }
 }
 
-fn visit_stream(data: &[u8], content: bool, sink: &mut dyn ChildSink) -> io::Result<bool> {
+fn visit_stream(
+    data: &[u8],
+    content: bool,
+    hooks: Option<&Hooks<'_>>,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
     if sink.child_limit().is_some() {
         record_child_limit(data.len() as u64, sink);
         return Ok(false);
     }
-    if sink.child_bytes(data, None)? {
+    if visit_dump(data, hooks, sink)? {
         return Ok(true);
     }
     if content {
         return scan_page_text(data, sink);
+    }
+    Ok(false)
+}
+
+fn visit_dump(
+    data: &[u8],
+    hooks: Option<&Hooks<'_>>,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
+    let post = hooks.filter(|_| {
+        sink.child_limit().is_none() && !data.is_empty() && (data.len() as u64) <= sink.remaining()
+    });
+    if sink.child_bytes(data, None)? {
+        return Ok(true);
+    }
+    if let Some(hooks) = post
+        && matches!(
+            hooks.run(PdfPhase::PostDump, data, sink)?,
+            HookControl::Found
+        )
+    {
+        return Ok(true);
     }
     Ok(false)
 }
