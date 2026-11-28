@@ -71,6 +71,15 @@ impl<'a> Hooks<'a> {
         self.set_flag(1 << 11);
     }
 
+    pub fn bad_stream_start(&mut self) {
+        // Stock clears BAD_STREAMSTART before END on encrypted documents.
+        if self.flags.is_some_and(|bits| bits & (1 << 17) == 0) {
+            self.set_flag(1 << 7);
+        } else {
+            self.unknown_flags();
+        }
+    }
+
     fn set_flag(&mut self, bit: u32) {
         self.known_nonzero = true;
         if let Some(flags) = &mut self.flags {
@@ -106,7 +115,7 @@ impl<'a> Hooks<'a> {
             if index % 1024 == 0 {
                 sink.check()?;
             }
-            if object.ordinary_flate && pdf.contents.contains(&object.id) {
+            if object.flate_start.is_some() && pdf.contents.contains(&object.id) {
                 streams.insert(((object.id.0 << 8) | object.id.1) as u32);
             }
         }
@@ -300,25 +309,29 @@ pub(super) fn direct_contents(rest: &[u8]) -> bool {
             .is_some_and(|tail| matches!(tail, [b'R', b' ' | b'\r' | b'\n' | b'\t' | b'>', ..]))
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum FlateStart {
+    Normal,
+    LoneCr,
+}
+
 // Prove identical input bounds without changing either the length fallback or
 // the decoder. Stock searches for the first raw "stream" in the object's body.
-pub(super) fn ordinary_flate(body: &[u8], encoded: &[u8]) -> bool {
-    let Some(at) = memmem::find(&body[..body.len().min(TOKEN_BLOCK)], b"stream") else {
-        return false;
-    };
+pub(super) fn flate_start(body: &[u8], encoded: &[u8]) -> Option<FlateStart> {
+    let at = memmem::find(&body[..body.len().min(TOKEN_BLOCK)], b"stream")?;
     let header = &body[..at];
     if !header
         .iter()
         .all(|b| b.is_ascii_alphanumeric() || b" \r\t\n/<>".contains(b))
     {
-        return false;
+        return None;
     }
     let mut tokens = Tokens {
         data: header,
         pos: 0,
     };
     if tokens.next() != Some(b"<<") {
-        return false;
+        return None;
     }
     let mut filtered = false;
     let mut embedded = false;
@@ -334,31 +347,29 @@ pub(super) fn ordinary_flate(body: &[u8], encoded: &[u8]) -> bool {
                 embedded = true
             }
             Some(b"/Length") if length.is_none() => {
-                let Some(value) = tokens.next().and_then(number) else {
-                    return false;
-                };
-                length = Some(value);
+                let value = number(tokens.next()?)?;
+                // Both parsers try an indirect length after a literal space.
+                // This dictionary permits only a following key or closing pair.
+                length = Some((value, header.get(tokens.pos) == Some(&b' ')));
             }
             Some(b">>") if tokens.next().is_none() => break,
-            _ => return false,
+            _ => return None,
         }
     }
-    let Some(length) = length.filter(|&n| n > 0) else {
-        return false;
-    };
-    let after = &body[at + 6..];
-    let Some(payload) = after
-        .strip_prefix(b"\r\n")
-        .or_else(|| after.strip_prefix(b"\n"))
-    else {
-        return false;
+    let (length, full_stream) = length.filter(|&(n, _)| n > 0)?;
+    let (start, payload) = match &body[at + 6..] {
+        [b'\r', b'\n', rest @ ..] | [b'\n', rest @ ..] => (FlateStart::Normal, rest),
+        // Stock retains this CR in the raw length, then skips it inside Flate.
+        // Only the full-stream fallback preserves the same compressed slice.
+        [b'\r', rest @ ..] if full_stream && encoded.len() > 2 => (FlateStart::LoneCr, rest),
+        _ => return None,
     };
     if !filtered
         || matches!(encoded.first(), None | Some(b'\r' | b'\n'))
         || !std::ptr::eq(encoded.as_ptr(), payload.as_ptr())
         || !matches!(encoded.get(length..), Some(b"" | b"\r\n" | b"\n"))
     {
-        return false;
+        return None;
     }
     payload
         .get(encoded.len()..)
@@ -366,6 +377,7 @@ pub(super) fn ordinary_flate(body: &[u8], encoded: &[u8]) -> bool {
         .is_some_and(|tail| {
             tail.len() <= TOKEN_BLOCK && tail.iter().all(|b| b" \r\n\t".contains(b))
         })
+        .then_some(start)
 }
 
 fn contains(data: &[u8], pattern: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {

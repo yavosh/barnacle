@@ -1723,3 +1723,30 @@ fn environment_image(probe: Vec<String>, diagnostics: &[(u64, u64, &str)]) -> St
         &[probe, vec![report(6), ret()], vec![ret()]],
     )
 }
+// Pack the current phase and flags into one tagged decimal debug record.
+pub fn pdf_phase_mask() -> String {
+    program(
+        258,
+        "Local.Receipt.PdfPhaseMask",
+        &[callable(&[32, 32]), callable(&[32])],
+        &[
+            (DEBUG_UINT, 69, "debug_print_uint"),
+            (78, 70, "pdf_get_flags"),
+            (87, 70, "pdf_get_phase"),
+        ],
+        format!("G{}{}{}@\x60", number(0), number(1), number(0)),
+        &[Function {
+            args: 0,
+            slots: &[32, 32, 32, 32],
+            blocks: &[vec![
+                call(0, 87, &[]),
+                call(1, 78, &[]),
+                op(32, 0, 8, &[number(0), immediate(16, 4)]),
+                op(32, 2, 12, &[number(0), number(1)]),
+                op(32, 2, 12, &[number(2), immediate(0x5100_0000, 4)]),
+                call(3, DEBUG_UINT, &[number(2)]),
+                ret(),
+            ]],
+        }],
+    )
+}

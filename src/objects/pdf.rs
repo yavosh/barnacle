@@ -7,7 +7,7 @@ use std::io::{self, Write};
 mod destination;
 mod filters;
 mod hooks;
-use hooks::Hooks;
+use hooks::{FlateStart, Hooks};
 mod object_stream;
 mod security;
 use filters::{Filter, Output};
@@ -230,7 +230,7 @@ struct Object<'a> {
     raw_destination: bool,
     encoded: Option<&'a [u8]>,
     filters: Vec<Filter>,
-    ordinary_flate: bool,
+    flate_start: Option<FlateStart>,
     image: bool,
     embedded: bool,
     metadata: bool,
@@ -723,12 +723,12 @@ fn parse<'a>(
         if let Some(hooks) = hooks.as_deref_mut() {
             hooks.physical(obj.id, obj.start, input.pos, sink)?;
             if saw_filter {
-                obj.ordinary_flate = hooks.can_verify_object()
-                    && obj.filters.as_slice() == [Filter::Flate]
-                    && obj.encoded.is_some_and(|encoded| {
-                        hooks::ordinary_flate(&data[obj.start..input.pos - 6], encoded)
+                if hooks.can_verify_object() && obj.filters.as_slice() == [Filter::Flate] {
+                    obj.flate_start = obj.encoded.and_then(|encoded| {
+                        hooks::flate_start(&data[obj.start..input.pos - 6], encoded)
                     });
-                if !obj.ordinary_flate {
+                }
+                if obj.flate_start.is_none() {
                     hooks.unknown_flags();
                 }
             }
@@ -1027,7 +1027,7 @@ pub(super) fn extract(
             return Ok(Handling::Incomplete);
         }
         if let Some(hooks) = &mut hooks
-            && ((!obj.filters.is_empty() && !obj.ordinary_flate)
+            && ((!obj.filters.is_empty() && obj.flate_start.is_none())
                 || (length > 0 && bytes.len() > length.saturating_add(20)))
         {
             hooks.unknown_flags();
@@ -1066,7 +1066,7 @@ pub(super) fn extract(
                     }
                     result => result,
                 };
-                if obj.ordinary_flate
+                if obj.flate_start.is_some()
                     && !matches!(result, Output::Decoded(_))
                     && let Some(hooks) = &mut hooks
                 {
@@ -1110,15 +1110,19 @@ pub(super) fn extract(
             None => input_bytes,
         };
         let data = source.as_ref();
-        if obj.ordinary_flate
-            && (data.is_empty()
+        if let Some(start) = obj.flate_start
+            && let Some(hooks) = &mut hooks
+        {
+            if data.is_empty()
                 || data.len() > TOKEN_BLOCK
                 || sink.child_limit().is_some()
                 || data.len() as u64 > sink.remaining()
-                || data.len() as u64 > sink.max_file_size())
-            && let Some(hooks) = &mut hooks
-        {
-            hooks.unknown_flags();
+                || data.len() as u64 > sink.max_file_size()
+            {
+                hooks.unknown_flags();
+            } else if start == FlateStart::LoneCr && !locked && pdf.security.is_none() {
+                hooks.bad_stream_start();
+            }
         }
         let (retain, skipped) =
             if let (Some(directory), Some(packed)) = (directory, packed.as_mut()) {

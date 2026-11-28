@@ -721,6 +721,7 @@ fn receipt_pdf(escaped_name: bool) -> (Vec<u8>, usize, usize) {
 }
 
 fn compare_pdf_hooks(executable: &Path, miss: &str) -> io::Result<()> {
+    pdf_signed::check_phase_masks(executable, miss)?;
     let options = "BytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n";
     let (receipt, first, size) = receipt_pdf(false);
     let (escaped, end_first, end_size) = receipt_pdf(true);
