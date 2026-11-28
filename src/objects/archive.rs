@@ -340,6 +340,7 @@ mod tests {
         let mut walk = Traversal {
             options: &options,
             temporary_directory: directory.path(),
+            section_hashes: None,
             parents: Vec::new(),
             normalized_depth: 0,
             bytes_scanned: 0,

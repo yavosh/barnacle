@@ -171,6 +171,7 @@ pub(super) enum ScanResult {
 pub(super) struct Generation {
     sources: Vec<Source>,
     index: Index,
+    section_hashes: Option<Index>,
     body: BodyIndex,
     logical: LogicalIndex,
     temporary_directory: PathBuf,
@@ -267,7 +268,7 @@ impl Generation {
                     paths.push((output, false));
                 }
                 "hdb" | "hsb" | "ndb" | "ndu" | "ldb" | "ldu" | "ign" | "ign2" | "fp" | "sfp"
-                | "idb" => {
+                | "idb" | "mdb" | "msb" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
@@ -279,11 +280,13 @@ impl Generation {
         let mut body_paths = Vec::new();
         let mut logical_paths = Vec::new();
         let mut hash_paths = Vec::new();
+        let mut section_paths = Vec::new();
         let mut icon_paths = Vec::new();
         for (path, official) in &paths {
             let group = match extension(path).as_str() {
                 "ndb" | "ndu" => &mut body_paths,
                 "ldb" | "ldu" | "cbc" => &mut logical_paths,
+                "mdb" | "msb" => &mut section_paths,
                 "idb" => {
                     icon_paths.push(path.as_path());
                     continue;
@@ -296,7 +299,8 @@ impl Generation {
             && (has_local_bytecode
                 || !body_paths.is_empty()
                 || !logical_paths.is_empty()
-                || !icon_paths.is_empty())
+                || !icon_paths.is_empty()
+                || !section_paths.is_empty())
         {
             (Feed::default(), IgnoreSet::default())
         } else {
@@ -309,6 +313,15 @@ impl Generation {
         index::build(&db, &mut feed.rules)?;
         drop(feed);
         let index = Index::open_pread(&db)?;
+        let section_hashes = if section_paths.is_empty() {
+            None
+        } else {
+            let mut sections = Feed::load_section_sources(&section_paths, PINNED_FLEVEL, &ignores)?;
+            let table = temp.path().join("sections.bhi");
+            index::build(&table, &mut sections.rules)?;
+            drop(sections);
+            Some(Index::open_memory(&table)?)
+        };
         // Unlink each private rule source after opening it so its pages can be released.
         let open_snapshot = |path: &Path| {
             let file = File::open(path)?;
@@ -354,6 +367,7 @@ impl Generation {
         Ok(Self {
             sources: inputs,
             index,
+            section_hashes,
             body,
             logical,
             temporary_directory: config.temporary_directory.clone(),
@@ -435,12 +449,15 @@ impl Generation {
             .flatten();
         let mut expired = false;
         let verdict = object.with_bytes(|bytes| {
-            objects::scan_with_hooks(
+            objects::scan_with_rules(
                 bytes,
                 &self.objects,
                 &self.temporary_directory,
-                self.logical.pdf_hooks(),
-                self.logical.pe_hooks(),
+                objects::ScanRules {
+                    pdf_hooks: self.logical.pdf_hooks(),
+                    pe_hooks: self.logical.pe_hooks(),
+                    section_hashes: self.section_hashes.as_ref(),
+                },
                 |obj, check| {
                     if !obj.logical_step.is_resuming() {
                         let header = &obj.bytes[..obj.bytes.len().min(raw::HEADER_SIZE)];
@@ -793,6 +810,21 @@ mod tests {
         assert_eq!(local.as_deref(), Some("Mixed.UNOFFICIAL"));
         // Stock loads 101,744 body signatures from these official archives at flevel 213.
         assert_eq!(db.body.rule_count(), 101_745);
+        // The pinned daily.msb includes a SHA-256 section rule for a test signature.
+        let digest_hex = "f9b304ced34fcce3ab75c6dc58ad59e4d62177ffed35494f79f09bc4e8986c16";
+        let mut digest = [0; 32];
+        for (i, byte) in digest.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&digest_hex[2 * i..2 * i + 2], 16).unwrap();
+        }
+        assert_eq!(
+            db.section_hashes
+                .as_ref()
+                .unwrap()
+                .lookup(barnacle::Algorithm::Sha256, &digest, Some(45_056))
+                .unwrap()
+                .as_deref(),
+            Some("Eicar-Test-Signature")
+        );
         assert_eq!(
             db.body
                 .first_match(bytes, &ObjectContext::raw(bytes))

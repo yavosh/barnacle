@@ -89,6 +89,8 @@ pub(super) fn extract(
                         | "ndb"
                         | "ldb"
                         | "idb"
+                        | "mdb"
+                        | "msb"
                         | "ign"
                         | "ign2"
                         | "fp"

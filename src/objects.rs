@@ -1,6 +1,7 @@
 //! Object traversal for one scan against one immutable database generation.
 use crate::body::{HandlerType, LogicalObject, ObjectContext, Target};
 use crate::bytecode::{PdfHookContext, PdfHookResult, Program};
+use crate::index::Index;
 use md5::{Digest, Md5};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -382,6 +383,7 @@ type Matcher<'a> =
 struct Traversal<'a> {
     options: &'a Options,
     temporary_directory: &'a Path,
+    section_hashes: Option<&'a Index>,
     parents: Vec<Layer>,
     normalized_depth: usize,
     bytes_scanned: u64,
@@ -451,12 +453,42 @@ pub fn scan_with_hooks(
     temporary_directory: &Path,
     pdf_hooks: Option<PdfHooks<'_>>,
     pe_hooks: Option<PeHooks<'_>>,
+    matcher: impl FnMut(Object<'_>, &mut dyn FnMut() -> io::Result<()>) -> io::Result<Verdict>,
+    check: impl FnMut() -> io::Result<()>,
+) -> io::Result<Verdict> {
+    scan_with_rules(
+        bytes,
+        options,
+        temporary_directory,
+        ScanRules {
+            pdf_hooks,
+            pe_hooks,
+            section_hashes: None,
+        },
+        matcher,
+        check,
+    )
+}
+
+/// Rules and hooks from one database generation.
+pub struct ScanRules<'a> {
+    pub pdf_hooks: Option<PdfHooks<'a>>,
+    pub pe_hooks: Option<PeHooks<'a>>,
+    pub section_hashes: Option<&'a Index>,
+}
+
+pub fn scan_with_rules(
+    bytes: &[u8],
+    options: &Options,
+    temporary_directory: &Path,
+    rules: ScanRules<'_>,
     mut matcher: impl FnMut(Object<'_>, &mut dyn FnMut() -> io::Result<()>) -> io::Result<Verdict>,
     mut check: impl FnMut() -> io::Result<()>,
 ) -> io::Result<Verdict> {
     let mut walk = Traversal {
         options,
         temporary_directory,
+        section_hashes: rules.section_hashes,
         parents: Vec::new(),
         normalized_depth: 0,
         bytes_scanned: 0,
@@ -465,8 +497,8 @@ pub fn scan_with_hooks(
         first_limit: None,
         deferred_heuristic: None,
         last_handler_hash: [0; 16],
-        pdf_hooks,
-        pe_hooks,
+        pdf_hooks: rules.pdf_hooks,
+        pe_hooks: rules.pe_hooks,
         pe_hook_hits: Vec::new(),
         matcher: &mut matcher,
         check: &mut check,
@@ -869,6 +901,17 @@ impl Traversal<'_> {
             )?;
             if result == Handling::Incomplete || self.stopped.is_some() {
                 return Ok(result);
+            }
+        }
+        if self.options.scan_pe
+            && matches!(file_type.parser, classify::Parser::Pe)
+            && let Some(index) = self.section_hashes
+        {
+            for section in file_type.context.pe_sections(bytes) {
+                if let Some(name) = index.match_bytes(section, self.check)? {
+                    self.stopped = Some(Verdict::Found(name));
+                    return Ok(Handling::Stopped);
+                }
             }
         }
         file_type.after_raw(bytes, self.options, self)
