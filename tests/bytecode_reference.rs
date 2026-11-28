@@ -1383,6 +1383,17 @@ fn compare_bytecode_write(executable: &Path, miss: &str) -> io::Result<()> {
             "stream: Local.Generated.Handler.UNOFFICIAL FOUND\0",
         )],
     )?;
+    // A failing program that does not write output must not discard the queued handler.
+    run(
+        scalar::environment(492, 484, 0, false),
+        "DisableCache no\n",
+        "",
+        handler,
+        &[(
+            &receipt,
+            "stream: Local.Generated.Handler.UNOFFICIAL FOUND\0",
+        )],
+    )?;
     run(scalar::write_probe(Return), "", "", "", &[(parent, miss)])?;
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_luma8(140_000, 1)

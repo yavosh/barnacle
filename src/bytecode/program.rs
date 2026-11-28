@@ -31,7 +31,6 @@ pub struct Program {
     module_globals: Box<[Global]>,
     uses_match_offsets: bool,
     pub(crate) match_count_slots: u64,
-    pub(crate) writes_output: bool,
 }
 
 #[derive(Debug)]
@@ -224,7 +223,6 @@ impl Program {
             trigger: trigger.into(),
             uses_match_offsets,
             match_count_slots,
-            writes_output: apis.contains(&host::WRITE),
             functions,
             module_globals: if uses_module_pointers {
                 globals.into()

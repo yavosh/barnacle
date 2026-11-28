@@ -481,10 +481,7 @@ impl LogicalIndex {
             while let Some(&(key, pe_hook)) = cursor.pending.last() {
                 let id = key.1;
                 let program = self.bytecode.get(&id);
-                if step.is_some()
-                    && !matches.handlers.is_empty()
-                    && program.is_some_and(|program| program.writes_output)
-                {
+                if step.is_some() && !matches.handlers.is_empty() && program.is_some() {
                     paused = true;
                     break;
                 }
