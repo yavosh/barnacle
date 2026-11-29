@@ -12,6 +12,7 @@ Barnacle is an independent Rust implementation of a scanner for ClamAV signature
 
 ## Code
 
+- Follow the [Rust code guide](docs/code-guide.md). Before opening a PR, review the changed code for conformity with the guide.
 - Favor simple, readable code; don't over-engineer or add speculative features.
 - Prefer the simplest readable solution; avoid unnecessary abstractions.
 - **Surgical edits:** change only lines the request requires. Don't "improve" adjacent code/comments/formatting. Match existing style even if you'd write it differently. Mention unrelated issues/dead code — don't fix unasked. Clean up orphans you created (unused imports/vars); leave pre-existing dead code alone.
