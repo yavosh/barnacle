@@ -320,6 +320,65 @@ fn compare_ignores(profile: &Profile<'_>) -> io::Result<()> {
     Ok(())
 }
 
+fn zip_with_protected_members(count: usize) -> io::Result<Vec<u8>> {
+    let mut zip = zip::zip(
+        &[
+            ("readable.txt", FIRST),
+            ("closed1.txt", SECOND),
+            ("closed2.txt", SECOND),
+            ("closed3.txt", SECOND),
+        ][..count],
+        false,
+        false,
+        true,
+    )?;
+    let mut directory_at = zip.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    while zip[directory_at..].starts_with(b"PK\x01\x02") {
+        let n = usize::from(u16::from_le_bytes(
+            zip[directory_at + 28..directory_at + 30]
+                .try_into()
+                .unwrap(),
+        ));
+        let offset = u32::from_le_bytes(
+            zip[directory_at + 42..directory_at + 46]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        if offset != 0 {
+            // With no passwords, stock skips members marked encrypted.
+            zip[directory_at + 8] |= 1;
+            zip[offset + 6] |= 1;
+        }
+        directory_at += 46 + n;
+    }
+    Ok(zip)
+}
+
+fn compare_local_header_retry(profile: &Profile<'_>) -> io::Result<()> {
+    for (count, label, expected) in [
+        (
+            4,
+            "local retry uses physical header order after partial extraction",
+            "Metadata.Retry.UNOFFICIAL",
+        ),
+        (
+            3,
+            "local retry requires a low unpacked-to-catalogued ratio",
+            "Metadata.Container.UNOFFICIAL",
+        ),
+    ] {
+        let zip = zip_with_protected_members(count)?;
+        let hash = hash_rule(&zip, "Metadata.Container");
+        profile.compare(
+            "Metadata.Retry:CL_TYPE_ZIP:*:^readable[.]txt$:*:*:0:1:*:*\n",
+            &[("competing.hdb", &hash)],
+            "",
+            &[(label, &zip, Some(expected))],
+        )?;
+    }
+    Ok(())
+}
+
 fn compare_filename_bytes(profile: &Profile<'_>) -> io::Result<()> {
     let long_name = format!("{}tail.txt", "a".repeat(255));
     let long = zip::zip(&[(&long_name, FIRST)], false, false, false)?;
@@ -366,6 +425,7 @@ fn compare(executable: &Path, miss: &str) -> io::Result<()> {
     compare_metadata(&profile)?;
     compare_order(&profile)?;
     compare_ignores(&profile)?;
+    compare_local_header_retry(&profile)?;
     compare_filename_bytes(&profile)
 }
 

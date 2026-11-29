@@ -1022,8 +1022,7 @@ impl Traversal<'_> {
 
 impl ChildSink for Traversal<'_> {
     fn has_zip_metadata(&self) -> bool {
-        !self.allowed
-            && self.metadata.is_some_and(crate::ContainerMetadata::has_zip)
+        self.metadata.is_some_and(crate::ContainerMetadata::has_zip)
             && self
                 .parents
                 .last()
@@ -1031,6 +1030,9 @@ impl ChildSink for Traversal<'_> {
     }
 
     fn zip_metadata(&mut self, member: crate::container_metadata::Member<'_>) -> io::Result<bool> {
+        if self.allowed {
+            return Ok(false);
+        }
         let metadata = self.metadata.expect("ZIP metadata is enabled");
         let size = self.parents.last().expect("active ZIP map").size;
         for (index, rule) in metadata.zip_rules().enumerate() {

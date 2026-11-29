@@ -107,6 +107,7 @@ Official-feed scans still return incomplete before matching.
 The section index uses resident memory. Full-daemon memory and throughput qualification remain open.
 
 ZIP metadata matches use the central and local headers before extraction.
+When stock retries in physical ZIP order, Barnacle checks each local header before scanning its member.
 The pinned `.cdb` loader ignores the reserved CRC and Res2 fields. Conditional ignores hash the signature name.
 The pinned Debian build has no UnRAR module, so its RAR rules produce no metadata findings.
 Active rules for other containers or wildcard types return a load error until those metadata events are supported.
