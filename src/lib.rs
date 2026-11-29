@@ -6,6 +6,8 @@ use md5::{Digest, Md5};
 use sha1::Sha1;
 use sha2::Sha256;
 
+mod authenticode;
+pub use authenticode::CertificateRules;
 pub mod body;
 pub mod bytecode;
 mod container_metadata;

@@ -90,6 +90,7 @@ pub(super) fn extract(
                         | "ldb"
                         | "idb"
                         | "cdb"
+                        | "crb"
                         | "ftm"
                         | "pdb"
                         | "wdb"

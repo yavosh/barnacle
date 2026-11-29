@@ -161,6 +161,7 @@ pub struct Options {
     pub heuristic_scan_precedence: bool,
     pub scan_archive: bool,
     pub scan_pe: bool,
+    pub check_pe_certificates: bool,
     pub max_embedded_pe: u64,
     pub scan_elf: bool,
     pub scan_pdf: bool,
@@ -198,6 +199,7 @@ impl Default for Options {
             heuristic_scan_precedence: false,
             scan_archive: true,
             scan_pe: true,
+            check_pe_certificates: true,
             max_embedded_pe: 40 << 20,
             scan_elf: true,
             scan_pdf: true,
@@ -414,6 +416,7 @@ struct Traversal<'a> {
     options: &'a Options,
     temporary_directory: &'a Path,
     section_hashes: Option<&'a Index>,
+    certificates: Option<&'a crate::CertificateRules>,
     allowlist: Option<&'a FileAllowlist>,
     metadata: Option<&'a crate::ContainerMetadata>,
     phishing: Option<&'a crate::PhishingRules>,
@@ -500,6 +503,7 @@ pub fn scan_with_hooks(
             pdf_hooks,
             pe_hooks,
             section_hashes: None,
+            certificates: None,
             metadata: None,
             phishing: None,
             allowlist: None,
@@ -515,6 +519,7 @@ pub struct ScanRules<'a> {
     pub pdf_hooks: Option<PdfHooks<'a>>,
     pub pe_hooks: Option<PeHooks<'a>>,
     pub section_hashes: Option<&'a Index>,
+    pub certificates: Option<&'a crate::CertificateRules>,
     pub metadata: Option<&'a crate::ContainerMetadata>,
     /// URL rules for links collected from mail at this layer.
     pub phishing: Option<&'a crate::PhishingRules>,
@@ -556,6 +561,7 @@ pub fn scan_with_file_magic(
         options,
         temporary_directory,
         section_hashes: rules.section_hashes,
+        certificates: rules.certificates,
         metadata: rules.metadata,
         phishing: rules.phishing,
         file_magic,
@@ -693,6 +699,29 @@ impl Traversal<'_> {
                 return Ok(());
             }
             if !replaces_files && classify::ignored(bytes) {
+                return Ok(());
+            }
+        }
+        if self.options.check_pe_certificates && file_type.context.is_valid_pe() {
+            let decision = crate::authenticode::check(
+                bytes,
+                self.certificates,
+                self.allowlist,
+                self.allowed,
+                self.options.heuristic_scan_precedence,
+                self.check,
+            )?;
+            if let Some(name) = decision.blocked {
+                self.stopped = Some(Verdict::Found(name.to_owned()));
+                return Ok(());
+            }
+            for name in decision.heuristics {
+                self.report_heuristic(name);
+            }
+            if decision.trusted {
+                if self.parents.is_empty() && self.deferred_heuristic.is_none() {
+                    self.stopped = Some(Verdict::Skipped);
+                }
                 return Ok(());
             }
         }

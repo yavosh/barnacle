@@ -178,6 +178,7 @@ pub(super) struct Generation {
     metadata: ContainerMetadata,
     file_magic: Option<objects::FileMagic>,
     phishing: Option<barnacle::PhishingRules>,
+    certificates: Option<barnacle::CertificateRules>,
     body: BodyIndex,
     logical: LogicalIndex,
     temporary_directory: PathBuf,
@@ -217,6 +218,15 @@ fn daily_version() -> io::Result<String> {
 
 impl Generation {
     pub(super) fn load(config: &Config) -> io::Result<Self> {
+        // Stock loads the initial databases before applying DisableCertCheck.
+        Self::load_sources(config, true)
+    }
+
+    pub(super) fn reload(config: &Config) -> io::Result<Self> {
+        Self::load_sources(config, config.objects.check_pe_certificates)
+    }
+
+    fn load_sources(config: &Config, load_certificates: bool) -> io::Result<Self> {
         let inputs = sources(config)?;
         let has_cvd = inputs.iter().any(|s| extension(&s.path) == "cvd");
         if has_cvd
@@ -277,7 +287,7 @@ impl Generation {
                     paths.push((output, false));
                 }
                 "hdb" | "hsb" | "ndb" | "ndu" | "ldb" | "ldu" | "ign" | "ign2" | "fp" | "sfp"
-                | "idb" | "mdb" | "msb" | "cdb" | "ftm" | "pdb" | "wdb" | "gdb" => {
+                | "idb" | "mdb" | "msb" | "cdb" | "ftm" | "pdb" | "wdb" | "gdb" | "crb" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
@@ -294,6 +304,7 @@ impl Generation {
         let mut metadata_paths = Vec::new();
         let mut magic_paths = Vec::new();
         let mut phishing_paths = Vec::new();
+        let mut certificate_paths = Vec::new();
         let mut icon_paths = Vec::new();
         for (path, official) in &paths {
             let group = match extension(path).as_str() {
@@ -301,6 +312,10 @@ impl Generation {
                 "ldb" | "ldu" | "cbc" => &mut logical_paths,
                 "mdb" | "msb" => &mut section_paths,
                 "cdb" => &mut metadata_paths,
+                "crb" => {
+                    certificate_paths.push(path.as_path());
+                    continue;
+                }
                 "ftm" => {
                     magic_paths.push(path.as_path());
                     continue;
@@ -330,6 +345,7 @@ impl Generation {
                 || !icon_paths.is_empty()
                 || !section_paths.is_empty()
                 || !metadata_paths.is_empty()
+                || !certificate_paths.is_empty()
                 || !magic_paths.is_empty()
                 || inputs
                     .iter()
@@ -351,6 +367,9 @@ impl Generation {
                 || config.objects.alert_phishing_ssl
                 || config.objects.alert_phishing_cloak))
             .then(|| barnacle::PhishingRules::load(&phishing_paths, PINNED_FLEVEL))
+            .transpose()?;
+        let certificates = (load_certificates && !certificate_paths.is_empty())
+            .then(|| barnacle::CertificateRules::load(&certificate_paths, PINNED_FLEVEL))
             .transpose()?;
         let allowlist = FileAllowlist::load(&allowlist_paths, PINNED_FLEVEL, &ignores)?;
         let needs_hashes = (!partial_only && has_hash_rules)
@@ -433,6 +452,7 @@ impl Generation {
             metadata,
             file_magic,
             phishing,
+            certificates,
             body,
             logical,
             temporary_directory: config.temporary_directory.clone(),
@@ -532,6 +552,7 @@ impl Generation {
                     section_hashes: self.section_hashes.as_ref(),
                     metadata: Some(&self.metadata),
                     phishing: self.phishing.as_ref(),
+                    certificates: self.certificates.as_ref(),
                     allowlist: (!self.allowlist.is_empty()).then_some(&self.allowlist),
                     root_hashes: hashes.as_ref(),
                 },
