@@ -59,7 +59,7 @@ fn bracket(bytes: &mut &[u8], out: &mut String) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn compile(source: &str) -> io::Result<Regex> {
+pub(crate) fn compile(source: &str) -> io::Result<Regex> {
     if !source.is_ascii() || source.as_bytes().contains(&0) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,

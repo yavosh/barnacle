@@ -1,10 +1,13 @@
 mod data;
 mod entities;
+mod links;
 mod script;
 mod value;
 use super::{ChildSink, Handling, Target};
 use std::io::{self, BufWriter, Seek, Write};
 use tempfile::SpooledTempFile;
+
+pub(super) use links::scan as scan_mail_links;
 
 const MAGIC: &[&[u8]] = &[
     b"<HTML>", b"<Html>", b"<html>", b"<HEAD>", b"<Head>", b"<head>", b"<IFRAME", b"<iframe",

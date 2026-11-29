@@ -109,6 +109,7 @@ fn zip_metadata_checks_cancellation_between_rule_batches() -> io::Result<()> {
                 pe_hooks: None,
                 section_hashes: None,
                 metadata: Some(table),
+                phishing: None,
                 allowlist: None,
                 root_hashes: None,
             },

@@ -177,6 +177,7 @@ pub(super) struct Generation {
     allowlist: FileAllowlist,
     metadata: ContainerMetadata,
     file_magic: Option<objects::FileMagic>,
+    phishing: Option<barnacle::PhishingRules>,
     body: BodyIndex,
     logical: LogicalIndex,
     temporary_directory: PathBuf,
@@ -251,6 +252,7 @@ impl Generation {
             let path = &source.path;
             let ext = extension(path);
             match ext.as_str() {
+                "pdb" | "wdb" | "gdb" if !config.phishing_urls => continue,
                 "cvd" => cvd::extract(
                     path,
                     temp.path(),
@@ -275,7 +277,7 @@ impl Generation {
                     paths.push((output, false));
                 }
                 "hdb" | "hsb" | "ndb" | "ndu" | "ldb" | "ldu" | "ign" | "ign2" | "fp" | "sfp"
-                | "idb" | "mdb" | "msb" | "cdb" | "ftm" => {
+                | "idb" | "mdb" | "msb" | "cdb" | "ftm" | "pdb" | "wdb" | "gdb" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
@@ -291,6 +293,7 @@ impl Generation {
         let mut allowlist_paths = Vec::new();
         let mut metadata_paths = Vec::new();
         let mut magic_paths = Vec::new();
+        let mut phishing_paths = Vec::new();
         let mut icon_paths = Vec::new();
         for (path, official) in &paths {
             let group = match extension(path).as_str() {
@@ -300,6 +303,12 @@ impl Generation {
                 "cdb" => &mut metadata_paths,
                 "ftm" => {
                     magic_paths.push(path.as_path());
+                    continue;
+                }
+                "pdb" | "wdb" | "gdb" => {
+                    if config.phishing_urls {
+                        phishing_paths.push(path.as_path());
+                    }
                     continue;
                 }
                 "fp" | "sfp" if !official => {
@@ -322,6 +331,9 @@ impl Generation {
                 || !section_paths.is_empty()
                 || !metadata_paths.is_empty()
                 || !magic_paths.is_empty()
+                || inputs
+                    .iter()
+                    .any(|s| matches!(extension(&s.path).as_str(), "pdb" | "wdb" | "gdb"))
                 || !allowlist_paths.is_empty())
         {
             (Feed::default(), IgnoreSet::default())
@@ -334,6 +346,12 @@ impl Generation {
             .then(|| objects::FileMagic::load(&magic_paths, PINNED_FLEVEL))
             .transpose()?;
         let metadata = ContainerMetadata::load(&metadata_paths, PINNED_FLEVEL, &ignores)?;
+        let phishing = (config.phishing_urls
+            && (!phishing_paths.is_empty()
+                || config.objects.alert_phishing_ssl
+                || config.objects.alert_phishing_cloak))
+            .then(|| barnacle::PhishingRules::load(&phishing_paths, PINNED_FLEVEL))
+            .transpose()?;
         let allowlist = FileAllowlist::load(&allowlist_paths, PINNED_FLEVEL, &ignores)?;
         let needs_hashes = (!partial_only && has_hash_rules)
             || config.extended_detection_info
@@ -362,7 +380,13 @@ impl Generation {
             fs::remove_file(path)?;
             Ok(file)
         };
-        let body = BodyIndex::load_with(&body_paths, PINNED_FLEVEL, &ignores, open_snapshot)?;
+        let body = BodyIndex::load_with_phishing(
+            &body_paths,
+            PINNED_FLEVEL,
+            &ignores,
+            config.phishing_signatures,
+            open_snapshot,
+        )?;
         let logical = LogicalIndex::load_with_bytecode(
             &logical_paths,
             PINNED_FLEVEL,
@@ -408,6 +432,7 @@ impl Generation {
             allowlist,
             metadata,
             file_magic,
+            phishing,
             body,
             logical,
             temporary_directory: config.temporary_directory.clone(),
@@ -506,6 +531,7 @@ impl Generation {
                     pe_hooks: self.logical.pe_hooks(),
                     section_hashes: self.section_hashes.as_ref(),
                     metadata: Some(&self.metadata),
+                    phishing: self.phishing.as_ref(),
                     allowlist: (!self.allowlist.is_empty()).then_some(&self.allowlist),
                     root_hashes: hashes.as_ref(),
                 },

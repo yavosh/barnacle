@@ -1,6 +1,6 @@
 //! Container metadata signatures for the pinned ClamAV database format.
 
-mod pattern;
+pub(crate) mod pattern;
 
 use crate::IgnoreSet;
 use crate::feed::{decimal, read_database};

@@ -92,7 +92,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | Container metadata, `.cdb` | main, daily | Stock loads 120 ZIP rules and 13 RAR rules after ignores. Paired tests cover ZIP header order, member positions, size ranges, and competing findings. [ZIP metadata tests](../tests/container_metadata_profile.rs) |
 | PE certificates, `.crb` | main, daily | Exercise certificate decisions. [#10](https://github.com/yavosh/barnacle/issues/10) |
 | PE icons, `.idb` | daily | Local icon-group rules use PE resources and preserve rule precedence. [PE icon comparisons](../tests/logical_pe_icons.rs) |
-| URL rules, `.pdb .wdb` | daily | Exercise benign URL fixtures. [#10](https://github.com/yavosh/barnacle/issues/10) |
+| URL rules, `.pdb .wdb` | daily | The verified archive supplies 263 monitored hosts, 89 host-pair allow rules, and 96 regex allow rules. Paired mail fixtures cover URL extraction, scan options, and detection order. [Mail URL comparisons](../tests/phishing_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | File type magic, `.ftm` | daily | Barnacle loads 187 fixed file rules, 67 pattern rules, and two partition rules from the verified daily archive. Paired tests cover selected destinations and decoded children. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Dynamic settings, `.cfg` | daily | Check feature selection. [#9](https://github.com/yavosh/barnacle/issues/9) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
@@ -114,6 +114,13 @@ The pinned Debian build has no UnRAR module, so its RAR rules produce no metadat
 Active rules for other containers or wildcard types return a load error until those metadata events are supported.
 
 [ClamAV 1.4.3 ZIP scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c#L3101-L3257)
+
+Mail URL checks inspect decoded mail bodies up to 100 KiB. `ScanMail` and `PhishingScanURLs` control this stage.
+The URL allowlist runs before monitored-host checks.
+`HeuristicScanPrecedence` selects the first URL alert. The default profile gives strong signatures precedence over URL alerts.
+For distinct deferred URL alerts, stock can report either name. Barnacle reports the last alert it encounters.
+Local URL hash signatures still require qualification.
+[Phishing signature formats](https://docs.clamav.net/manual/Signatures/PhishSigs.html)
 
 Local `.ftm` files and the pinned `daily.cvd` support fixed-offset modes 0 and 4 for supported file and partition types.
 The last eligible matching rule wins within each table.

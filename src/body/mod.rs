@@ -90,6 +90,16 @@ impl BodyIndex {
         paths: &[(&Path, bool)],
         flevel: u32,
         ignored: &IgnoreSet,
+        open: impl FnMut(&Path) -> io::Result<File>,
+    ) -> io::Result<Self> {
+        Self::load_with_phishing(paths, flevel, ignored, true, open)
+    }
+
+    pub fn load_with_phishing(
+        paths: &[(&Path, bool)],
+        flevel: u32,
+        ignored: &IgnoreSet,
+        phishing_signatures: bool,
         mut open: impl FnMut(&Path) -> io::Result<File>,
     ) -> io::Result<Self> {
         let mut rules = Vec::new();
@@ -124,7 +134,11 @@ impl BodyIndex {
                     return Err(located(invalid("body database line exceeds 8191 bytes")));
                 }
                 let line = line.trim_end_matches(['\r', '\n']);
-                if line.starts_with('#') {
+                if line.starts_with('#')
+                    || (!phishing_signatures
+                        && (line.starts_with("HTML.Phishing")
+                            || line.starts_with("Email.Phishing")))
+                {
                     continue;
                 }
                 let rule = parse_record(line, official, flevel, ignored, &mut stats, &mut occupied)

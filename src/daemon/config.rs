@@ -20,6 +20,8 @@ pub(super) struct Config {
     pub official_database_only: bool,
     pub fail_if_cvd_older_than: Option<u64>,
     pub detect_pua: bool,
+    pub phishing_urls: bool,
+    pub phishing_signatures: bool,
     pub bytecode: bool,
     pub bytecode_unsigned: bool,
     pub bytecode_timeout: Duration,
@@ -74,6 +76,8 @@ impl Default for Config {
             official_database_only: false,
             fail_if_cvd_older_than: None,
             detect_pua: false,
+            phishing_urls: true,
+            phishing_signatures: true,
             bytecode: true,
             bytecode_unsigned: false,
             bytecode_timeout: Duration::from_millis(10_000),
@@ -197,6 +201,14 @@ impl Config {
             "AlertBrokenMedia" => self.objects.alert_broken_media = boolean(value)?,
             "ScanHTML" => self.objects.scan_html = boolean(value)?,
             "ScanMail" => self.objects.scan_mail = boolean(value)?,
+            "PhishingScanURLs" => self.phishing_urls = boolean(value)?,
+            "PhishingSignatures" => self.phishing_signatures = boolean(value)?,
+            "AlertPhishingSSLMismatch" | "PhishingAlwaysBlockSSLMismatch" => {
+                self.objects.alert_phishing_ssl |= boolean(value)?;
+            }
+            "AlertPhishingCloak" | "PhishingAlwaysBlockCloak" => {
+                self.objects.alert_phishing_cloak |= boolean(value)?;
+            }
             "MaxHTMLNormalize" | "MaxHTMLNoTags" | "MaxScriptNormalize" => {
                 let n = size(value)?;
                 let n = if n == 0 { u64::from(u32::MAX) } else { n };
@@ -346,14 +358,10 @@ fn queue_limit(threads: usize, recursion: usize, requested: usize, descriptors: 
 
 fn reference_engine_value(key: &str, value: &str) -> bool {
     match key {
-        "AlgorithmicDetection" | "PhishingSignatures" | "PhishingScanURLs" => {
-            boolean(value).ok() == Some(true)
-        }
+        "AlgorithmicDetection" => boolean(value).ok() == Some(true),
         "AlertEncrypted"
         | "AlertEncryptedArchive"
         | "ArchiveBlockEncrypted"
-        | "PhishingAlwaysBlockSSLMismatch"
-        | "PhishingAlwaysBlockCloak"
         | "PartitionIntersection"
         | "ScanPartialMessages"
         | "StructuredDataDetection"

@@ -70,6 +70,13 @@ pub struct PeHooks<'a> {
 }
 
 trait ChildSink {
+    fn phishing_enabled(&self) -> bool;
+    fn phishing_link(
+        &mut self,
+        real: &[u8],
+        displayed: &[u8],
+        kind: crate::phishing::LinkKind,
+    ) -> io::Result<bool>;
     fn has_zip_metadata(&self) -> bool;
     fn zip_metadata(&mut self, member: crate::container_metadata::Member<'_>) -> io::Result<bool>;
 
@@ -166,6 +173,8 @@ pub struct Options {
     pub alert_broken_media: bool,
     pub scan_html: bool,
     pub scan_mail: bool,
+    pub alert_phishing_ssl: bool,
+    pub alert_phishing_cloak: bool,
     pub max_html_normalize: u64,
     pub max_html_no_tags: u64,
     pub max_script_normalize: u64,
@@ -201,6 +210,8 @@ impl Default for Options {
             alert_broken_media: false,
             scan_html: true,
             scan_mail: true,
+            alert_phishing_ssl: false,
+            alert_phishing_cloak: false,
             max_html_normalize: 40 << 20,
             max_html_no_tags: 8 << 20,
             max_script_normalize: 20 << 20,
@@ -405,6 +416,7 @@ struct Traversal<'a> {
     section_hashes: Option<&'a Index>,
     allowlist: Option<&'a FileAllowlist>,
     metadata: Option<&'a crate::ContainerMetadata>,
+    phishing: Option<&'a crate::PhishingRules>,
     file_magic: Option<&'a FileMagic>,
     root_hashes: Option<&'a FileHashes>,
     allowed: bool,
@@ -489,6 +501,7 @@ pub fn scan_with_hooks(
             pe_hooks,
             section_hashes: None,
             metadata: None,
+            phishing: None,
             allowlist: None,
             root_hashes: None,
         },
@@ -503,6 +516,8 @@ pub struct ScanRules<'a> {
     pub pe_hooks: Option<PeHooks<'a>>,
     pub section_hashes: Option<&'a Index>,
     pub metadata: Option<&'a crate::ContainerMetadata>,
+    /// URL rules for links collected from mail at this layer.
+    pub phishing: Option<&'a crate::PhishingRules>,
     /// Suppress findings for matching file maps and their descendants.
     pub allowlist: Option<&'a FileAllowlist>,
     /// Optional precomputed digests of the exact root bytes passed to `scan_with_rules`.
@@ -542,6 +557,7 @@ pub fn scan_with_file_magic(
         temporary_directory,
         section_hashes: rules.section_hashes,
         metadata: rules.metadata,
+        phishing: rules.phishing,
         file_magic,
         allowlist: rules.allowlist,
         root_hashes: rules.root_hashes,
@@ -1289,6 +1305,48 @@ impl Traversal<'_> {
 }
 
 impl ChildSink for Traversal<'_> {
+    fn phishing_enabled(&self) -> bool {
+        !self.allowed
+            && self.phishing.is_some_and(|rules| {
+                rules.has_domains()
+                    || self.options.alert_phishing_ssl
+                    || self.options.alert_phishing_cloak
+            })
+    }
+
+    fn phishing_link(
+        &mut self,
+        real: &[u8],
+        displayed: &[u8],
+        kind: crate::phishing::LinkKind,
+    ) -> io::Result<bool> {
+        let Some(rules) = self.phishing else {
+            return Ok(false);
+        };
+        let name = match rules.check_link(real, displayed, kind, self.options, self.check) {
+            Ok(Some(name)) => name,
+            Ok(None) => return Ok(false),
+            Err(err)
+                if err.kind() == io::ErrorKind::Unsupported
+                    && !self.options.heuristic_scan_precedence =>
+            {
+                // An ordinary finding still takes precedence over this URL.
+                self.deferred_heuristic = Some(Verdict::Incomplete);
+                return Ok(false);
+            }
+            Err(err) => return Err(err),
+        };
+        if !self.allowed
+            && !self.options.heuristic_scan_precedence
+            && let Some(Verdict::Found(prior)) = &self.deferred_heuristic
+            && prior.starts_with("Heuristics.Phishing.Email.")
+        {
+            self.deferred_heuristic = Some(Verdict::Found(name.into()));
+            return Ok(false);
+        }
+        Ok(self.report_heuristic(name))
+    }
+
     fn has_zip_metadata(&self) -> bool {
         self.metadata.is_some_and(crate::ContainerMetadata::has_zip)
             && self
