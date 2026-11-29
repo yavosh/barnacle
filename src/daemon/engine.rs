@@ -3,7 +3,7 @@ mod cvd;
 mod raw;
 
 use super::Config;
-use barnacle::body::{BodyIndex, LogicalIndex};
+use barnacle::body::{BodyIndex, BodyWindowStops, LogicalIndex};
 use barnacle::bytecode::MAX_MEMBER_BYTES;
 use barnacle::index::{self, Index};
 use barnacle::objects::{self, Limit, Options, Snapshot, Verdict};
@@ -227,6 +227,7 @@ impl Generation {
     }
 
     fn load_sources(config: &Config, load_certificates: bool) -> io::Result<Self> {
+        let pua = config.pua_policy()?;
         let inputs = sources(config)?;
         let has_cvd = inputs.iter().any(|s| extension(&s.path) == "cvd");
         if has_cvd
@@ -247,9 +248,6 @@ impl Generation {
                 return Err(invalid("database exceeds FailIfCvdOlderThan"));
             }
         }
-        if config.detect_pua && has_cvd {
-            return Err(invalid("PUA database matching is unsupported"));
-        }
         let temp = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&config.temporary_directory)?;
@@ -268,8 +266,9 @@ impl Generation {
                     temp.path(),
                     &mut paths,
                     config.bytecode.then_some(&mut signed_bytecode),
+                    pua.enabled(),
                 )?,
-                "hdu" | "hsu" | "mdu" | "msu" | "ndu" | "ldu" if !config.detect_pua => continue,
+                "hdu" | "hsu" | "mdu" | "msu" | "ndu" | "ldu" if !pua.enabled() => continue,
                 "cbc" => {
                     has_local_bytecode = true;
                     if !config.bytecode || !config.bytecode_unsigned {
@@ -287,7 +286,8 @@ impl Generation {
                     paths.push((output, false));
                 }
                 "hdb" | "hsb" | "ndb" | "ndu" | "ldb" | "ldu" | "ign" | "ign2" | "fp" | "sfp"
-                | "idb" | "mdb" | "msb" | "cdb" | "ftm" | "pdb" | "wdb" | "gdb" | "crb" => {
+                | "idb" | "mdb" | "msb" | "cdb" | "ftm" | "pdb" | "wdb" | "gdb" | "crb" | "hdu"
+                | "hsu" | "mdu" | "msu" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
@@ -310,7 +310,7 @@ impl Generation {
             let group = match extension(path).as_str() {
                 "ndb" | "ndu" => &mut body_paths,
                 "ldb" | "ldu" | "cbc" => &mut logical_paths,
-                "mdb" | "msb" => &mut section_paths,
+                "mdb" | "msb" | "mdu" | "msu" => &mut section_paths,
                 "cdb" => &mut metadata_paths,
                 "crb" => {
                     certificate_paths.push(path.as_path());
@@ -347,14 +347,17 @@ impl Generation {
                 || !metadata_paths.is_empty()
                 || !certificate_paths.is_empty()
                 || !magic_paths.is_empty()
-                || inputs
-                    .iter()
-                    .any(|s| matches!(extension(&s.path).as_str(), "pdb" | "wdb" | "gdb"))
+                || inputs.iter().any(|s| {
+                    matches!(
+                        extension(&s.path).as_str(),
+                        "pdb" | "wdb" | "gdb" | "hdu" | "hsu" | "mdu" | "msu" | "ndu" | "ldu"
+                    )
+                })
                 || !allowlist_paths.is_empty())
         {
             (Feed::default(), IgnoreSet::default())
         } else {
-            Feed::load_sources_with_ignores(&hash_paths, PINNED_FLEVEL)?
+            Feed::load_sources_with_ignores_and_pua(&hash_paths, PINNED_FLEVEL, &pua)?
         };
         let partial_only = has_cvd || feed.inventory.iter().any(|i| i.outside_matcher > 0);
         let has_hash_rules = !feed.rules.is_empty();
@@ -387,7 +390,8 @@ impl Generation {
         let section_hashes = if section_paths.is_empty() {
             None
         } else {
-            let mut sections = Feed::load_section_sources(&section_paths, PINNED_FLEVEL, &ignores)?;
+            let mut sections =
+                Feed::load_section_sources_with_pua(&section_paths, PINNED_FLEVEL, &ignores, &pua)?;
             let table = temp.path().join("sections.bhi");
             index::build(&table, &mut sections.rules)?;
             drop(sections);
@@ -399,18 +403,20 @@ impl Generation {
             fs::remove_file(path)?;
             Ok(file)
         };
-        let body = BodyIndex::load_with_phishing(
+        let body = BodyIndex::load_with_pua(
             &body_paths,
             PINNED_FLEVEL,
             &ignores,
             config.phishing_signatures,
+            &pua,
             open_snapshot,
         )?;
-        let logical = LogicalIndex::load_with_bytecode(
+        let logical = LogicalIndex::load_with_bytecode_and_pua(
             &logical_paths,
             PINNED_FLEVEL,
             &ignores,
             config.bytecode_timeout,
+            &pua,
             |path| -> io::Result<Box<dyn Read>> {
                 if path.parent() == Some(temp.path())
                     && path.extension().is_some_and(|s| s == "cbc")
@@ -557,7 +563,7 @@ impl Generation {
                     root_hashes: hashes.as_ref(),
                 },
                 self.file_magic.as_ref(),
-                |obj, check| {
+                |mut obj, check| {
                     if !obj.logical_step.is_resuming() {
                         let header = &obj.bytes[..obj.bytes.len().min(raw::HEADER_SIZE)];
                         let eligible = obj.normalized
@@ -567,25 +573,37 @@ impl Generation {
                             return Ok(Verdict::Incomplete);
                         }
                         let suppressed = obj.logical_step.suppressed();
-                        if let Some(name) = self.body.first_match_ordered(
+                        let mut body_stops = if self.objects.heuristic_scan_precedence || suppressed
+                        {
+                            BodyWindowStops::default()
+                        } else {
+                            BodyWindowStops::new(&self.body, &self.logical, obj.context)
+                        };
+                        let name = self.body.first_match_ordered_with_pua(
                             obj.bytes,
                             obj.context,
                             obj.logical_step.raw_pattern_order(),
+                            &mut body_stops,
                             &mut *check,
-                        )? && !suppressed
-                        {
+                            |name| !suppressed && obj.logical_step.defer_pua(name),
+                        )?;
+                        obj.logical_step.set_body_stops(body_stops);
+                        if let Some(name) = name.filter(|_| !suppressed) {
                             return Ok(Verdict::Found(name.to_owned()));
                         }
                         // The script buffer goes directly to the body matcher. HTML parser
                         // artifacts are files and also pass through whole-file matching.
                         if self.has_hash_rules && eligible && !obj.body_only && !suppressed {
+                            let mut accept = |name: &str| !obj.logical_step.defer_pua(name);
                             let found = if obj.parents.is_empty() && !obj.normalized {
                                 hashes
                                     .as_ref()
                                     .expect("hash rules require root digests")
-                                    .lookup(|a, d, s| self.index.lookup(a, d, s))?
+                                    .lookup(|a, d, s| {
+                                        Ok(self.index.lookup(a, d, s)?.filter(|name| accept(name)))
+                                    })?
                             } else {
-                                self.index.match_bytes(obj.bytes, check)?
+                                self.index.match_bytes_with(obj.bytes, check, accept)?
                             };
                             if let Some(name) = found {
                                 return Ok(Verdict::Found(name));

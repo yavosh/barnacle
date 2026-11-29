@@ -10,6 +10,29 @@ fn load(text: &str) -> io::Result<LogicalIndex> {
 }
 
 #[test]
+fn category_filter_applies_only_to_ldu() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pua = dir.path().join("extra.LDU");
+    let ordinary = dir.path().join("base.ldb");
+    std::fs::write(
+        &pua,
+        "PUA.Other.Card;Target:0;0;invalid\nPUA.Cards.Note;Target:0;0;6e6f7465\n",
+    )?;
+    std::fs::write(&ordinary, "PUA.Other.Letter;Target:0;0;6d61696c\n")?;
+    let policy = crate::PuaPolicy::from_categories(true, &["Cards".into()], &[])?;
+    let index = LogicalIndex::load_with_bytecode_and_pua(
+        &[(&pua, true), (&ordinary, true)],
+        213,
+        &IgnoreSet::default(),
+        Duration::from_secs(10),
+        &policy,
+        |p| File::open(p),
+    )?;
+    assert_eq!(index.rule_count(), 2);
+    Ok(())
+}
+
+#[test]
 fn counts_and_target_precedence_are_local_to_each_object() -> io::Result<()> {
     let index = load(concat!(
         "Generic;Target:0;0;68656164\n",

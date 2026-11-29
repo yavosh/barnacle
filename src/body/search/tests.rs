@@ -87,3 +87,75 @@ fn splitting_dense_mixed_blocks_keeps_each_occurrence() -> io::Result<()> {
     assert_eq!(counts, [bytes.len() - 2; 3]);
     Ok(())
 }
+
+#[test]
+fn deferred_body_hit_hides_only_its_own_phase_and_window() -> io::Result<()> {
+    use crate::body::BodyIndex;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("cards.ndb");
+    std::fs::write(
+        &path,
+        concat!(
+            "PUA.Test.Card:0:*:63617264\n",
+            "Other.BM:0:*:6e6f7465\n",
+            "Other.AC:0:*:6d656d6f??626f6f6b\n",
+        ),
+    )?;
+    let index = BodyIndex::load_sources(&[(&path, true)], 213, &crate::IgnoreSet::default())?;
+    let scan = |bytes: &[u8]| {
+        let mut seen = Vec::new();
+        let hit = index.first_match_ordered_with_pua(
+            bytes,
+            &ObjectContext::raw(bytes),
+            None,
+            &mut BodyWindowStops::default(),
+            || Ok(()),
+            |name| {
+                seen.push(name.to_owned());
+                crate::is_pua_name(name)
+            },
+        )?;
+        Ok::<_, io::Error>((hit, seen))
+    };
+    let (hit, names) = scan(b"card ... note ... memo book")?;
+    assert_eq!(names, ["PUA.Test.Card", "Other.AC"]);
+    assert_eq!(hit, Some("Other.AC"));
+    assert_eq!(scan(b"card ... note")?.0, None);
+    for len in [STOCK_WINDOW, STOCK_WINDOW + 12] {
+        let mut bytes = vec![b'.'; len];
+        bytes[..4].copy_from_slice(b"card");
+        bytes[STOCK_WINDOW - 4..STOCK_WINDOW].copy_from_slice(b"note");
+        assert_eq!(scan(&bytes)?.0, Some("Other.BM"));
+    }
+    Ok(())
+}
+
+#[test]
+fn category_filter_checks_ndu_after_fields_and_before_pattern() -> io::Result<()> {
+    use crate::{IgnoreSet, PuaPolicy, body::BodyIndex};
+    let directory = tempfile::tempdir()?;
+    let pua = directory.path().join("optional.NDU");
+    let regular = directory.path().join("regular.ndb");
+    std::fs::write(
+        &pua,
+        "PUA.Other.Sample:0:*:invalid\nPUA.Cards.Sample:0:*:63617264\n",
+    )?;
+    std::fs::write(&regular, "Other:0:*:6e6f7465\n")?;
+    let policy = PuaPolicy::from_categories(true, &["Cards".into()], &[])?;
+    let load = || {
+        BodyIndex::load_with_pua(
+            &[(&pua, true), (&regular, true)],
+            213,
+            &IgnoreSet::default(),
+            true,
+            &policy,
+            |p| std::fs::File::open(p),
+        )
+    };
+    let index = load()?;
+    assert_eq!(index.rule_count(), 2);
+    assert_eq!(index.inventory[0].skipped_pua, 1);
+    std::fs::write(&pua, "PUA.Other.Sample:0\n")?;
+    assert!(load().is_err());
+    Ok(())
+}

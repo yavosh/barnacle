@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use barnacle::PuaPolicy;
 use barnacle::body::PcreLimits;
 use barnacle::objects::Options;
 use regex::Regex;
@@ -20,6 +21,8 @@ pub(super) struct Config {
     pub official_database_only: bool,
     pub fail_if_cvd_older_than: Option<u64>,
     pub detect_pua: bool,
+    pub(super) include_pua: Vec<String>,
+    pub(super) exclude_pua: Vec<String>,
     pub phishing_urls: bool,
     pub phishing_signatures: bool,
     pub bytecode: bool,
@@ -76,6 +79,8 @@ impl Default for Config {
             official_database_only: false,
             fail_if_cvd_older_than: None,
             detect_pua: false,
+            include_pua: Vec::new(),
+            exclude_pua: Vec::new(),
             phishing_urls: true,
             phishing_signatures: true,
             bytecode: true,
@@ -151,6 +156,10 @@ fn size(value: &str) -> io::Result<u64> {
 }
 
 impl Config {
+    pub(super) fn pua_policy(&self) -> io::Result<PuaPolicy> {
+        PuaPolicy::from_categories(self.detect_pua, &self.include_pua, &self.exclude_pua)
+    }
+
     fn set(&mut self, key: &str, value: &str) -> io::Result<()> {
         match key {
             "DatabaseDirectory" => self.database_directory = value.into(),
@@ -160,6 +169,8 @@ impl Config {
                 self.fail_if_cvd_older_than = Some(number(value)?).filter(|d| *d > 0)
             }
             "DetectPUA" => self.detect_pua = boolean(value)?,
+            "IncludePUA" => self.include_pua.push(value.into()),
+            "ExcludePUA" => self.exclude_pua.push(value.into()),
             "Bytecode" => self.bytecode = boolean(value)?,
             "BytecodeUnsigned" => self.bytecode_unsigned = boolean(value)?,
             "BytecodeTimeout" => {
@@ -325,13 +336,16 @@ impl Config {
                     i + 1
                 )));
             }
-            if !matches!(key, "TCPAddr" | "ExcludePath") && !seen.insert(key.into()) {
+            if !matches!(key, "TCPAddr" | "ExcludePath" | "IncludePUA" | "ExcludePUA")
+                && !seen.insert(key.into())
+            {
                 continue;
             }
             config
                 .set(key, value)
                 .map_err(|e| invalid(format!("{}:{}: {key}: {e}", path.display(), i + 1)))?;
         }
+        config.pua_policy()?;
         if config.max_threads == 0 || config.backlog <= 0 {
             return Err(invalid(
                 "MaxThreads and MaxConnectionQueueLength must be positive",
@@ -445,7 +459,7 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new()?;
         writeln!(
             file,
-            "Foreground no\nLocalSocket \"/run/test clam/socket\"\nMaxFileSize 25m\nMaxFileSize 2K\nTCPAddr localhost\nTCPAddr 127.0.0.1\nExcludePath ^/proc/\nExcludePath ^/sys/\nLogSyslog no\nSelfCheck 0\nConcurrentDatabaseReload no"
+            "Foreground no\nLocalSocket \"/run/test clam/socket\"\nMaxFileSize 25m\nMaxFileSize 2K\nTCPAddr localhost\nTCPAddr 127.0.0.1\nExcludePath ^/proc/\nExcludePath ^/sys/\nLogSyslog no\nSelfCheck 0\nConcurrentDatabaseReload no\nDetectPUA yes\nIncludePUA Alpha\nIncludePUA Beta"
         )?;
         let args = [
             "--config-file".into(),
@@ -455,6 +469,9 @@ mod tests {
         ];
         let config = arguments(&args)?.unwrap();
         assert!(config.foreground);
+        let pua = config.pua_policy()?;
+        assert!(pua.allows("PUA.Alpha.Beta.Receipt"));
+        assert!(!pua.allows("PUA.Beta.Alpha.Receipt"));
         assert!(!config.concurrent_reload);
         assert!(config.self_check.is_zero());
         assert_eq!(
@@ -474,6 +491,7 @@ mod tests {
             "Example",
             "Bogus yes",
             "MaxThreads 0",
+            "IncludePUA Alpha\nExcludePUA Beta\nDetectPUA yes",
             "MaxQueue -1",
             "LocalSocketMode 688",
             "LogSyslog yes",

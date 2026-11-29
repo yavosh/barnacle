@@ -1,7 +1,9 @@
 use crate::{Algorithm, Rule};
 mod allowlist;
+mod pua;
 pub use allowlist::FileAllowlist;
 use md5::{Digest, Md5};
+pub use pua::PuaPolicy;
 use sha2::Sha256;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -181,6 +183,7 @@ fn parse_rule(
     official: bool,
     flevel: u32,
     ignores: &IgnoreSet,
+    pua: &PuaPolicy,
     stats: &mut FileInventory,
 ) -> io::Result<Option<Rule>> {
     let mut fields = line.split(':');
@@ -222,6 +225,10 @@ fn parse_rule(
             n => Some(n),
         },
     };
+    if !pua.allows(name) {
+        stats.skipped_pua += 1;
+        return Ok(None);
+    }
     if ignores.matches(name, line) {
         stats.skipped_ignored += 1;
         return Ok(None);
@@ -271,20 +278,53 @@ impl Feed {
         flevel: u32,
         ignores: &IgnoreSet,
     ) -> io::Result<Self> {
+        Self::section_sources(paths, flevel, ignores, None)
+    }
+
+    pub fn load_section_sources_with_pua(
+        paths: &[(&Path, bool)],
+        flevel: u32,
+        ignores: &IgnoreSet,
+        pua: &PuaPolicy,
+    ) -> io::Result<Self> {
+        Self::section_sources(paths, flevel, ignores, Some(pua))
+    }
+
+    fn section_sources(
+        paths: &[(&Path, bool)],
+        flevel: u32,
+        ignores: &IgnoreSet,
+        pua: Option<&PuaPolicy>,
+    ) -> io::Result<Self> {
         let mut rules = Vec::new();
         let mut inventory = Vec::with_capacity(paths.len());
         for &(path, official) in paths {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !ext.eq_ignore_ascii_case("mdb") && !ext.eq_ignore_ascii_case("msb") {
-                return Err(invalid(format!(
-                    "{}: unsupported PE section database family",
-                    path.display()
-                )));
-            }
+            let policy = match ext.to_ascii_lowercase().as_str() {
+                "mdb" | "msb" => &PuaPolicy::All,
+                "mdu" | "msu" if let Some(policy) = pua => {
+                    if !policy.enabled() {
+                        continue;
+                    }
+                    policy
+                }
+                _ => {
+                    return Err(invalid(format!(
+                        "{}: unsupported PE section database family",
+                        path.display()
+                    )));
+                }
+            };
             inventory.push(read_database(path, true, |line, stats| {
-                if let Some(rule) =
-                    parse_rule(line, HashScope::Section, official, flevel, ignores, stats)?
-                {
+                if let Some(rule) = parse_rule(
+                    line,
+                    HashScope::Section,
+                    official,
+                    flevel,
+                    ignores,
+                    policy,
+                    stats,
+                )? {
                     rules.push(rule);
                 }
                 Ok(())
@@ -298,8 +338,16 @@ impl Feed {
         paths: &[(&Path, bool)],
         flevel: u32,
     ) -> io::Result<(Self, IgnoreSet)> {
+        Self::load_sources_with_ignores_and_pua(paths, flevel, &PuaPolicy::Disabled)
+    }
+
+    pub fn load_sources_with_ignores_and_pua(
+        paths: &[(&Path, bool)],
+        flevel: u32,
+        pua: &PuaPolicy,
+    ) -> io::Result<(Self, IgnoreSet)> {
         let mut ignores = IgnoreSet::default();
-        let records = Self::eligible_sources(paths, flevel, true, &mut ignores)?;
+        let records = Self::eligible_sources(paths, flevel, true, &mut ignores, pua)?;
         Ok((Self::from_eligible(records), ignores))
     }
 
@@ -327,6 +375,7 @@ impl Feed {
             flevel,
             false,
             &mut IgnoreSet::default(),
+            &PuaPolicy::Disabled,
         )
     }
 
@@ -335,6 +384,7 @@ impl Feed {
         flevel: u32,
         validate_allowlists: bool,
         ignores: &mut IgnoreSet,
+        pua: &PuaPolicy,
     ) -> io::Result<(Vec<Rule>, Vec<FileInventory>)> {
         if paths.is_empty() {
             return Err(invalid("no database files"));
@@ -347,8 +397,14 @@ impl Feed {
         let mut rules = Vec::new();
         let mut inventory = Vec::new();
         for (family, path, official) in inputs {
-            let require_nonempty =
-                family == Family::Positive || (family == Family::Allowlist && validate_allowlists);
+            let policy = if family == Family::Pua {
+                pua
+            } else {
+                &PuaPolicy::All
+            };
+            let require_nonempty = family == Family::Positive
+                || (family == Family::Pua && pua.enabled())
+                || (family == Family::Allowlist && validate_allowlists);
             inventory.push(read_database(
                 path,
                 require_nonempty,
@@ -357,16 +413,22 @@ impl Feed {
                         stats.ignore_entries += 1;
                         ignores.add(line)
                     }
-                    Family::Positive => {
-                        if let Some(rule) =
-                            parse_rule(line, HashScope::File, official, flevel, ignores, stats)?
-                        {
-                            rules.push(rule);
-                        }
+                    Family::Pua if !pua.enabled() => {
+                        stats.skipped_pua += 1;
                         Ok(())
                     }
-                    Family::Pua => {
-                        stats.skipped_pua += 1;
+                    Family::Positive | Family::Pua => {
+                        if let Some(rule) = parse_rule(
+                            line,
+                            HashScope::File,
+                            official,
+                            flevel,
+                            ignores,
+                            policy,
+                            stats,
+                        )? {
+                            rules.push(rule);
+                        }
                         Ok(())
                     }
                     Family::Allowlist => {
@@ -378,6 +440,7 @@ impl Feed {
                                 official,
                                 flevel,
                                 ignores,
+                                &PuaPolicy::All,
                                 &mut FileInventory::default(),
                             )?;
                         }

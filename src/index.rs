@@ -317,6 +317,16 @@ impl Index {
         bytes: &[u8],
         check: &mut dyn FnMut() -> io::Result<()>,
     ) -> io::Result<Option<String>> {
+        self.match_bytes_with(bytes, check, |_| true)
+    }
+
+    /// Visit candidates in reference order until the caller accepts one.
+    pub fn match_bytes_with(
+        &self,
+        bytes: &[u8],
+        check: &mut dyn FnMut() -> io::Result<()>,
+        mut accept: impl FnMut(&str) -> bool,
+    ) -> io::Result<Option<String>> {
         check()?;
         let size = u32::try_from(bytes.len()).ok();
         let exact = self
@@ -335,7 +345,9 @@ impl Index {
                 self.sizes[i].wildcard
             };
             if can_match {
-                self.lookup(algorithm, digest, size)
+                Ok(self
+                    .lookup(algorithm, digest, size)?
+                    .filter(|name| accept(name)))
             } else {
                 Ok(None)
             }

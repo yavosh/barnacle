@@ -28,6 +28,7 @@ pub(super) fn extract(
     dir: &Path,
     paths: &mut Vec<(PathBuf, bool)>,
     bytecode: Option<&mut HashMap<PathBuf, Box<[u8]>>>,
+    load_pua: bool,
 ) -> io::Result<()> {
     let &(name, length, digest) = PINNED
         .iter()
@@ -79,31 +80,17 @@ pub(super) fn extract(
     for member in archive.entries()? {
         let mut member = member?;
         let path = member.path()?;
-        if path.file_stem().and_then(|s| s.to_str()) != Some(stem)
+        let supported = match path.extension().and_then(|s| s.to_str()) {
+            Some(
+                "hdb" | "hsb" | "ndb" | "ldb" | "idb" | "cdb" | "crb" | "ftm" | "pdb" | "wdb"
+                | "mdb" | "msb" | "ign" | "ign2" | "fp" | "sfp",
+            ) => true,
+            Some("hdu" | "hsu" | "mdu" | "msu" | "ndu" | "ldu") => load_pua,
+            _ => false,
+        };
+        if !supported
+            || path.file_stem().and_then(|s| s.to_str()) != Some(stem)
             || path.components().count() != 1
-            || !matches!(
-                path.extension().and_then(|s| s.to_str()),
-                Some(
-                    "hdb"
-                        | "hsb"
-                        | "ndb"
-                        | "ldb"
-                        | "idb"
-                        | "cdb"
-                        | "crb"
-                        | "ftm"
-                        | "pdb"
-                        | "wdb"
-                        | "mdb"
-                        | "msb"
-                        | "ign"
-                        | "ign2"
-                        | "fp"
-                        | "sfp"
-                        | "hdu"
-                        | "hsu"
-                )
-            )
         {
             continue;
         }
@@ -131,7 +118,13 @@ mod tests {
         let scratch = tempfile::tempdir()?;
         let mut paths = Vec::new();
         let mut members = HashMap::new();
-        extract(&source, scratch.path(), &mut paths, Some(&mut members))?;
+        extract(
+            &source,
+            scratch.path(),
+            &mut paths,
+            Some(&mut members),
+            false,
+        )?;
         assert_eq!(paths.len(), 85);
         assert_eq!(members.len(), paths.len());
         assert!(

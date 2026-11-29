@@ -163,6 +163,8 @@ impl FileTypePatternScan<'_> {
         };
         let window = Window {
             initial,
+            stop_ac_on_hit: false,
+            logical: None,
             preserve_starts: &self.index.preserve_starts,
             rules: &self.index.rules,
             context,

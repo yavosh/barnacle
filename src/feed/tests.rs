@@ -123,3 +123,84 @@ fn section_sources_reject_other_families_and_invalid_sizes() -> io::Result<()> {
     assert!(error.to_string().contains("unsupported database family"));
     Ok(())
 }
+
+#[test]
+fn pua_categories_match_the_configured_sequence() -> io::Result<()> {
+    let categories = ["Alpha".into(), "Beta".into()];
+    let include = PuaPolicy::from_categories(true, &categories, &[])?;
+    let exclude = PuaPolicy::from_categories(true, &[], &categories)?;
+    assert!(include.allows("PUA.Test.Alpha.Beta.Receipt"));
+    assert!(!exclude.allows("PUA.Test.Alpha.Beta.Receipt"));
+    for other in [
+        "PUA.Beta.Alpha.Receipt",
+        "PUA.Alpha.beta.Receipt",
+        "PUA.Alpha.Note.Beta.Receipt",
+    ] {
+        assert!(!include.allows(other));
+        assert!(exclude.allows(other));
+    }
+    for malformed in ["Other.Alpha.Beta.Receipt", "PUA.Alpha", "PUA"] {
+        assert!(!exclude.allows(malformed));
+    }
+    let category = "a".repeat(29);
+    let limit = PuaPolicy::from_categories(true, std::slice::from_ref(&category), &[])?;
+    assert!(limit.allows(&format!("PUA.{category}.Receipt")));
+    assert!(!exclude.allows(&format!("PUA.{category}a.Receipt")));
+    assert!(PuaPolicy::from_categories(false, &categories, &categories)? == PuaPolicy::Disabled);
+    assert!(PuaPolicy::from_categories(true, &categories, &categories).is_err());
+    Ok(())
+}
+
+#[test]
+fn pua_hashes_apply_size_then_category_then_ignore_and_digest() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let include = PuaPolicy::from_categories(true, &["Alpha".into()], &[])?;
+    let md5 = hex(&Md5::digest(b"invoice"));
+    let ignore = dir.path().join("receipt.ign2");
+    let hash = dir.path().join("receipt.hdu");
+    let sections = dir.path().join("receipt.msu");
+    let ordinary = dir.path().join("ordinary.hsb");
+    let ignored = "bad:7:PUA.Alpha.Ignore";
+    fs::write(
+        &ignore,
+        format!("PUA.Alpha.Ignore:{}\n", hex(&Md5::digest(ignored))),
+    )?;
+    fs::write(
+        &hash,
+        format!("{ignored}\nbad:7:PUA.Beta.Broken\n{md5}:7:PUA.Alpha.Hash\n"),
+    )?;
+    fs::write(&ordinary, format!("{md5}:8:Ordinary\n"))?;
+    let (feed, ignores) = Feed::load_sources_with_ignores_and_pua(
+        &[(&hash, false), (&ordinary, false), (&ignore, true)],
+        PINNED_FLEVEL,
+        &include,
+    )?;
+    assert_eq!(feed.rules.len(), 2);
+    assert_eq!(feed.rules[0].name, "PUA.Alpha.Hash.UNOFFICIAL");
+    assert_eq!(feed.rules[1].name, "Ordinary.UNOFFICIAL");
+    assert_eq!(feed.inventory[1].skipped_pua, 1);
+    assert_eq!(feed.inventory[1].skipped_ignored, 1);
+    fs::write(
+        &sections,
+        format!("*:bad:PUA.Beta.Broken:73\n*:{md5}:PUA.Alpha.Section:73\n"),
+    )?;
+    let feed = Feed::load_section_sources_with_pua(
+        &[(&sections, true)],
+        PINNED_FLEVEL,
+        &ignores,
+        &include,
+    )?;
+    assert_eq!(feed.rules.len(), 1);
+    assert_eq!(feed.rules[0].name, "PUA.Alpha.Section");
+    assert_eq!(feed.rules[0].size, None);
+    fs::write(&hash, "bad:0:PUA.Beta.Broken\n")?;
+    let err = Feed::load_sources_with_ignores_and_pua(&[(&hash, false)], PINNED_FLEVEL, &include)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("receipt.hdu:1: file size"));
+    fs::write(&hash, format!("{md5}:7:Ordinary\n"))?;
+    let (all, _) =
+        Feed::load_sources_with_ignores_and_pua(&[(&hash, true)], PINNED_FLEVEL, &PuaPolicy::All)?;
+    assert_eq!(all.rules[0].name, "Ordinary");
+    Ok(())
+}

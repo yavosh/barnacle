@@ -188,6 +188,24 @@ impl LogicalIndex {
         flevel: u32,
         ignored: &IgnoreSet,
         bytecode_timeout: Duration,
+        open: impl FnMut(&Path) -> io::Result<R>,
+    ) -> io::Result<Self> {
+        Self::load_with_bytecode_and_pua(
+            paths,
+            flevel,
+            ignored,
+            bytecode_timeout,
+            &crate::PuaPolicy::All,
+            open,
+        )
+    }
+
+    pub fn load_with_bytecode_and_pua<R: Read>(
+        paths: &[(&Path, bool)],
+        flevel: u32,
+        ignored: &IgnoreSet,
+        bytecode_timeout: Duration,
+        pua: &crate::PuaPolicy,
         mut open: impl FnMut(&Path) -> io::Result<R>,
     ) -> io::Result<Self> {
         let mut builder = Builder::default();
@@ -197,6 +215,13 @@ impl LogicalIndex {
         let mut pe_unpackers = Vec::new();
         let mut pe_prefilters = Vec::new();
         for &(path, official) in paths {
+            let pua = path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ldu"))
+                .then_some(pua);
+            if pua.is_some_and(|policy| !policy.enabled()) {
+                continue;
+            }
             let file = open(path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
             if path
@@ -223,7 +248,7 @@ impl LogicalIndex {
                     let id = builder.records.len();
                     let first_binding = builder.bindings.len();
                     builder
-                        .add(program.trigger(), true, flevel, ignored)
+                        .add(program.trigger(), true, flevel, ignored, None)
                         .map_err(located)?;
                     if let Some(record) = builder.records.get(id) {
                         let pe_hook = program.is_pe_all_hook() || program.is_pe_unpacker();
@@ -298,6 +323,7 @@ impl LogicalIndex {
                             official,
                             flevel,
                             ignored,
+                            pua,
                         )
                         .map_err(located)?;
                 }
@@ -448,17 +474,21 @@ impl LogicalIndex {
         mut step: Option<crate::objects::LogicalStep<'_>>,
         check: &mut impl FnMut() -> io::Result<()>,
     ) -> io::Result<LogicalMatches<'_>> {
+        let defer_pua = step.as_ref().is_some_and(|s| s.defers_pua());
         let mut cursor = match step.as_mut().and_then(|step| step.cursor.take()) {
             Some(cursor) => *cursor,
             None => {
-                let raw_order = step.as_ref().and_then(|step| step.raw_order);
-                let evidence = self.evidence(bytes, context, &object, raw_order, &mut *check)?;
+                let evidence =
+                    self.evidence(bytes, context, &object, step.as_ref(), &mut *check)?;
                 self.candidates(
                     context,
                     &object,
                     evidence,
-                    rescan && !object.unmapped_script,
-                    step.as_ref().is_some_and(|step| step.allowed),
+                    CandidatePolicy {
+                        rescan: rescan && !object.unmapped_script,
+                        suppressed: step.as_ref().is_some_and(|step| step.allowed),
+                        defer_pua,
+                    },
                     check,
                 )?
             }
@@ -497,7 +527,11 @@ impl LogicalIndex {
             while let Some(&(key, pe_hook)) = cursor.pending.last() {
                 let id = key.1;
                 let program = self.bytecode.get(&id);
-                if step.is_some() && !matches.handlers.is_empty() && program.is_some() {
+                let rule = &self.records[id as usize];
+                if step.is_some()
+                    && !matches.handlers.is_empty()
+                    && (program.is_some() || defer_pua && crate::is_pua_name(&rule.name))
+                {
                     paused = true;
                     break;
                 }
@@ -508,7 +542,6 @@ impl LogicalIndex {
                     }
                     continue;
                 }
-                let rule = &self.records[id as usize];
                 let attributes = rule.conditions.attributes.as_deref();
                 let icon_matches = match attributes.and_then(|a| a.icon_groups.as_deref()) {
                     None => Ok(true),
@@ -585,7 +618,11 @@ impl LogicalIndex {
                     && let Some(handler) = attributes.and_then(|a| a.handler)
                 {
                     matches.handlers.push((result, handler));
-                } else if result != Ok(None) {
+                } else if result != Ok(None)
+                    && !matches!(
+                        &result, Ok(Some(name)) if step.as_mut().is_some_and(|s| s.defer_pua(name))
+                    )
+                {
                     matches.finding = result;
                     return Ok(matches);
                 }
@@ -602,11 +639,17 @@ impl LogicalIndex {
                 return Ok(matches);
             }
             if let Some(key) = cursor.winner {
-                matches.finding = match cursor.evidence.image_error {
+                matches.finding = match cursor.evidence.uncertain {
                     Some((unresolved, error)) if unresolved == key => Err(error),
                     _ => Ok(Some(self.records[key.1 as usize].name.as_ref())),
                 };
                 return Ok(matches);
+            }
+            if cursor.evidence.uncertain_pua
+                && !suppressed
+                && let Some(step) = step.as_mut()
+            {
+                step.mark_pua_uncertain();
             }
             if cursor.restored || object.unmapped_script || object.script_source.is_none() {
                 return Ok(matches);
@@ -622,8 +665,11 @@ impl LogicalIndex {
                 context,
                 &restored,
                 ScanEvidence::default(),
-                false,
-                step.as_ref().is_some_and(|step| step.owner_allowed),
+                CandidatePolicy {
+                    rescan: false,
+                    suppressed: step.as_ref().is_some_and(|step| step.owner_allowed),
+                    defer_pua,
+                },
                 check,
             )?;
             cursor.restored = true;
@@ -635,17 +681,20 @@ impl LogicalIndex {
         bytes: &[u8],
         context: &ObjectContext,
         object: &LogicalObject<'_>,
-        raw_order: Option<&dyn crate::objects::RawPatternOrder>,
+        step: Option<&crate::objects::LogicalStep<'_>>,
         mut check: impl FnMut() -> io::Result<()>,
     ) -> io::Result<ScanEvidence> {
         let mut evidence = ScanEvidence::default();
+        let ambiguous = std::cell::RefCell::new(std::collections::HashSet::new());
         self.search.run_ordered(
             &self.children,
             bytes,
             context,
             SearchControl {
-                first: false,
-                raw_order,
+                mode: step.map_or(super::search::MatchMode::All, |s| {
+                    super::search::MatchMode::Logical(s.body_stops, &ambiguous)
+                }),
+                raw_order: step.and_then(|s| s.raw_order),
             },
             &mut check,
             &mut |event| {
@@ -732,7 +781,79 @@ impl LogicalIndex {
                 regex_enabled,
                 &mut check,
             )? {
-                evidence.image_error = Some((key, error.to_string()));
+                evidence.uncertain = Some((key, error.to_string()));
+            }
+        }
+        let mut affected = HashMap::<u32, u64>::new();
+        for id in ambiguous.into_inner() {
+            let binding = &self.bindings[id as usize];
+            let record = &self.records[binding.owner as usize];
+            if record.conditions.accepts(context, object)
+                && !(object.unmapped_script
+                    && record.conditions.target == Target::Generic
+                    && self.children[id as usize].offset.is_relative())
+            {
+                *affected.entry(binding.owner).or_default() |= 1 << binding.slot;
+            }
+        }
+        for (id, mut unknown) in affected {
+            check()?;
+            let rule = &self.records[id as usize];
+            let key = (rule.conditions.target == Target::Generic, id);
+            if evidence
+                .uncertain
+                .as_ref()
+                .is_some_and(|(earlier, _)| *earlier <= key)
+            {
+                continue;
+            }
+            // A missing child can change later byte comparisons, regex triggers, or bytecode inputs.
+            if let Some(compares) = self.byte_compares.get(&rule.conditions.target) {
+                for (owner, compare) in compares {
+                    if *owner == id && unknown & (1 << compare.trigger) != 0 {
+                        unknown |= 1 << compare.slot;
+                    }
+                }
+            }
+            let mut counts = [0; MAX_CHILDREN];
+            if let Some(e) = evidence.matches.get(&id) {
+                counts[..e.counts.len()].copy_from_slice(&e.counts);
+            }
+            if let Some(regexes) = self.regexes.get(&id) {
+                for regex in regexes {
+                    if regex
+                        .trigger
+                        .matches_with_unknown(&counts, unknown)
+                        .is_none()
+                    {
+                        unknown |= 1 << regex.slot;
+                    }
+                }
+            }
+            let expr = &self.expressions[rule.expression];
+            if expr.matches_with_unknown(&counts, unknown).is_none()
+                || expr.matches(&counts)
+                    && self.bytecode.get(&id).is_some_and(|p| {
+                        p.uses_match_offsets() || p.match_count_slots & unknown != 0
+                    })
+            {
+                if step.is_some_and(|s| s.defers_pua())
+                    && crate::is_pua_name(&rule.name)
+                    && !self.bytecode.contains_key(&id)
+                    && self.pe_prefilters.binary_search(&id).is_err()
+                    && rule
+                        .conditions
+                        .attributes
+                        .as_deref()
+                        .is_none_or(|a| a.handler.is_none() && a.icon_groups.is_none())
+                {
+                    evidence.uncertain_pua = true;
+                } else {
+                    evidence.uncertain = Some((
+                        key,
+                        "unresolved equal-position PUA and logical AC matches".into(),
+                    ));
+                }
             }
         }
         Ok(evidence)
@@ -931,14 +1052,13 @@ impl LogicalIndex {
         context: &ObjectContext,
         object: &LogicalObject<'_>,
         evidence: ScanEvidence,
-        rescan: bool,
-        suppressed: bool,
+        policy: CandidatePolicy,
         check: &mut impl FnMut() -> io::Result<()>,
     ) -> io::Result<LogicalCursor> {
         // Each target's logical table is evaluated in load order after scanning.
         // The specific target precedes generic. Only touched records and those
         // known to pass with all-zero counts can win.
-        let mut winner = evidence.image_error.as_ref().map(|(key, _)| *key);
+        let mut winner = evidence.uncertain.as_ref().map(|(key, _)| *key);
         let mut pending = Vec::new();
         let candidates = evidence.matches.iter().map(|(&id, e)| (id, Some(e))).chain(
             self.zero_matches
@@ -967,14 +1087,13 @@ impl LogicalIndex {
             }
             if pe_hook
                 || (!self.bytecode.is_empty() && self.bytecode.contains_key(&id))
-                || rule
-                    .conditions
-                    .attributes
-                    .as_deref()
-                    .is_some_and(|a| a.icon_groups.is_some() || rescan && a.handler.is_some())
+                || rule.conditions.attributes.as_deref().is_some_and(|a| {
+                    a.icon_groups.is_some() || policy.rescan && a.handler.is_some()
+                })
+                || !policy.suppressed && policy.defer_pua && crate::is_pua_name(&rule.name)
             {
                 pending.push((key, pe_hook));
-            } else if !suppressed {
+            } else if !policy.suppressed {
                 winner = Some(key);
             }
         }
@@ -985,10 +1104,16 @@ impl LogicalIndex {
             pending,
             winner,
             icons: None,
-            rescan,
+            rescan: policy.rescan,
             restored: false,
         })
     }
+}
+
+struct CandidatePolicy {
+    rescan: bool,
+    suppressed: bool,
+    defer_pua: bool,
 }
 
 pub(crate) struct LogicalCursor {
@@ -1009,7 +1134,8 @@ struct Evidence {
 struct ScanEvidence {
     matches: HashMap<u32, Evidence>,
     first_offsets: HashMap<u32, [u32; MAX_CHILDREN]>,
-    image_error: Option<((bool, u32), String)>,
+    uncertain: Option<((bool, u32), String)>,
+    uncertain_pua: bool,
 }
 
 impl Builder {
@@ -1019,6 +1145,7 @@ impl Builder {
         official: bool,
         flevel: u32,
         ignored: &IgnoreSet,
+        pua: Option<&crate::PuaPolicy>,
     ) -> io::Result<()> {
         let mut fields = line.splitn(4, ';');
         let name = fields.next().unwrap_or_default();
@@ -1031,7 +1158,7 @@ impl Builder {
         let text = fields
             .next()
             .ok_or_else(|| invalid("missing logical subsignatures"))?;
-        if ignored.matches(name, line) {
+        if pua.is_some_and(|policy| !policy.allows(name)) || ignored.matches(name, line) {
             return Ok(());
         }
         // The stock LDB tokenizer permits semicolons between the two PCRE slashes.
