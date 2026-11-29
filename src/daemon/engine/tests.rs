@@ -187,6 +187,26 @@ fn competing_and_unsupported_results_remain_incomplete() {
 }
 
 #[test]
+fn official_only_skips_external_file_types() {
+    let mut f = Fixture::new();
+    f.write("daily.cvd", "archive selection only");
+    f.write(
+        "local.ftm",
+        "0:0:52:Receipt:CL_TYPE_ANY:CL_TYPE_TEXT_ASCII\n",
+    );
+    let paths = |config: &Config| {
+        sources(config)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.path.file_name().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paths(&f.config), ["daily.cvd", "local.ftm"]);
+    f.config.official_database_only = true;
+    assert_eq!(paths(&f.config), ["daily.cvd"]);
+}
+
+#[test]
 fn archives_fail_closed_before_activation() {
     let f = Fixture::new();
     for (name, _, _) in cvd::PINNED {
@@ -268,6 +288,7 @@ fn verified_archives_coexist_with_local_sources() {
     assert_eq!(db.logical.icon_rule_count(), 222);
     // Stock loads 133 container rules after applying the two pinned ignores.
     assert_eq!(db.metadata.rule_count(), 133);
+    assert!(db.file_magic.is_some());
     let logical_control = b"local logical snapshot receipt";
     assert_eq!(
         db.logical
@@ -295,6 +316,12 @@ fn verified_archives_coexist_with_local_sources() {
     // This override is confined to the ignored test; misses still remain incomplete.
     db.partial_only = false;
     db.needs_hashes = db.has_hash_rules;
+    let mut cryptff = b"\xb6\xb9\xac\xae\xfe\xff\xff\xff\0\0\0\0\0\0\0\0".to_vec();
+    cryptff.extend(bytes.iter().map(|byte| !byte));
+    assert!(matches!(
+        db.scan_checked(cryptff.as_slice(), || Ok(())).unwrap(),
+        ScanResult::Found(hit) if hit.name == "MixedBody.UNOFFICIAL"
+    ));
     for escaped in [false, true] {
         let key = if escaped { "Ty#70e" } else { "Type" };
         let mut pdf = format!("%PDF-1.5\n1 0 obj\n<< /{key} /Catalog >>\nendobj\n");

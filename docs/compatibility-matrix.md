@@ -93,7 +93,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | PE certificates, `.crb` | main, daily | Exercise certificate decisions. [#10](https://github.com/yavosh/barnacle/issues/10) |
 | PE icons, `.idb` | daily | Local icon-group rules use PE resources and preserve rule precedence. [PE icon comparisons](../tests/logical_pe_icons.rs) |
 | URL rules, `.pdb .wdb` | daily | Exercise benign URL fixtures. [#10](https://github.com/yavosh/barnacle/issues/10) |
-| File type magic, `.ftm` | daily | Local fixed-offset and pattern rules select file types. Official `.ftm` archive loading remains open. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
+| File type magic, `.ftm` | daily | Barnacle loads 187 fixed file rules, 67 pattern rules, and two partition rules from the verified daily archive. Paired tests cover selected destinations and decoded children. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Dynamic settings, `.cfg` | daily | Check feature selection. [#9](https://github.com/yavosh/barnacle/issues/9) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
 | Generation metadata, `.info` | main, daily, bytecode | Validate signed archives before activation. Exercise CVD and CLD update behavior. [#11](https://github.com/yavosh/barnacle/issues/11) |
@@ -115,7 +115,7 @@ Active rules for other containers or wildcard types return a load error until th
 
 [ClamAV 1.4.3 ZIP scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c#L3101-L3257)
 
-Local `.ftm` files support fixed-offset modes 0 and 4 for supported file and partition types.
+Local `.ftm` files and the pinned `daily.cvd` support fixed-offset modes 0 and 4 for supported file and partition types.
 The last eligible matching rule wins within each table.
 An active mode 0 rule replaces the built-in file type definitions, including embedded type recognition.
 A mode 4 rule can type a partition using its first 1,028 bytes.
@@ -134,7 +134,7 @@ ARM JIT, SWIZZOR, and the statistics module show as off in the dynamic settings.
 
 | Handler group | Paired comparisons and remaining work |
 | --- | --- |
-| Raw, text, script, and HTML | Paired tests exercise HTML, script normalization, MIME, TNEF, and uuencoded attachments. [Text comparisons](../tests/object_text.rs) |
+| Raw, text, script, and HTML | Paired tests exercise HTML, script normalization, MIME, TNEF, uuencoded attachments, CryptFF, and standalone Script Encoder objects. [Text comparisons](../tests/object_text.rs) · [Encoded wrappers](../tests/file_magic_profile/wrappers.rs) |
 | Archives and installers | Tests cover compressed streams, archive order, NSIS, AutoIt EA05 and EA06, and ordinary InstallShield packages. Legacy InstallShield cabinets remain open. [Archive and installer coverage](object-handling.md#reference-handlers) |
 | Executables | Tests cover PE resources, UPX 4.2.4 NRV PE32, ELF sections, Mach-O files, and Java classes in JARs. Other PE unpackers remain open. [Executable comparisons](object-handling.md#executable-containers) |
 | Documents | Tests cover PDF, XDP, RTF, OLE2, Office XML, HWP, and OneNote. Excel comparisons cover picture entries, nested workbooks, and mixed Office extraction. VBA, XLM, and additional encryption cases remain open. [Document comparisons](object-handling.md#reference-handlers) · [Excel pictures](../tests/object_ole_xls.rs) |

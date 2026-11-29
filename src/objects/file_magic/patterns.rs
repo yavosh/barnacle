@@ -110,6 +110,11 @@ impl Definition {
 }
 
 impl Patterns {
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.kinds.len()
+    }
+
     pub(super) fn build(definitions: Vec<Definition>) -> io::Result<Self> {
         let (patterns, kinds): (Vec<_>, Vec<_>) = definitions
             .into_iter()

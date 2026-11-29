@@ -90,6 +90,7 @@ pub(super) fn extract(
                         | "ldb"
                         | "idb"
                         | "cdb"
+                        | "ftm"
                         | "mdb"
                         | "msb"
                         | "ign"

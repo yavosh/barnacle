@@ -11,6 +11,7 @@ use std::time::Duration;
 mod archive;
 mod autoit;
 mod classify;
+mod cryptff;
 mod dmg;
 mod embedded;
 mod file_magic;
