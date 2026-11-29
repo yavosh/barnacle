@@ -352,6 +352,32 @@ fn barnacle_pua_signatures() -> io::Result<()> {
 }
 
 #[test]
+fn equal_position_pua_and_logical_hits_report_unknown_order() -> io::Result<()> {
+    let root = tempfile::tempdir_in("/tmp")?;
+    let rules = [
+        (
+            "weak.ndu",
+            "PUA.Alpha.WeakAc:0:*:7765616b??72656365697074\n".into(),
+        ),
+        (
+            "strong.ldb",
+            "Receipt.TiedLogical;Target:0;0;7765616b??72656365697074\n".into(),
+        ),
+    ];
+    let config = fixture(root.path(), ON, &rules)?;
+    let socket = root.path().join("sock");
+    let executable = Path::new(env!("CARGO_BIN_EXE_barnacle"));
+    let _daemon = daemon::Daemon::start(executable, &config, &socket)?;
+    let frame = daemon::stream_frame(b"\x00weak receipt marker")?;
+    let actual = daemon::unix_request(&socket, &frame)?;
+    assert_eq!(
+        actual,
+        "stream: unresolved equal-position PUA and logical AC matches. ERROR\0"
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1"]
 fn stock_clamd_pua_signatures() -> io::Result<()> {
     let package = Command::new("dpkg-query")
