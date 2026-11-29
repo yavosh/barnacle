@@ -7,7 +7,7 @@ use barnacle::body::{BodyIndex, LogicalIndex};
 use barnacle::bytecode::MAX_MEMBER_BYTES;
 use barnacle::index::{self, Index};
 use barnacle::objects::{self, Limit, Options, Snapshot, Verdict};
-use barnacle::{Feed, FileHashes, IgnoreSet, PINNED_FLEVEL, hash_reader};
+use barnacle::{Feed, FileAllowlist, FileHashes, IgnoreSet, PINNED_FLEVEL, hash_reader};
 use nix::libc;
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -172,6 +172,7 @@ pub(super) struct Generation {
     sources: Vec<Source>,
     index: Index,
     section_hashes: Option<Index>,
+    allowlist: FileAllowlist,
     body: BodyIndex,
     logical: LogicalIndex,
     temporary_directory: PathBuf,
@@ -281,12 +282,17 @@ impl Generation {
         let mut logical_paths = Vec::new();
         let mut hash_paths = Vec::new();
         let mut section_paths = Vec::new();
+        let mut allowlist_paths = Vec::new();
         let mut icon_paths = Vec::new();
         for (path, official) in &paths {
             let group = match extension(path).as_str() {
                 "ndb" | "ndu" => &mut body_paths,
                 "ldb" | "ldu" | "cbc" => &mut logical_paths,
                 "mdb" | "msb" => &mut section_paths,
+                "fp" | "sfp" if !official => {
+                    allowlist_paths.push(path.as_path());
+                    continue;
+                }
                 "idb" => {
                     icon_paths.push(path.as_path());
                     continue;
@@ -300,7 +306,8 @@ impl Generation {
                 || !body_paths.is_empty()
                 || !logical_paths.is_empty()
                 || !icon_paths.is_empty()
-                || !section_paths.is_empty())
+                || !section_paths.is_empty()
+                || !allowlist_paths.is_empty())
         {
             (Feed::default(), IgnoreSet::default())
         } else {
@@ -308,7 +315,15 @@ impl Generation {
         };
         let partial_only = has_cvd || feed.inventory.iter().any(|i| i.outside_matcher > 0);
         let has_hash_rules = !feed.rules.is_empty();
-        let needs_hashes = (!partial_only && has_hash_rules) || config.extended_detection_info;
+        let allowlist = FileAllowlist::load(&allowlist_paths, PINNED_FLEVEL, &ignores)?;
+        let needs_hashes = (!partial_only && has_hash_rules)
+            || config.extended_detection_info
+            || (!partial_only
+                && config.objects.alert_exceeds_max
+                && config.objects.max_scan_size != 0
+                && (config.objects.max_file_size == 0
+                    || config.objects.max_file_size > config.objects.max_scan_size)
+                && allowlist.may_match_above(config.objects.max_scan_size));
         let db = temp.path().join("index.bhi");
         index::build(&db, &mut feed.rules)?;
         drop(feed);
@@ -368,6 +383,7 @@ impl Generation {
             sources: inputs,
             index,
             section_hashes,
+            allowlist,
             body,
             logical,
             temporary_directory: config.temporary_directory.clone(),
@@ -431,6 +447,13 @@ impl Generation {
             return Ok(self.limit_result(Limit::MaxFileSize, None));
         }
         if size > self.scan_limit {
+            if self.objects.alert_exceeds_max
+                && hashes
+                    .as_ref()
+                    .is_some_and(|h| self.allowlist.matches_hashes(h))
+            {
+                return Ok(ScanResult::Skipped);
+            }
             return Ok(self.limit_result(Limit::MaxScanSize, hashes));
         }
         // The pinned engine skips files of five bytes or less. Unimplemented
@@ -457,6 +480,8 @@ impl Generation {
                     pdf_hooks: self.logical.pdf_hooks(),
                     pe_hooks: self.logical.pe_hooks(),
                     section_hashes: self.section_hashes.as_ref(),
+                    allowlist: (!self.allowlist.is_empty()).then_some(&self.allowlist),
+                    root_hashes: hashes.as_ref(),
                 },
                 |obj, check| {
                     if !obj.logical_step.is_resuming() {
@@ -467,15 +492,17 @@ impl Generation {
                         if !eligible && !obj.context.is_valid_pe() {
                             return Ok(Verdict::Incomplete);
                         }
+                        let suppressed = obj.logical_step.suppressed();
                         if let Some(name) =
                             self.body
                                 .first_match_checked(obj.bytes, obj.context, &mut *check)?
+                            && !suppressed
                         {
                             return Ok(Verdict::Found(name.to_owned()));
                         }
                         // The script buffer goes directly to the body matcher. HTML parser
                         // artifacts are files and also pass through whole-file matching.
-                        if self.has_hash_rules && eligible && !obj.body_only {
+                        if self.has_hash_rules && eligible && !obj.body_only && !suppressed {
                             let found = if obj.parents.is_empty() && !obj.normalized {
                                 hashes
                                     .as_ref()
@@ -528,6 +555,9 @@ impl Generation {
             )
         });
         if expired {
+            if self.objects.alert_exceeds_max && !self.allowlist.is_empty() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             return Ok(self.limit_result(Limit::MaxScanTime, hashes));
         }
         Ok(match verdict? {

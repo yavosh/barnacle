@@ -100,7 +100,7 @@ pub(super) fn before_raw(
 }
 
 // ClamAV's little-endian HTML projection combines the upper byte at bit four.
-fn html_byte(pair: [u8; 2]) -> u8 {
+pub(super) fn html_byte(pair: [u8; 2]) -> u8 {
     pair[0].wrapping_add(pair[1] << 4)
 }
 
