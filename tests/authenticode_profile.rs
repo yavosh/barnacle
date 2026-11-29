@@ -200,9 +200,24 @@ fn compare_catalog(executable: &Path) -> io::Result<()> {
     )
 }
 
+fn compare_certificate_dates(executable: &Path) -> io::Result<()> {
+    let signed = unpack(include_bytes!("fixtures/authenticode/long-cert.exe.gz"))?;
+    let trusted = include_str!("fixtures/authenticode/long-cert.crb");
+    // The certificate expires in 2052. Stock reads that year as 2020.
+    let cases = &[(
+        "non-increasing stock validity dates",
+        signed.as_slice(),
+        RAW,
+    )];
+    compare(executable, trusted, "", "", cases)?;
+    let revoked = trusted.replacen("Receipt.Date;1;", "Receipt.Revoked;0;", 1);
+    compare(executable, &revoked, "", "", cases)
+}
+
 fn compare_profile(executable: &Path) -> io::Result<()> {
     compare_certificates(executable)?;
     compare_chain(executable)?;
+    compare_certificate_dates(executable)?;
     compare_catalog(executable)
 }
 

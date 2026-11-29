@@ -74,19 +74,70 @@ fn long_digests_poll_cancellation() {
 
 #[test]
 fn utc_time_supports_two_digit_years_and_missing_seconds() {
-    let time = |tag, bytes: &[u8]| {
-        certificate::parse_time(Tlv {
-            tag,
-            full: &[],
-            bytes,
+    for (date, seconds) in [
+        (&b"7001010000Z"[..], 0),
+        (b"491231235959Z", 2_524_607_999),
+        (b"691231235959Z", -1),
+        (b"000229000000Z", 951_782_400),
+    ] {
+        assert_eq!(time(0x17, date).ok(), Some(ValidityTime::from_utc(seconds)));
+    }
+}
+
+#[test]
+fn generalized_time_models_stock_year_and_leap_day_rollover() {
+    assert_eq!(
+        time(0x18, b"19691231235959Z").ok(),
+        Some(ValidityTime {
+            utc: -1,
+            stock_utc: -1_577_923_201,
         })
-    };
-    assert_eq!(time(0x17, b"7001010000Z").ok(), Some(0));
-    assert_eq!(time(0x17, b"491231235959Z").ok(), Some(2_524_607_999));
-    assert_eq!(time(0x17, b"691231235959Z").ok(), Some(-1));
-    assert_eq!(time(0x18, b"19691231235959Z").ok(), Some(-1));
-    assert_eq!(time(0x17, b"000229000000Z").ok(), Some(951_782_400));
+    );
+    assert_eq!(
+        time(0x18, b"19040229000000Z").ok(),
+        Some(ValidityTime {
+            utc: -2_077_747_200,
+            stock_utc: -1_604_361_600,
+        })
+    );
     assert!(time(0x18, b"19000229000000Z").is_err());
+}
+
+#[test]
+fn certificate_with_non_increasing_stock_bounds_is_skipped() {
+    let from = der(0x17, b"260101000000Z");
+    let to = der(0x18, b"20521202000000Z");
+    let skipped = test_certificate_with_validity(&[1], &from, &to);
+    let accepted = test_certificate(&[2]);
+    let input = envelope(&[skipped, accepted].concat(), &[]);
+    let parsed = Envelope::parse(&input, &mut || Ok(())).unwrap().unwrap();
+    let [remaining] = parsed.certificates.as_slice() else {
+        panic!("expected only the certificate with increasing stock bounds");
+    };
+    assert_eq!(remaining.serial, sha1(&[2], &mut || Ok(())).unwrap());
+}
+
+#[test]
+fn trust_checks_both_validity_ranges() {
+    let from = der(0x17, b"190101000000Z");
+    // The stock expiry becomes 2020. The standard expiry remains 2052.
+    let earlier_stock_expiry =
+        test_certificate_with_validity(&[1], &from, &der(0x18, b"20521202000000Z"));
+    // The stock expiry becomes 2121. The standard expiry remains 2100.
+    let later_stock_expiry =
+        test_certificate_with_validity(&[2], &from, &der(0x18, b"21001202000000Z"));
+    let input = envelope(&[earlier_stock_expiry, later_stock_expiry].concat(), &[]);
+    let parsed = Envelope::parse(&input, &mut || Ok(())).unwrap().unwrap();
+    let [first, second] = parsed.certificates.as_slice() else {
+        panic!("expected both certificates with increasing validity bounds");
+    };
+    let expiry = time(0x18, b"20521202000000Z").ok().unwrap();
+    assert!(first.valid_at(expiry));
+    assert!(!first.valid_at(ValidityTime::from_utc(expiry.stock_utc + 1)));
+    assert!(second.valid_at(expiry));
+    assert!(!second.valid_at(ValidityTime::from_utc(
+        time(0x18, b"21001202000000Z").ok().unwrap().utc + 1,
+    )));
 }
 
 #[test]
@@ -98,7 +149,7 @@ fn legacy_timestamp_binds_to_primary_signature_bytes() {
     let attrs = [
         attribute(CONTENT_TYPE, OID, PKCS7_DATA),
         attribute(MESSAGE_DIGEST, OCTET_STRING, digest.as_ref()),
-        attribute(SIGNING_TIME, 0x17, b"700102000000Z"),
+        attribute(SIGNING_TIME, 0x18, b"20521202000000Z"),
     ];
     let signature = [
         der(INTEGER, &[0]),
@@ -121,7 +172,13 @@ fn legacy_timestamp_binds_to_primary_signature_bytes() {
     .unwrap()
     .flatten()
     .unwrap();
-    assert_eq!(parsed.signing_time, 86_400);
+    assert_eq!(
+        parsed.signing_time,
+        ValidityTime {
+            utc: 2_616_710_400,
+            stock_utc: 1_606_867_200,
+        }
+    );
     assert_eq!(
         parsed.signer.issuer,
         sha1(b"Issuer", &mut || Ok(())).unwrap()
@@ -154,11 +211,16 @@ fn sha256() -> Vec<u8> {
 }
 
 fn test_certificate(serial: &[u8]) -> Vec<u8> {
+    test_certificate_with_validity(
+        serial,
+        &der(0x17, b"700101000000Z"),
+        &der(0x17, b"710101000000Z"),
+    )
+}
+
+fn test_certificate_with_validity(serial: &[u8], not_before: &[u8], not_after: &[u8]) -> Vec<u8> {
     let algorithm = der(SEQUENCE, &der(OID, b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b"));
-    let validity = der(
-        SEQUENCE,
-        &[der(0x17, b"700101000000Z"), der(0x17, b"710101000000Z")].concat(),
-    );
+    let validity = der(SEQUENCE, &[not_before, not_after].concat());
     let mut key = vec![0];
     key.extend(der(
         SEQUENCE,
@@ -185,6 +247,14 @@ fn test_certificate(serial: &[u8]) -> Vec<u8> {
         .concat(),
     );
     der(SEQUENCE, &[tbs, algorithm, der(BIT_STRING, &[0])].concat())
+}
+
+fn time(tag: u8, bytes: &[u8]) -> Parsed<ValidityTime> {
+    certificate::parse_time(Tlv {
+        tag,
+        full: &[],
+        bytes,
+    })
 }
 
 fn der(tag: u8, bytes: &[u8]) -> Vec<u8> {

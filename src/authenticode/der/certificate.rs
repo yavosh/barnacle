@@ -15,6 +15,21 @@ const EXTENDED_KEY_USAGE: &[u8] = b"\x55\x1d\x25";
 const CODE_SIGNING: &[u8] = b"\x2b\x06\x01\x05\x05\x07\x03\x03";
 const TIME_SIGNING: &[u8] = b"\x2b\x06\x01\x05\x05\x07\x03\x08";
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::authenticode) struct ValidityTime {
+    pub utc: i64,
+    pub stock_utc: i64,
+}
+
+impl ValidityTime {
+    pub fn from_utc(seconds: i64) -> Self {
+        Self {
+            utc: seconds,
+            stock_utc: seconds,
+        }
+    }
+}
+
 pub(in crate::authenticode) struct Certificate<'a> {
     pub subject: [u8; 20],
     pub issuer: [u8; 20],
@@ -24,8 +39,8 @@ pub(in crate::authenticode) struct Certificate<'a> {
     pub code_sign: bool,
     pub time_sign: bool,
     pub cert_sign: bool,
-    pub not_before: i64,
-    pub not_after: i64,
+    pub not_before: ValidityTime,
+    pub not_after: ValidityTime,
     pub algorithm: HashAlgorithm,
     signature: &'a [u8],
     tbs_digest: Digest,
@@ -50,7 +65,7 @@ impl<'a> Certificate<'a> {
         let not_before = parse_time(validity.take()?)?;
         let not_after = parse_time(validity.take()?)?;
         validity.finish()?;
-        require(not_before < not_after)?;
+        require(not_before.utc < not_after.utc && not_before.stock_utc < not_after.stock_utc)?;
         let subject = body.expect(SEQUENCE)?.bytes;
         let (modulus, exponent) = public_key(body.expect(SEQUENCE)?.reader())?;
         let Usage {
@@ -93,11 +108,16 @@ impl<'a> Certificate<'a> {
             && self.subject == other.subject
             && self.exponent == other.exponent
             && self.modulus == other.modulus
-            && self.not_before <= other.not_before
-            && self.not_after >= other.not_after
+            && self.not_before.stock_utc <= other.not_before.stock_utc
+            && self.not_after.stock_utc >= other.not_after.stock_utc
             && (!other.code_sign || self.code_sign)
             && (!other.time_sign || self.time_sign)
             && (!other.cert_sign || self.cert_sign)
+    }
+
+    pub fn valid_at(&self, time: ValidityTime) -> bool {
+        (self.not_before.utc..=self.not_after.utc).contains(&time.utc)
+            && (self.not_before.stock_utc..=self.not_after.stock_utc).contains(&time.stock_utc)
     }
 }
 
@@ -221,7 +241,7 @@ fn certificate_authority(value: &[u8]) -> Parsed<bool> {
     Ok(ca)
 }
 
-pub(super) fn parse_time(value: Tlv<'_>) -> Parsed<i64> {
+pub(super) fn parse_time(value: Tlv<'_>) -> Parsed<ValidityTime> {
     let year_width = match value.tag {
         UTC_TIME => 2,
         GENERALIZED_TIME => 4,
@@ -231,10 +251,15 @@ pub(super) fn parse_time(value: Tlv<'_>) -> Parsed<i64> {
     let (year, fields) = bytes
         .split_at_checked(year_width)
         .ok_or(ParseError::Invalid)?;
-    let mut year = decimal(year)?;
-    if year_width == 2 {
-        year += if year >= 50 { 1900 } else { 2000 };
-    }
+    let year = decimal(year)?;
+    let (year, stock_year) = if year_width == 2 {
+        let year = year + if year >= 50 { 1900 } else { 2000 };
+        (year, year)
+    } else {
+        // ClamAV 1.4.3 reads the first two GeneralizedTime year digits twice.
+        let century = year / 100;
+        (year, century * 100 + century)
+    };
     require(matches!(fields.len(), 8 | 10))?;
     let month = decimal(&fields[..2])?;
     let day = decimal(&fields[2..4])?;
@@ -243,27 +268,25 @@ pub(super) fn parse_time(value: Tlv<'_>) -> Parsed<i64> {
     // A legacy timestamp certificate may omit seconds.
     let second = decimal(&fields[8..])?;
 
-    let month_lengths = [
-        31,
-        28 + i64::from(is_leap(year)),
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
+    const MONTH_STARTS: [i64; 13] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
     require((1..=12).contains(&month))?;
     let month_index = (month - 1) as usize;
-    require((1..=month_lengths[month_index]).contains(&day))?;
+    let month_days = MONTH_STARTS[month_index + 1] - MONTH_STARTS[month_index]
+        + i64::from(month == 2 && is_leap(year));
+    require((1..=month_days).contains(&day))?;
     require(hour < 24 && minute < 60 && second < 60)?;
-    let day_of_year = month_lengths[..month_index].iter().sum::<i64>() + day - 1;
-    let days = days_before_year(year) - days_before_year(1970) + day_of_year;
-    Ok(days * 86_400 + hour * 3600 + minute * 60 + second)
+
+    let timestamp = |year| {
+        let leap_day = i64::from(month > 2 && is_leap(year));
+        let day_of_year = MONTH_STARTS[month_index] + day - 1 + leap_day;
+        let days = days_before_year(year) - days_before_year(1970) + day_of_year;
+        days * 86_400 + hour * 3600 + minute * 60 + second
+    };
+    // An out-of-month day in the stock year rolls over as it does in mktime.
+    Ok(ValidityTime {
+        utc: timestamp(year),
+        stock_utc: timestamp(stock_year),
+    })
 }
 
 fn decimal(bytes: &[u8]) -> Parsed<i64> {

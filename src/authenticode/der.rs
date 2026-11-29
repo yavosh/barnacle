@@ -5,7 +5,7 @@ mod crypto;
 
 use std::io;
 
-pub(super) use self::certificate::Certificate;
+pub(super) use self::certificate::{Certificate, ValidityTime};
 pub(super) use self::crypto::HashAlgorithm;
 use self::crypto::{Digest, algorithm_oid, digest_algorithm, rsa_algorithm, sha1};
 
@@ -237,7 +237,7 @@ pub(super) struct SignedImage<'a> {
 
 pub(super) struct Timestamp<'a> {
     pub signer: Signer<'a>,
-    pub signing_time: i64,
+    pub signing_time: ValidityTime,
 }
 
 #[derive(Clone, Copy)]
@@ -260,7 +260,7 @@ impl<'a> Signer<'a> {
         purpose: Purpose,
         message: &[u8],
         check: &mut Check<'_>,
-    ) -> Parsed<(Self, Option<i64>)> {
+    ) -> Parsed<(Self, Option<ValidityTime>)> {
         let version = fields.expect(INTEGER)?.bytes;
         require(version == [1] || matches!(purpose, Purpose::Timestamp) && version == [0])?;
 
@@ -308,7 +308,7 @@ impl<'a> Signer<'a> {
 #[derive(Default)]
 struct Attributes<'a> {
     message_digest: Option<&'a [u8]>,
-    signing_time: Option<i64>,
+    signing_time: Option<ValidityTime>,
 }
 
 impl<'a> Attributes<'a> {

@@ -116,6 +116,8 @@ Active rules for other containers or wildcard types return a load error until th
 [ClamAV 1.4.3 ZIP scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c#L3101-L3257)
 
 PE certificate checks run before raw PE signatures. A trusted image skips scanning for that image.
+For `GeneralizedTime`, the pinned ClamAV parser can read a different year from the one encoded in the certificate.
+Barnacle requires both date interpretations to pass before granting trust.
 `DisableCertCheck` controls these checks, including Authenticode digest allowlists.
 Loading Windows catalog files (`.cat`) remains open. [ClamAV Authenticode rules](https://docs.clamav.net/manual/Signatures/AuthenticodeRules.html)
 

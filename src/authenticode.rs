@@ -7,7 +7,7 @@ mod rules;
 pub use rules::CertificateRules;
 
 use crate::{Algorithm, FileAllowlist};
-use der::{Certificate, Envelope, HashAlgorithm, SignedImage};
+use der::{Certificate, Envelope, HashAlgorithm, SignedImage, ValidityTime};
 use rules::Rule;
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -171,7 +171,8 @@ fn trusted_signature(
         if rules.iter().any(|rule| {
             !rule.blocked
                 && same_identity(rule, cert)
-                && cert.not_before >= rule.not_before
+                && cert.not_before.utc >= rule.not_before
+                && cert.not_before.stock_utc >= rule.not_before
                 && (!cert.code_sign || rule.code_sign)
                 && (!cert.time_sign || rule.time_sign)
                 && (!cert.cert_sign || rule.cert_sign)
@@ -236,9 +237,8 @@ fn trusted_signature(
         if !signed.signer.verify(cert.modulus, cert.exponent) {
             continue;
         }
-        let valid_at = |time| (cert.not_before..=cert.not_after).contains(&time);
         if let Some(timestamp) = &signed.timestamp {
-            if !valid_at(timestamp.signing_time) {
+            if !cert.valid_at(timestamp.signing_time) {
                 return Ok(false);
             }
             for &index in order.iter().rev() {
@@ -259,7 +259,7 @@ fn trusted_signature(
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|time| i64::try_from(time.as_secs()).ok());
-        return Ok(now.is_some_and(valid_at));
+        return Ok(now.is_some_and(|time| cert.valid_at(ValidityTime::from_utc(time))));
     }
     Ok(false)
 }
