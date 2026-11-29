@@ -13,6 +13,8 @@ mod autoit;
 mod classify;
 mod dmg;
 mod embedded;
+mod file_magic;
+pub use file_magic::FileMagic;
 mod hfs;
 mod hwp3;
 mod installer;
@@ -397,6 +399,7 @@ struct Traversal<'a> {
     section_hashes: Option<&'a Index>,
     allowlist: Option<&'a FileAllowlist>,
     metadata: Option<&'a crate::ContainerMetadata>,
+    file_magic: Option<&'a FileMagic>,
     root_hashes: Option<&'a FileHashes>,
     allowed: bool,
     parents: Vec<Layer>,
@@ -505,6 +508,26 @@ pub fn scan_with_rules(
     options: &Options,
     temporary_directory: &Path,
     rules: ScanRules<'_>,
+    matcher: impl FnMut(Object<'_>, &mut dyn FnMut() -> io::Result<()>) -> io::Result<Verdict>,
+    check: impl FnMut() -> io::Result<()>,
+) -> io::Result<Verdict> {
+    scan_with_file_magic(
+        bytes,
+        options,
+        temporary_directory,
+        rules,
+        None,
+        matcher,
+        check,
+    )
+}
+
+pub fn scan_with_file_magic(
+    bytes: &[u8],
+    options: &Options,
+    temporary_directory: &Path,
+    rules: ScanRules<'_>,
+    file_magic: Option<&FileMagic>,
     mut matcher: impl FnMut(Object<'_>, &mut dyn FnMut() -> io::Result<()>) -> io::Result<Verdict>,
     mut check: impl FnMut() -> io::Result<()>,
 ) -> io::Result<Verdict> {
@@ -513,6 +536,7 @@ pub fn scan_with_rules(
         temporary_directory,
         section_hashes: rules.section_hashes,
         metadata: rules.metadata,
+        file_magic,
         allowlist: rules.allowlist,
         root_hashes: rules.root_hashes,
         allowed: false,
@@ -612,24 +636,39 @@ impl Traversal<'_> {
         name: Option<&[u8]>,
         normalized: bool,
     ) -> io::Result<()> {
-        if kind == InputKind::File && classify::ignored(bytes) {
+        let replaces_files = self.file_magic.is_some_and(FileMagic::replaces_files);
+        if kind == InputKind::File && !replaces_files && classify::ignored(bytes) {
             if self.parents.is_empty() {
                 self.stopped = Some(Verdict::Skipped);
             }
             return Ok(());
         }
-        let file_type = classify::FileType::classify(bytes, kind, self)?;
+        let custom_file =
+            replaces_files && matches!(kind, InputKind::File | InputKind::MailboxLetter);
+        let file_type = match self.file_magic {
+            Some(magic) if kind == InputKind::Partition || custom_file => {
+                magic.classify(bytes, kind == InputKind::Partition, self)?
+            }
+            _ => classify::FileType::classify(bytes, kind, self)?,
+        };
+        if file_type.name == "CL_TYPE_IGNORED" {
+            if self.parents.is_empty() {
+                self.stopped = Some(Verdict::Skipped);
+            }
+            return Ok(());
+        }
         if kind == InputKind::MailboxLetter {
             // Directory order is uncertain. Combining hits is valid only for text
             // leaves with the byte and file costs measured by the mailbox parser.
             if !matches!(file_type.parser, classify::Parser::Text)
-                || self.options.scan_archive && partition::from_mbr(bytes).is_some()
-                || embedded::possible_text_map(bytes, self)?
+                || (!replaces_files
+                    && (self.options.scan_archive && partition::from_mbr(bytes).is_some()
+                        || embedded::possible_text_map(bytes, self)?))
             {
                 self.stopped = Some(Verdict::Incomplete);
                 return Ok(());
             }
-            if classify::ignored(bytes) {
+            if !replaces_files && classify::ignored(bytes) {
                 return Ok(());
             }
         }
@@ -655,12 +694,14 @@ impl Traversal<'_> {
                 bytes,
                 &file_type.context,
                 normalized,
-                handling == Handling::Complete,
+                handling == Handling::Complete
+                    || (custom_file && file_type.parser == classify::Parser::Text),
                 !normalized,
             )?;
         }
         if self.stopped.is_none() {
-            let recognize = kind == InputKind::File
+            let recognize = !replaces_files
+                && kind == InputKind::File
                 && (self.options.scan_archive
                     || self.options.scan_pe && embedded::pe_carrier(file_type.name)
                     || self.options.scan_pdf && xdp::can_retype(file_type.name))
@@ -670,8 +711,11 @@ impl Traversal<'_> {
                 self.stopped = Some(Verdict::Incomplete);
             }
             // Stock's final binary pass checks the same map with no reference digest.
-            if recheck_without_digest
-                && file_type.name == "CL_TYPE_BINARY_DATA"
+            if (custom_file || recheck_without_digest)
+                && matches!(
+                    file_type.name,
+                    "CL_TYPE_BINARY_DATA" | "CL_TYPE_PYTHON_COMPILED"
+                )
                 && self.stopped.is_none()
             {
                 let context = ObjectContext::typed(Target::Other, bytes);
@@ -1004,6 +1048,14 @@ impl Traversal<'_> {
                     return Ok(Handling::Stopped);
                 }
             }
+        }
+        if self.file_magic.is_some_and(FileMagic::replaces_files)
+            && file_type.parser == classify::Parser::Text
+            && self.options.scan_html
+            && self.options.scan_normalized_script
+        {
+            // Built-in HTML and mail patterns did not retype this text.
+            return text::script(bytes, self);
         }
         file_type.after_raw(bytes, self.options, self)
     }

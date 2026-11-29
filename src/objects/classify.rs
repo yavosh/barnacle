@@ -11,6 +11,7 @@ mod kriz;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Parser {
     Archive,
+    Tar { posix: bool },
     Zip,
     AutoIt,
     Rtf,
@@ -317,6 +318,7 @@ impl Parser {
         match self {
             Self::AutoIt if options.scan_archive => super::autoit::extract(bytes, sink),
             Self::Archive if options.scan_archive => archive::extract(bytes, sink),
+            Self::Tar { posix } if options.scan_archive => archive::tar(bytes, posix, sink),
             Self::Zip if options.scan_archive => archive::zip_extract(bytes, sink),
             Self::UniversalMachO => super::macho::extract(bytes, sink),
             Self::Elf { has_layout: false } if options.scan_elf => Ok(Handling::Incomplete),
@@ -347,6 +349,7 @@ impl Parser {
             Self::Script if options.scan_normalized_script => text::script(bytes, sink),
             // These formats use the ordinary raw matcher after any enabled parser.
             Self::Archive
+            | Self::Tar { .. }
             | Self::Zip
             | Self::Script
             | Self::AutoIt
@@ -387,6 +390,9 @@ impl FileType {
     ) -> io::Result<Handling> {
         match self.parser {
             Parser::Pe if options.scan_pe => {
+                if !self.context.is_valid_pe() {
+                    return Ok(Handling::Incomplete);
+                }
                 let Some(header) = pe32_header(bytes) else {
                     return Ok(Handling::Unrecognized);
                 };
