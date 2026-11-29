@@ -19,6 +19,7 @@ Use these patterns when changing Barnacle's Rust code. Follow the repository's d
 - Keep unsafe code scoped to the operation. Document why its safety assumptions hold, including how a memory map's backing file stays immutable.
 
 Use checked arithmetic and slice access together for byte ranges.
+The helper returns `None` when the range overflows or extends past the input.
 
 ```rust
 fn bytes_at(input: &[u8], offset: usize, len: usize) -> Option<&[u8]> {
