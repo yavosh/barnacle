@@ -63,6 +63,14 @@ pub(super) fn initial(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+pub(super) fn fixed_mbr(bytes: &[u8]) -> Option<&'static str> {
+    let sector = bytes.get(..SECTOR)?;
+    if matches!(sector[450], 0xed | 0xee) {
+        return Some("CL_TYPE_GPT");
+    }
+    (bytes.len() >= 2 * SECTOR && mbr::valid(bytes)).then_some("CL_TYPE_MBR")
+}
+
 pub(super) fn from_mbr(bytes: &[u8]) -> Option<&'static str> {
     if bytes.get(510..512) != Some(&[0x55, 0xaa])
         || !bytes.len().is_multiple_of(SECTOR)

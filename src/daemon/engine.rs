@@ -176,6 +176,7 @@ pub(super) struct Generation {
     section_hashes: Option<Index>,
     allowlist: FileAllowlist,
     metadata: ContainerMetadata,
+    file_magic: Option<objects::FileMagic>,
     body: BodyIndex,
     logical: LogicalIndex,
     temporary_directory: PathBuf,
@@ -272,7 +273,7 @@ impl Generation {
                     paths.push((output, false));
                 }
                 "hdb" | "hsb" | "ndb" | "ndu" | "ldb" | "ldu" | "ign" | "ign2" | "fp" | "sfp"
-                | "idb" | "mdb" | "msb" | "cdb" => {
+                | "idb" | "mdb" | "msb" | "cdb" | "ftm" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
@@ -287,6 +288,7 @@ impl Generation {
         let mut section_paths = Vec::new();
         let mut allowlist_paths = Vec::new();
         let mut metadata_paths = Vec::new();
+        let mut magic_paths = Vec::new();
         let mut icon_paths = Vec::new();
         for (path, official) in &paths {
             let group = match extension(path).as_str() {
@@ -294,6 +296,10 @@ impl Generation {
                 "ldb" | "ldu" | "cbc" => &mut logical_paths,
                 "mdb" | "msb" => &mut section_paths,
                 "cdb" => &mut metadata_paths,
+                "ftm" if !official => {
+                    magic_paths.push(path.as_path());
+                    continue;
+                }
                 "fp" | "sfp" if !official => {
                     allowlist_paths.push(path.as_path());
                     continue;
@@ -313,6 +319,7 @@ impl Generation {
                 || !icon_paths.is_empty()
                 || !section_paths.is_empty()
                 || !metadata_paths.is_empty()
+                || !magic_paths.is_empty()
                 || !allowlist_paths.is_empty())
         {
             (Feed::default(), IgnoreSet::default())
@@ -321,6 +328,9 @@ impl Generation {
         };
         let partial_only = has_cvd || feed.inventory.iter().any(|i| i.outside_matcher > 0);
         let has_hash_rules = !feed.rules.is_empty();
+        let file_magic = (!magic_paths.is_empty())
+            .then(|| objects::FileMagic::load(&magic_paths, PINNED_FLEVEL))
+            .transpose()?;
         let metadata = ContainerMetadata::load(&metadata_paths, PINNED_FLEVEL, &ignores)?;
         let allowlist = FileAllowlist::load(&allowlist_paths, PINNED_FLEVEL, &ignores)?;
         let needs_hashes = (!partial_only && has_hash_rules)
@@ -392,6 +402,7 @@ impl Generation {
             section_hashes,
             allowlist,
             metadata,
+            file_magic,
             body,
             logical,
             temporary_directory: config.temporary_directory.clone(),
@@ -481,7 +492,7 @@ impl Generation {
             .flatten();
         let mut expired = false;
         let verdict = object.with_bytes(|bytes| {
-            objects::scan_with_rules(
+            objects::scan_with_file_magic(
                 bytes,
                 &self.objects,
                 &self.temporary_directory,
@@ -493,6 +504,7 @@ impl Generation {
                     allowlist: (!self.allowlist.is_empty()).then_some(&self.allowlist),
                     root_hashes: hashes.as_ref(),
                 },
+                self.file_magic.as_ref(),
                 |obj, check| {
                     if !obj.logical_step.is_resuming() {
                         let header = &obj.bytes[..obj.bytes.len().min(raw::HEADER_SIZE)];

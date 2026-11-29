@@ -1189,11 +1189,7 @@ fn parse_title(title: &str, flevel: u32) -> io::Result<Option<Conditions>> {
     }
     file.icon_groups = uses_icons.then(|| Box::new(icon_groups.map(|group| group.map(Into::into))));
     let file_type = |value: &str, field: &str| {
-        CONTAINERS
-            .iter()
-            .copied()
-            .find(|&kind| kind == value)
-            .ok_or_else(|| invalid(format!("unsupported {field} type {value}")))
+        known_file_type(value).ok_or_else(|| invalid(format!("unsupported {field} type {value}")))
     };
     file.container = container
         .map(|value| file_type(value, "Container"))
@@ -1287,6 +1283,10 @@ fn parse_child(field: &str, target: Target) -> io::Result<[Option<Rule>; 2]> {
         });
     }
     Ok(variants)
+}
+
+pub(crate) fn known_file_type(name: &str) -> Option<&'static str> {
+    CONTAINERS.iter().copied().find(|&kind| kind == name)
 }
 
 // Names accepted by cli_ftcode in the pinned engine.

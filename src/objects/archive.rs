@@ -112,7 +112,9 @@ pub(super) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Hand
         Some("CL_TYPE_GZ") => decoded(MultiGzDecoder::new(bytes), None, true, sink),
         Some("CL_TYPE_BZ") => decoded(BzDecoder::new(bytes), None, false, sink),
         Some("CL_TYPE_XZ") => xz(bytes, sink),
-        Some("CL_TYPE_POSIX_TAR" | "CL_TYPE_OLD_TAR") => tar(bytes, sink),
+        Some("CL_TYPE_POSIX_TAR" | "CL_TYPE_OLD_TAR") => {
+            tar(bytes, bytes.get(257..262) == Some(b"ustar"), sink)
+        }
         Some(_) => cpio::extract(bytes, sink),
         None => Ok(Handling::Unrecognized),
     }
@@ -261,8 +263,16 @@ fn tar_checksum(header: &[u8], allow_signed: bool) -> bool {
         || allow_signed && recorded == content.fold(spaces, |sum, &b| sum + i32::from(b as i8))
 }
 
-fn tar(mut bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
-    let posix = bytes.get(257..262) == Some(b"ustar");
+pub(super) fn structural_tar(bytes: &[u8]) -> Option<&'static str> {
+    let header = bytes.get(..512)?;
+    tar_checksum(header, false).then_some(if &header[257..265] == b"ustar  \0" {
+        "CL_TYPE_POSIX_TAR"
+    } else {
+        "CL_TYPE_OLD_TAR"
+    })
+}
+
+pub(super) fn tar(mut bytes: &[u8], posix: bool, sink: &mut dyn ChildSink) -> io::Result<Handling> {
     while !bytes.is_empty() {
         sink.check()?;
         let Some((header, rest)) = bytes.split_at_checked(512) else {

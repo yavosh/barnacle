@@ -149,7 +149,7 @@ impl IgnoreSet {
     }
 }
 
-fn decode_hex(hex: &str, out: &mut [u8]) -> io::Result<()> {
+pub(crate) fn decode_hex(hex: &str, out: &mut [u8]) -> io::Result<()> {
     if hex.len() != out.len() * 2 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid("invalid digest length or encoding"));
     }
