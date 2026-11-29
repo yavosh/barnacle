@@ -9,6 +9,9 @@ pub(crate) use icons::{IconMetric, IconSamples};
 mod version_info;
 use executable::Executable;
 
+// Stock skips virtual sections and caps the bytes hashed by cli_hashsect.
+const PE_SECTION_HASH_SIZES: RangeInclusive<usize> = 1..=(1 << 30);
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]
 pub enum Target {
@@ -278,6 +281,15 @@ impl ObjectContext {
             .then_some((index, last.raw, last.size))
     }
 
+    pub(crate) fn pe_sections<'a>(&self, bytes: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
+        self.exe
+            .iter()
+            .filter(|_| self.target == Target::Pe)
+            .flat_map(|exe| &exe.sections)
+            .filter(|section| PE_SECTION_HASH_SIZES.contains(&section.size))
+            .filter_map(move |section| bytes.get(section.raw..)?.get(..section.size))
+    }
+
     pub fn accepts(&self, target: Target) -> bool {
         target == Target::Generic || target == self.target
     }
@@ -319,5 +331,19 @@ impl ObjectContext {
             }
         };
         (start <= size).then(|| start..=start.saturating_add(shift).min(size))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PE_SECTION_HASH_SIZES;
+
+    #[test]
+    fn section_hash_size_limit_matches_stock() {
+        let gibibyte = 1024 * 1024 * 1024;
+        assert!(!PE_SECTION_HASH_SIZES.contains(&0));
+        assert!(PE_SECTION_HASH_SIZES.contains(&1));
+        assert!(PE_SECTION_HASH_SIZES.contains(&gibibyte));
+        assert!(!PE_SECTION_HASH_SIZES.contains(&(gibibyte + 1)));
     }
 }
