@@ -1,7 +1,7 @@
 use super::{Destination, RawPatternOrder};
 use crate::body::{
     FileTypeDecision, FileTypeEvent, FileTypePattern, FileTypePatternIndex, FileTypePatternScan,
-    ObjectContext,
+    ObjectContext, STOCK_WINDOW,
 };
 use std::{cell::RefCell, io};
 
@@ -33,6 +33,31 @@ pub(super) struct InitialMatch {
 pub(in crate::objects) struct RawTypes {
     pub found: Option<&'static str>,
     pub offsets: Vec<RawType>,
+    cutoffs: Vec<(usize, usize)>,
+    last_window: usize,
+    stride: usize,
+}
+
+impl RawTypes {
+    /// A built-in AC part can be replayed when its bytes also fit a later window.
+    pub(in crate::objects) fn permits(&self, start: usize, len: usize) -> bool {
+        if self.cutoffs.is_empty() {
+            return true;
+        }
+        let end = start.saturating_add(len);
+        let trigger = start.saturating_add(len.min(3));
+        let mut base = (start / self.stride * self.stride).min(self.last_window);
+        while end <= base.saturating_add(STOCK_WINDOW) {
+            if cutoff_at(&self.cutoffs, base).is_none_or(|cutoff| trigger <= cutoff) {
+                return true;
+            }
+            let Some(previous) = base.checked_sub(self.stride) else {
+                break;
+            };
+            base = previous;
+        }
+        false
+    }
 }
 
 pub(in crate::objects) struct RawType {
@@ -55,6 +80,7 @@ struct RawScanState<'a> {
     cutoffs: Vec<(usize, usize)>,
     winner: Option<Kind>,
     offsets: Vec<RawType>,
+    last_window: usize,
 }
 
 impl Definition {
@@ -120,6 +146,7 @@ impl Patterns {
                 cutoffs: Vec::new(),
                 winner: None,
                 offsets: Vec::new(),
+                last_window: 0,
             }),
         })
     }
@@ -210,6 +237,9 @@ impl RawTypeScan<'_> {
         Ok(RawTypes {
             found: scan.winner.map(|kind| kind.destination.name),
             offsets: std::mem::take(&mut scan.offsets),
+            cutoffs: std::mem::take(&mut scan.cutoffs),
+            last_window: scan.last_window,
+            stride: STOCK_WINDOW - self.overlap,
         })
     }
 
@@ -263,6 +293,7 @@ impl RawTypeScan<'_> {
         {
             scan.winner = Some(kind);
         }
+        scan.last_window = base;
         Ok(())
     }
 }
@@ -281,12 +312,15 @@ impl RawPatternOrder for RawTypeScan<'_> {
         while let Some(window) = scan.scanner.next_base().filter(|&next| next <= base) {
             self.window(&mut scan, window, check)?;
         }
-        Ok(scan
-            .cutoffs
-            .binary_search_by_key(&base, |&(window, _)| window)
-            .ok()
-            .map(|i| scan.cutoffs[i].1))
+        Ok(cutoff_at(&scan.cutoffs, base))
     }
+}
+
+fn cutoff_at(cutoffs: &[(usize, usize)], base: usize) -> Option<usize> {
+    cutoffs
+        .binary_search_by_key(&base, |&(window, _)| window)
+        .ok()
+        .map(|i| cutoffs[i].1)
 }
 
 impl Kind {

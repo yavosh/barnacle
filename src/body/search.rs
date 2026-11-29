@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 
-pub(super) const STOCK_WINDOW: usize = 131_072;
+pub(crate) const STOCK_WINDOW: usize = 131_072;
 const SEED_BYTES: usize = 6;
 const BLOCK: usize = 8192;
 const EVENT_LIMIT: usize = 16_384;

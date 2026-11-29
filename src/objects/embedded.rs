@@ -1,4 +1,6 @@
-use super::{ChildSink, Handling, Options, archive, autoit, installer, iso, xdp};
+use super::{
+    ChildSink, Handling, Options, archive, autoit, file_magic::RawTypes, installer, iso, xdp,
+};
 use crate::body::ObjectContext;
 use aho_corasick::AhoCorasick;
 use std::io;
@@ -95,6 +97,7 @@ pub(super) fn extract(
     carrier: &str,
     offsets: std::ops::Range<usize>,
     count: &mut usize,
+    types: Option<&RawTypes>,
     options: &Options,
     sink: &mut dyn ChildSink,
 ) -> io::Result<Handling> {
@@ -111,11 +114,15 @@ pub(super) fn extract(
             if at >= end {
                 break;
             }
-            let kind = MAGICS[found.pattern().as_usize()].1;
+            let (magic, kind) = MAGICS[found.pattern().as_usize()];
+            if types.is_some_and(|types| !types.permits(at, magic.len())) {
+                continue;
+            }
             if kind == "CL_TYPE_ISO9660" {
                 if options.scan_archive
                     && *count < 10
                     && let Some((volume, layout)) = iso::Layout::at(bytes, at)
+                    && types.is_none_or(|types| types.permits(layout.next_type_part(at), 5))
                 {
                     *count += 1;
                     let status = sink.cooked_iso(volume, layout, volume.len() == bytes.len())?;
@@ -139,20 +146,33 @@ pub(super) fn extract(
                 continue;
             }
             let mut suffix = &bytes[at..];
-            if kind == "CL_TYPE_AUTOIT" && !autoit::recognized(suffix) {
-                continue;
-            }
-            if kind == "CL_TYPE_ISHIELD_MSI" && !installer::is_ishield(suffix) {
-                continue;
-            }
-            if kind == "CL_TYPE_MSEXE"
-                && !suffix
-                    .get(62..suffix.len().min(306))
-                    .is_some_and(|window| window.windows(4).any(|w| w == b"PE\0\0"))
+            if kind == "CL_TYPE_AUTOIT"
+                && (!autoit::recognized(suffix)
+                    || types.is_some_and(|types| !types.permits(at, 23)))
             {
                 continue;
             }
-            if kind == "CL_TYPE_ARJ" && !matches!(suffix.get(9..11), Some([0..=2, 2])) {
+            if kind == "CL_TYPE_ISHIELD_MSI"
+                && (!installer::is_ishield(suffix)
+                    || types.is_some_and(|types| !types.permits(at + 306, 21)))
+            {
+                continue;
+            }
+            if kind == "CL_TYPE_MSEXE" {
+                let Some(pe) = suffix
+                    .get(62..suffix.len().min(306))
+                    .and_then(|window| window.windows(4).position(|w| w == b"PE\0\0"))
+                else {
+                    continue;
+                };
+                if types.is_some_and(|types| !types.permits(at + 62 + pe, 4)) {
+                    continue;
+                }
+            }
+            if kind == "CL_TYPE_ARJ"
+                && (!matches!(suffix.get(9..11), Some([0..=2, 2]))
+                    || types.is_some_and(|types| !types.permits(at + 9, 2)))
+            {
                 continue;
             }
             // Both counters include offset zero and same-type markers, which stock

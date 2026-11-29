@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::IgnoreSet;
 use pattern::Pattern;
+pub(crate) use search::STOCK_WINDOW;
 use search::SearchIndex;
 
 mod byte_compare;

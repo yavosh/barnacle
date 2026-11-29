@@ -1,6 +1,9 @@
 use super::{FOUND, ILLUSTRATION, INCOMPLETE, Profile, RECEIPT, zip};
 use std::{io, path::Path, process::Command};
 
+#[path = "../common/dmg.rs"]
+mod dmg;
+
 const FIXED: &str = "0:0:4e657665722074686973:Other header:CL_TYPE_ANY:CL_TYPE_BINARY_DATA\n";
 const ZIP_MARKER: &str = "504b0304";
 const GRAPHICS: &str = "FileMagic.Illustration.UNOFFICIAL FOUND";
@@ -278,12 +281,62 @@ fn compare_raw_ignore(profile: Profile<'_>) -> io::Result<()> {
     )
 }
 
+fn compare_builtin_order(profile: Profile<'_>) -> io::Result<()> {
+    let ignore =
+        "1:1200:49676e6f7265206f6666696365206e6f7465:Raw type:CL_TYPE_ANY:CL_TYPE_IGNORED\n";
+    let mut prefix = vec![b' '; 1200];
+    prefix.extend(b"Ignore office note");
+    let archive = zip::zip(&[("receipt.txt", RECEIPT)], true, false, false)?;
+    let mut embedded = prefix.clone();
+    embedded.extend(&archive);
+    let mut later = prefix.clone();
+    later.resize(132_000, b' ');
+    later.extend(&archive);
+    let mut overlap = prefix.clone();
+    overlap.resize(131_072 - 28, b' ');
+    overlap.extend(&archive);
+    let mut partition = prefix;
+    partition.resize(2048, b' ');
+    let (disk, _) = dmg::single(dmg::RAW, &partition, "receipt")?;
+    profile.scan(
+        None,
+        &[RECEIPT, &partition],
+        &[
+            ("built-in ZIP control reaches its child", &embedded, FOUND),
+            ("built-in DMG control reaches its partition", &disk, FOUND),
+        ],
+    )?;
+    profile.scan(
+        Some(ignore),
+        &[RECEIPT, &partition],
+        &[
+            (
+                "raw cutoff suppresses a later built-in ZIP",
+                &embedded,
+                profile.miss,
+            ),
+            (
+                "raw cutoff suppresses a later built-in disk event",
+                &disk,
+                profile.miss,
+            ),
+            ("another raw window can type built-in ZIP", &later, FOUND),
+            (
+                "built-in ZIP can match again in the overlapping window",
+                &overlap,
+                FOUND,
+            ),
+        ],
+    )
+}
+
 fn compare(executable: &Path, miss: &str) -> io::Result<()> {
     let profile = Profile { executable, miss };
     compare_header(profile)?;
     compare_windows(profile)?;
     compare_embedded(profile)?;
-    compare_raw_ignore(profile)
+    compare_raw_ignore(profile)?;
+    compare_builtin_order(profile)
 }
 
 #[test]

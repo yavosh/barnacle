@@ -16,6 +16,10 @@ impl Layout {
         16 * self.stride + self.prefix
     }
 
+    pub fn next_type_part(self, offset: usize) -> usize {
+        offset.saturating_add(self.stride + 1)
+    }
+
     fn cooked(bytes: &[u8]) -> Option<Self> {
         let layout = Self {
             stride: SECTOR,

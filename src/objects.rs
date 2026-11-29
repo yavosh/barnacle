@@ -1098,6 +1098,24 @@ impl Traversal<'_> {
         } else {
             [None; 3]
         };
+        if let Some(types) = types {
+            for entry in &mut disks {
+                if let Some((offset, disk)) = *entry {
+                    let allowed = match disk {
+                        classify::Disk::Iso(layout) => {
+                            types.permits(offset, 6)
+                                && types.permits(layout.next_type_part(offset), 5)
+                        }
+                        classify::Disk::Udf => types.permits(offset, 6),
+                        classify::Disk::Dmg => types.permits(offset, 4),
+                        classify::Disk::PartitionMap(_) => types.permits(offset, 2),
+                    };
+                    if !allowed {
+                        *entry = None;
+                    }
+                }
+            }
+        }
         disks.sort_by_key(|disk| disk.map_or(usize::MAX, |(offset, _)| offset));
         let mut disks = disks.into_iter().flatten().peekable();
         let mut hits = types
@@ -1120,6 +1138,7 @@ impl Traversal<'_> {
                     file_type.name,
                     start..before,
                     &mut count,
+                    types,
                     self.options,
                     self,
                 )?;

@@ -254,7 +254,11 @@ impl FileMagic {
             .as_ref()
             .map(|patterns| {
                 let target = file_type.context.target() as usize;
-                let overlap = self.matcher_overlap[0].max(self.matcher_overlap[target]);
+                // The pinned built-in image pattern spans 32 bytes.
+                let builtin_overlap = if self.replaces_files() { 0 } else { 32 };
+                let overlap = builtin_overlap
+                    .max(self.matcher_overlap[0])
+                    .max(self.matcher_overlap[target]);
                 patterns.raw_scan(
                     bytes,
                     file_type.name,
