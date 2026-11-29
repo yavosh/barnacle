@@ -1,6 +1,8 @@
-//! Compare fixed-offset file type signatures against the pinned stock daemon.
+//! Compare file type signatures against the pinned stock daemon.
 #[path = "../examples/compat_oracle/daemon.rs"]
 mod daemon;
+#[path = "file_magic_profile/patterns.rs"]
+mod patterns;
 #[path = "common/zip.rs"]
 mod zip;
 
@@ -29,6 +31,16 @@ impl Profile<'_> {
         matches: &[&[u8]],
         scans: &[(&str, &[u8], &str)],
     ) -> io::Result<()> {
+        self.scan_with_root_hash(magic, matches, scans, None)
+    }
+
+    fn scan_with_root_hash(
+        self,
+        magic: Option<&str>,
+        matches: &[&[u8]],
+        scans: &[(&str, &[u8], &str)],
+        root_hash: Option<&[u8]>,
+    ) -> io::Result<()> {
         let temp = tempfile::tempdir_in("/tmp")?;
         let db = temp.path().join("db");
         fs::create_dir(&db)?;
@@ -42,13 +54,29 @@ impl Profile<'_> {
             )
             .expect("writing to a String cannot fail");
         }
+        if let Some(bytes) = root_hash {
+            writeln!(
+                hdb,
+                "{}:{}:FileMagic.Root",
+                barnacle::hash_reader(bytes)?.md5_hex(),
+                bytes.len()
+            )
+            .expect("writing to a String cannot fail");
+        }
         fs::write(db.join("receipts.hdb"), hdb)?;
         fs::write(
             db.join("target.ndb"),
             concat!(
                 "FileMagic.Illustration:5:0:416e20696c6c7573747261746564\n",
                 "FileMagic.EncodedNote:14:0:416e20656e636f646564\n",
+                "FileMagic.Body:0:*:426f647920??61747465726e2077696e6e6572\n",
+                "FileMagic.Static:0:*:5374617469632073746f636b2077696e6e6572\n",
+                "FileMagic.TypedBody:5:*:547970656420??61747465726e2077696e6e6572\n",
             ),
+        )?;
+        fs::write(
+            db.join("logic.ldb"),
+            "FileMagic.Logic;Engine:51-255,Target:0;0;4c6f676963616c207061747465726e2077696e6e6572\n",
         )?;
         if let Some(magic) = magic {
             fs::write(db.join("types.ftm"), magic)?;

@@ -1,7 +1,10 @@
 //! Find candidate parts using shared literal seeds, then verify their complete programs.
+pub(super) mod file_type_pattern;
 use super::pattern::{MatchState, Part};
 use super::{BodyMatch, ObjectContext, Rule, Target, invalid};
+use crate::objects::RawPatternOrder;
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
+use file_type_pattern::FileTypeDecision;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
@@ -378,10 +381,13 @@ impl Root {
         object: &Window<'_>,
         progress: &mut Progress,
         events: &mut Vec<Event>,
+        raw_order: Option<&dyn RawPatternOrder>,
         check: &mut impl FnMut() -> io::Result<()>,
-        emit: &mut impl FnMut(BodyMatch) -> io::Result<()>,
+        emit: &mut impl FnMut(BodyMatch, usize, Option<&MatchState>) -> io::Result<FileTypeDecision>,
     ) -> io::Result<Option<BodyMatch>> {
         let mut best: Option<(Order, BodyMatch)> = None;
+        let mut cutoff = None;
+        let mut prior_cutoff = None;
         let mut start = 1;
         while start <= object.bytes.len() {
             check()?;
@@ -418,20 +424,58 @@ impl Root {
             for e in events.iter() {
                 let site = &self.sites[e.site];
                 let rule = &object.rules[site.rule as usize];
-                if object.already_seen(rule, site.part, e.trigger)? {
+                let mut seen = object.already_seen(rule, site.part, e.trigger)?;
+                if let Some(order) =
+                    raw_order.filter(|_| self.target == Target::Generic && e.order.ac)
+                {
+                    let stop = match cutoff {
+                        Some(stop) => stop,
+                        None => {
+                            let stop = order.cutoff(object.base, check)?;
+                            cutoff = Some(stop);
+                            stop
+                        }
+                    };
+                    if stop.is_some_and(|stop| e.trigger > stop) {
+                        continue;
+                    }
+                    if seen && let Some((base, _)) = object.previous {
+                        let stop = match prior_cutoff {
+                            Some(stop) => stop,
+                            None => {
+                                let stop = order.cutoff(base, check)?;
+                                prior_cutoff = Some(stop);
+                                stop
+                            }
+                        };
+                        seen = stop.is_none_or(|stop| e.trigger <= stop);
+                    }
+                }
+                if seen {
                     continue;
                 }
-                let interval = if rule.pattern.parts().len() == 1 {
-                    Some((e.start, e.end))
+                let mut state = if rule.pattern.parts().len() == 1 {
+                    None
+                } else if site.part == 0 {
+                    Some(progress.multipart.entry(site.rule).or_default())
+                } else if let Some(state) = progress.multipart.get_mut(&site.rule) {
+                    Some(state)
                 } else {
-                    let state = if site.part == 0 {
-                        progress.multipart.entry(site.rule).or_default()
-                    } else if let Some(state) = progress.multipart.get_mut(&site.rule) {
-                        state
-                    } else {
-                        continue;
-                    };
-                    state.advance(&rule.pattern, site.part as usize, e.start, e.end)
+                    continue;
+                };
+                let interval = match state.as_deref_mut() {
+                    Some(state) => state.advance(
+                        &rule.pattern,
+                        site.part as usize,
+                        e.start,
+                        e.end,
+                        object
+                            .preserve_starts
+                            .get(site.rule as usize)
+                            .copied()
+                            .unwrap_or(false),
+                    ),
+                    None => Some((e.start, e.end)),
                 };
                 if let Some((start, end)) = interval {
                     let hit = BodyMatch {
@@ -439,7 +483,15 @@ impl Root {
                         start,
                         end,
                     };
-                    emit(hit)?;
+                    match emit(hit, e.trigger, state.as_deref())? {
+                        FileTypeDecision::Keep => (),
+                        FileTypeDecision::Clear => {
+                            if let Some(state) = state {
+                                state.clear();
+                            }
+                        }
+                        FileTypeDecision::StopWindow => return Ok(Some(hit)),
+                    }
                     if best.is_none_or(|(prior, _)| e.order < prior) {
                         best = Some((e.order, hit));
                     }
@@ -452,6 +504,8 @@ impl Root {
 }
 
 struct Window<'a> {
+    initial: bool,
+    preserve_starts: &'a [bool],
     version_info: &'a std::cell::OnceCell<Vec<usize>>,
     rules: &'a [Rule],
     context: &'a ObjectContext,
@@ -488,6 +542,9 @@ impl Window<'_> {
         base: usize,
         len: usize,
     ) -> Option<std::ops::RangeInclusive<usize>> {
+        if part == 0 && self.initial && rule.offset.is_relative() {
+            return None;
+        }
         if part != 0 || rule.offset.is_version_info() {
             return Some(0..=len);
         }
@@ -532,7 +589,16 @@ pub(super) enum SearchEvent<'a> {
 
 pub(super) struct SearchIndex(Vec<Root>);
 
+pub(super) struct SearchControl<'a> {
+    pub(super) first: bool,
+    pub(super) raw_order: Option<&'a dyn RawPatternOrder>,
+}
+
 impl SearchIndex {
+    pub(super) fn window_overlaps(&self) -> impl Iterator<Item = (Target, usize)> + '_ {
+        self.0.iter().map(|root| (root.target, root.max_span))
+    }
+
     pub(super) fn build(rules: &[Rule]) -> io::Result<Self> {
         let mut by_target: BTreeMap<Target, Vec<u32>> = BTreeMap::new();
         for (i, r) in rules.iter().enumerate() {
@@ -568,6 +634,28 @@ impl SearchIndex {
         input: &[u8],
         context: &ObjectContext,
         first: bool,
+        check: impl FnMut() -> io::Result<()>,
+        emit: &mut impl FnMut(SearchEvent<'_>) -> io::Result<()>,
+    ) -> io::Result<Option<BodyMatch>> {
+        self.run_ordered(
+            rules,
+            input,
+            context,
+            SearchControl {
+                first,
+                raw_order: None,
+            },
+            check,
+            emit,
+        )
+    }
+
+    pub(super) fn run_ordered(
+        &self,
+        rules: &[Rule],
+        input: &[u8],
+        context: &ObjectContext,
+        control: SearchControl<'_>,
         mut check: impl FnMut() -> io::Result<()>,
         emit: &mut impl FnMut(SearchEvent<'_>) -> io::Result<()>,
     ) -> io::Result<Option<BodyMatch>> {
@@ -580,14 +668,20 @@ impl SearchIndex {
         let Some(overlap) = roots.iter().map(|(r, _)| r.max_span).max() else {
             return Ok(None);
         };
+        let overlap = control
+            .raw_order
+            .map_or(overlap, |order| overlap.max(order.overlap()));
         let mut previous = None;
         let mut events = Vec::new();
         let version_info = std::cell::OnceCell::new();
         let mut base: usize = 0;
         loop {
             let end = base.saturating_add(STOCK_WINDOW).min(input.len());
-            let next_base = (end < input.len()).then(|| end - overlap);
+            let replay_tail = control.raw_order.is_some() && end - base == STOCK_WINDOW;
+            let next_base = (end < input.len() || replay_tail).then(|| end - overlap);
             let window = Window {
+                initial: false,
+                preserve_starts: &[],
                 rules,
                 context,
                 bytes: &input[base..end],
@@ -597,15 +691,23 @@ impl SearchIndex {
                 version_info: &version_info,
             };
             for (root, progress) in &mut roots {
-                let hit = root.window(&window, progress, &mut events, &mut check, &mut |hit| {
-                    emit(SearchEvent::Match(hit))
-                })?;
+                let hit = root.window(
+                    &window,
+                    progress,
+                    &mut events,
+                    control.raw_order,
+                    &mut check,
+                    &mut |hit, _, _| {
+                        emit(SearchEvent::Match(hit))?;
+                        Ok(FileTypeDecision::Keep)
+                    },
+                )?;
                 emit(SearchEvent::EndWindow {
                     target: root.target,
                     bytes: window.bytes,
                     check: &mut check,
                 })?;
-                if first && hit.is_some() {
+                if control.first && hit.is_some() {
                     return Ok(hit);
                 }
             }
@@ -619,94 +721,4 @@ impl SearchIndex {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::body::{Offset, Pattern};
-
-    #[test]
-    fn seed_prefers_a_byte_change_over_rare_padding() -> io::Result<()> {
-        let mut frequencies = vec![20; 65536];
-        frequencies[pair(b"..")] = 0;
-        let pattern = Pattern::compile("4162636465662e2e2e2e2e2e2e2e")?;
-        let (key, shift) = seed(&pattern.parts()[0], &frequencies);
-        assert_eq!((key.bytes(), shift), (b"f.....".as_slice(), 5));
-        let repeats = Pattern::compile("2e2e2e2e2e2e2e2e")?;
-        let (key, shift) = seed(&repeats.parts()[0], &frequencies);
-        assert_eq!((key.bytes(), shift), (b"......".as_slice(), 0));
-        Ok(())
-    }
-
-    fn rule(text: &str, nocase: bool) -> io::Result<Rule> {
-        Ok(Rule {
-            name: "".into(),
-            target: Target::Generic,
-            offset: Offset::parse("*", Target::Generic)?,
-            pattern: Pattern::compile_modified(text, false, nocase, false)?,
-            bm_prefix: None,
-        })
-    }
-
-    #[test]
-    fn exact_and_folded_seeds_share_ordered_multipart_evidence() -> io::Result<()> {
-        // Both multipart records activate at Head. Only the folded record accepts
-        // the final mixed-case run, which straddles a stock window boundary.
-        let mut rules = Vec::new();
-        for (text, nocase) in [
-            ("48656164*41414141", false),
-            ("68456144*61616161", true),
-            ("4e6f7465", false),
-            ("6e4f7445", true),
-            ("31323334", true),
-        ] {
-            rules.push(rule(text, nocase)?);
-        }
-        let idx = SearchIndex::build(&rules)?;
-        let mut bytes = vec![b'.'; STOCK_WINDOW + 12];
-        bytes[8150..8154].copy_from_slice(b"Head");
-        bytes[BLOCK - 1..BLOCK + 3].copy_from_slice(b"nOtE");
-        bytes[STOCK_WINDOW - 2..STOCK_WINDOW + 2].copy_from_slice(b"aAaA");
-        bytes[STOCK_WINDOW + 5..STOCK_WINDOW + 9].copy_from_slice(b"1234");
-        let mut hits = Vec::new();
-        idx.run(
-            &rules,
-            &bytes,
-            &ObjectContext::raw(&bytes),
-            false,
-            || Ok(()),
-            &mut |hit| hits.push((hit.rule_id, hit.start, hit.end)),
-        )?;
-        hits.sort_unstable();
-        assert_eq!(
-            hits,
-            [
-                (1, 8150, STOCK_WINDOW + 2),
-                (3, BLOCK - 1, BLOCK + 3),
-                (4, STOCK_WINDOW + 5, STOCK_WINDOW + 9),
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn splitting_dense_mixed_blocks_keeps_each_occurrence() -> io::Result<()> {
-        let rules = [
-            rule("414141", false)?,
-            rule("616161", true)?,
-            rule("414141", true)?,
-        ];
-        let idx = SearchIndex::build(&rules)?;
-        // Three overlapping programs exceed EVENT_LIMIT in an unsplit block.
-        let bytes = vec![b'A'; BLOCK + 100];
-        let mut counts = [0; 3];
-        idx.run(
-            &rules,
-            &bytes,
-            &ObjectContext::raw(&bytes),
-            false,
-            || Ok(()),
-            &mut |hit| counts[hit.rule_id as usize] += 1,
-        )?;
-        assert_eq!(counts, [bytes.len() - 2; 3]);
-        Ok(())
-    }
-}
+mod tests;

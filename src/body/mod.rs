@@ -21,6 +21,9 @@ mod target;
 pub use logical::{HandlerType, LogicalIndex, LogicalMatches, LogicalObject};
 pub(crate) use logical::{LogicalCursor, known_file_type};
 pub use logical_pcre::PcreLimits;
+pub(crate) use search::file_type_pattern::{
+    FileTypeDecision, FileTypeEvent, FileTypePattern, FileTypePatternIndex, FileTypePatternScan,
+};
 pub(crate) use target::IconMetric;
 pub use target::{ObjectContext, Offset, Target};
 pub(crate) use target::{PeMetadata, pe_metadata};
@@ -68,6 +71,10 @@ pub struct BodyIndex {
 }
 
 impl BodyIndex {
+    pub(crate) fn window_overlaps(&self) -> impl Iterator<Item = (Target, usize)> + '_ {
+        self.search.window_overlaps()
+    }
+
     /// Compile .ndb sources in stock load order. The boolean identifies official signatures.
     pub fn load_sources(
         paths: &[(&Path, bool)],
@@ -189,9 +196,28 @@ impl BodyIndex {
         context: &ObjectContext,
         check: impl FnMut() -> io::Result<()>,
     ) -> io::Result<Option<&str>> {
-        let hit = self
-            .search
-            .run(&self.rules, input, context, true, check, &mut |_| {})?;
+        self.first_match_ordered(input, context, None, check)
+    }
+
+    /// Check the first body finding within the active file type matching order.
+    pub fn first_match_ordered(
+        &self,
+        input: &[u8],
+        context: &ObjectContext,
+        raw_order: Option<&dyn crate::objects::RawPatternOrder>,
+        check: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<Option<&str>> {
+        let hit = self.search.run_ordered(
+            &self.rules,
+            input,
+            context,
+            search::SearchControl {
+                first: true,
+                raw_order,
+            },
+            check,
+            &mut |_| Ok(()),
+        )?;
         Ok(hit.map(|hit| self.name(hit.rule_id)))
     }
 }

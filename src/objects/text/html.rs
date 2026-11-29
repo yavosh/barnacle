@@ -6,13 +6,18 @@ use super::{ChildSink, Handling, Target};
 use std::io::{self, BufWriter, Seek, Write};
 use tempfile::SpooledTempFile;
 
+const MAGIC: &[&[u8]] = &[
+    b"<HTML>", b"<Html>", b"<html>", b"<HEAD>", b"<Head>", b"<head>", b"<IFRAME", b"<iframe",
+    b"<IMG", b"<Img", b"<img", b"<OBJECT", b"<Object", b"<object", b"<SCRIPT", b"<Script",
+    b"<script", b"<TABLE", b"<table",
+];
+
+fn href(attr: &[u8]) -> bool {
+    attr[..2].eq_ignore_ascii_case(b"hr") && matches!(&attr[2..], b"ef" | b"EF")
+}
+
 // Only the spellings recognized by the pinned stock magic database select target 3.
 pub(super) fn recognizes(head: &[u8]) -> bool {
-    const MAGIC: &[&[u8]] = &[
-        b"<HTML>", b"<Html>", b"<html>", b"<HEAD>", b"<Head>", b"<head>", b"<IFRAME", b"<iframe",
-        b"<IMG", b"<Img", b"<img", b"<OBJECT", b"<Object", b"<object", b"<SCRIPT", b"<Script",
-        b"<script", b"<TABLE", b"<table",
-    ];
     head.iter()
         .enumerate()
         .filter(|(_, b)| **b == b'<')
@@ -20,10 +25,25 @@ pub(super) fn recognizes(head: &[u8]) -> bool {
             let tag = &head[i..];
             MAGIC.iter().any(|magic| tag.starts_with(magic))
                 || ((tag.starts_with(b"<a ") || tag.starts_with(b"<A "))
-                    && tag[3..].windows(4).any(|attr| {
-                        attr[..2].eq_ignore_ascii_case(b"hr") && matches!(&attr[2..], b"ef" | b"EF")
-                    }))
+                    && tag[3..].windows(4).any(href))
         })
+}
+
+pub(in crate::objects) fn last_type_trigger(head: &[u8]) -> Option<usize> {
+    head.iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == b'<')
+        .filter_map(|(at, _)| {
+            let tag = &head[at..];
+            if MAGIC.iter().any(|magic| tag.starts_with(magic)) {
+                return Some(at + 3);
+            }
+            (tag.starts_with(b"<a ") || tag.starts_with(b"<A "))
+                .then(|| tag[3..].windows(4).rposition(href))
+                .flatten()
+                .map(|offset| at + 3 + offset + 3)
+        })
+        .max()
 }
 
 struct View {

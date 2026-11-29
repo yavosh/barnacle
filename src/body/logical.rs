@@ -4,7 +4,7 @@ use super::icon_db::IconDatabase;
 use super::image_fuzzy;
 use super::logic_expression::Expression;
 use super::logical_pcre::{PcreLimits, RegexChild};
-use super::search::{STOCK_WINDOW, SearchEvent};
+use super::search::{STOCK_WINDOW, SearchControl, SearchEvent};
 use super::{ObjectContext, Offset, Pattern, Rule, SearchIndex, Target, invalid, level};
 use crate::IgnoreSet;
 use crate::bytecode::{LogicalInput, MAX_MEMBER_BYTES, Program};
@@ -169,6 +169,10 @@ pub struct LogicalIndex {
 }
 
 impl LogicalIndex {
+    pub(crate) fn window_overlaps(&self) -> impl Iterator<Item = (Target, usize)> + '_ {
+        self.search.window_overlaps()
+    }
+
     pub fn load_with(
         paths: &[(&Path, bool)],
         flevel: u32,
@@ -447,7 +451,8 @@ impl LogicalIndex {
         let mut cursor = match step.as_mut().and_then(|step| step.cursor.take()) {
             Some(cursor) => *cursor,
             None => {
-                let evidence = self.evidence(bytes, context, &object, &mut *check)?;
+                let raw_order = step.as_ref().and_then(|step| step.raw_order);
+                let evidence = self.evidence(bytes, context, &object, raw_order, &mut *check)?;
                 self.candidates(
                     context,
                     &object,
@@ -630,14 +635,18 @@ impl LogicalIndex {
         bytes: &[u8],
         context: &ObjectContext,
         object: &LogicalObject<'_>,
+        raw_order: Option<&dyn crate::objects::RawPatternOrder>,
         mut check: impl FnMut() -> io::Result<()>,
     ) -> io::Result<ScanEvidence> {
         let mut evidence = ScanEvidence::default();
-        self.search.run_events(
+        self.search.run_ordered(
             &self.children,
             bytes,
             context,
-            false,
+            SearchControl {
+                first: false,
+                raw_order,
+            },
             &mut check,
             &mut |event| {
                 let hit = match event {

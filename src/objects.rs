@@ -14,7 +14,7 @@ mod classify;
 mod dmg;
 mod embedded;
 mod file_magic;
-pub use file_magic::FileMagic;
+pub use file_magic::{FileMagic, RawPatternOrder};
 mod hfs;
 mod hwp3;
 mod installer;
@@ -237,6 +237,7 @@ pub struct LogicalStep<'a> {
     pub(crate) output: &'a std::cell::RefCell<crate::bytecode::Output>,
     pub(crate) directory: &'a Path,
     pub(crate) restored_output: &'a mut bool,
+    pub(crate) raw_order: Option<&'a dyn RawPatternOrder>,
 }
 
 impl LogicalStep<'_> {
@@ -247,6 +248,10 @@ impl LogicalStep<'_> {
     }
     pub fn is_resuming(&self) -> bool {
         self.cursor.is_some()
+    }
+
+    pub fn raw_pattern_order(&self) -> Option<&dyn RawPatternOrder> {
+        self.raw_order
     }
 }
 
@@ -643,11 +648,13 @@ impl Traversal<'_> {
             }
             return Ok(());
         }
-        let custom_file =
-            replaces_files && matches!(kind, InputKind::File | InputKind::MailboxLetter);
+        let custom_file = matches!(kind, InputKind::File | InputKind::MailboxLetter)
+            && self
+                .file_magic
+                .is_some_and(|magic| replaces_files || magic.has_patterns());
         let file_type = match self.file_magic {
             Some(magic) if kind == InputKind::Partition || custom_file => {
-                magic.classify(bytes, kind == InputKind::Partition, self)?
+                magic.classify(bytes, kind, self)?
             }
             _ => classify::FileType::classify(bytes, kind, self)?,
         };
@@ -685,6 +692,18 @@ impl Traversal<'_> {
             self.stopped = Some(Verdict::Incomplete);
         }
         let mut recheck_without_digest = false;
+        let recognize = kind == InputKind::File
+            && (!matches!(file_type.parser, classify::Parser::Html { .. })
+                || !self.options.scan_html)
+            && embedded::enabled(file_type.name);
+        let type_scan = if self.stopped.is_none()
+            && recognize
+            && let Some(magic) = self.file_magic
+        {
+            magic.raw_scan(bytes, &file_type, self.options.max_files)?
+        } else {
+            None
+        };
         if self.stopped.is_none()
             && (!matches!(file_type.parser, classify::Parser::Html { .. })
                 || !self.options.scan_html)
@@ -697,17 +716,12 @@ impl Traversal<'_> {
                 handling == Handling::Complete
                     || (custom_file && file_type.parser == classify::Parser::Text),
                 !normalized,
+                type_scan.as_ref().and_then(file_magic::RawTypeScan::order),
             )?;
         }
         if self.stopped.is_none() {
-            let recognize = !replaces_files
-                && kind == InputKind::File
-                && (self.options.scan_archive
-                    || self.options.scan_pe && embedded::pe_carrier(file_type.name)
-                    || self.options.scan_pdf && xdp::can_retype(file_type.name))
-                && (!matches!(file_type.parser, classify::Parser::Html { .. })
-                    || !self.options.scan_html);
-            if self.after_raw(bytes, &file_type, recognize)? == Handling::Incomplete {
+            let types = type_scan.map(|scan| scan.finish(self.check)).transpose()?;
+            if self.after_raw(bytes, &file_type, recognize, types)? == Handling::Incomplete {
                 self.stopped = Some(Verdict::Incomplete);
             }
             // Stock's final binary pass checks the same map with no reference digest.
@@ -719,7 +733,7 @@ impl Traversal<'_> {
                 && self.stopped.is_none()
             {
                 let context = ObjectContext::typed(Target::Other, bytes);
-                self.match_layer(bytes, &context, false, true, false)?;
+                self.match_layer(bytes, &context, false, true, false, None)?;
             }
         }
         self.parents.pop();
@@ -734,8 +748,9 @@ impl Traversal<'_> {
         normalized: bool,
         handled_format: bool,
         logical_rescan: bool,
+        raw_order: Option<&dyn RawPatternOrder>,
     ) -> io::Result<bool> {
-        self.match_steps(bytes, None, |walk, step| {
+        self.match_steps(bytes, None, raw_order, |walk, step| {
             let (layer, parents) = walk.parents.split_last().expect("current layer");
             let object = Object {
                 logical_step: step,
@@ -765,15 +780,16 @@ impl Traversal<'_> {
         &mut self,
         bytes: &[u8],
         virtual_layer: Option<&Layer>,
+        raw_order: Option<&dyn RawPatternOrder>,
         evaluate: impl FnMut(&mut Self, LogicalStep<'_>) -> io::Result<Verdict>,
     ) -> io::Result<bool> {
         let owner = self.allowed;
         if virtual_layer.is_some() {
             self.with_map(bytes, |walk| {
-                walk.match_map_steps(bytes, virtual_layer, owner, evaluate)
+                walk.match_map_steps(bytes, virtual_layer, owner, raw_order, evaluate)
             })
         } else {
-            self.match_map_steps(bytes, virtual_layer, owner, evaluate)
+            self.match_map_steps(bytes, virtual_layer, owner, raw_order, evaluate)
         }
     }
 
@@ -782,6 +798,7 @@ impl Traversal<'_> {
         bytes: &[u8],
         virtual_layer: Option<&Layer>,
         owner_allowed: bool,
+        raw_order: Option<&dyn RawPatternOrder>,
         mut evaluate: impl FnMut(&mut Self, LogicalStep<'_>) -> io::Result<Verdict>,
     ) -> io::Result<bool> {
         let mut cursor = None;
@@ -798,6 +815,7 @@ impl Traversal<'_> {
                 output: &output,
                 directory: self.temporary_directory,
                 restored_output: &mut restored_output,
+                raw_order,
             };
             let verdict = evaluate(self, step)?;
             if restored_output {
@@ -982,59 +1000,49 @@ impl Traversal<'_> {
         bytes: &[u8],
         file_type: &classify::FileType,
         recognize: bool,
+        types: Option<file_magic::RawTypes>,
     ) -> io::Result<Handling> {
-        if recognize && embedded::enabled(file_type.name) {
-            let mut count = 0;
-            let mut start = 0;
-            let mut disks = if self.options.scan_archive {
-                [
-                    file_type.parser.disk_descriptor(),
-                    if matches!(
-                        file_type.parser,
-                        classify::Parser::PartitionMap("CL_TYPE_APM")
-                    ) {
-                        None
-                    } else {
-                        partition::from_mbr(bytes)
-                            .map(|name| (510, classify::Disk::PartitionMap(name)))
-                    },
-                    dmg::recognized(bytes).then(|| (bytes.len() - 512, classify::Disk::Dmg)),
-                ]
-            } else {
-                [None; 3]
+        let replaces_files = self.file_magic.is_some_and(FileMagic::replaces_files);
+        let mut parsed_html = false;
+        if recognize {
+            let status =
+                self.dispatch_raw_types(bytes, file_type, !replaces_files, types.as_ref())?;
+            if matches!(status, Handling::Incomplete | Handling::Stopped) || self.stopped.is_some()
+            {
+                return Ok(status);
+            }
+            let late_parser = match (file_type.name, types.and_then(|types| types.found)) {
+                ("CL_TYPE_TEXT_ASCII" | "CL_TYPE_GIF", Some("CL_TYPE_HTML"))
+                    if self.options.scan_html
+                        && !self
+                            .parents
+                            .iter()
+                            .rev()
+                            .nth(1)
+                            .is_some_and(|layer| layer.file_type == "CL_TYPE_AUTOIT") =>
+                {
+                    parsed_html = true;
+                    Some((
+                        "CL_TYPE_HTML",
+                        Target::Html,
+                        classify::Parser::Html { big_endian: false },
+                    ))
+                }
+                ("CL_TYPE_TEXT_ASCII", Some("CL_TYPE_MAIL")) if self.options.scan_mail => {
+                    Some(("CL_TYPE_MAIL", Target::Mail, classify::Parser::Mail))
+                }
+                _ => None,
             };
-            disks.sort_by_key(|disk| disk.map_or(usize::MAX, |(offset, _)| offset));
-            for (offset, disk) in disks.into_iter().flatten() {
-                let before = embedded::extract(
-                    bytes,
-                    file_type.name,
-                    start..offset,
-                    &mut count,
-                    self.options,
-                    self,
-                )?;
-                if matches!(before, Handling::Incomplete | Handling::Stopped)
+            if let Some((name, target, parser)) = late_parser {
+                let layer = self.parents.last_mut().expect("current layer");
+                layer.file_type = name;
+                layer.target = target;
+                let status = text::before_raw(parser, bytes, self)?;
+                if matches!(status, Handling::Incomplete | Handling::Stopped)
                     || self.stopped.is_some()
                 {
-                    return Ok(before);
+                    return Ok(status);
                 }
-                self.parents.last_mut().expect("current image").file_type = disk.name();
-                let result = disk.extract(bytes, self)?;
-                if result == Handling::Incomplete || self.stopped.is_some() {
-                    return Ok(result);
-                }
-                start = offset;
-            }
-            let result = embedded::extract(
-                bytes,
-                file_type.name,
-                start..bytes.len(),
-                &mut count,
-                self.options,
-                self,
-            )?;
-            if result == Handling::Incomplete || self.stopped.is_some() {
-                return Ok(result);
             }
         }
         if !self.allowed
@@ -1049,7 +1057,10 @@ impl Traversal<'_> {
                 }
             }
         }
-        if self.file_magic.is_some_and(FileMagic::replaces_files)
+        if parsed_html {
+            return Ok(Handling::Complete);
+        }
+        if replaces_files
             && file_type.parser == classify::Parser::Text
             && self.options.scan_html
             && self.options.scan_normalized_script
@@ -1058,6 +1069,191 @@ impl Traversal<'_> {
             return text::script(bytes, self);
         }
         file_type.after_raw(bytes, self.options, self)
+    }
+
+    fn dispatch_raw_types(
+        &mut self,
+        bytes: &[u8],
+        file_type: &classify::FileType,
+        builtin: bool,
+        types: Option<&file_magic::RawTypes>,
+    ) -> io::Result<Handling> {
+        let builtin = builtin
+            && (self.options.scan_archive
+                || self.options.scan_pe && embedded::pe_carrier(file_type.name)
+                || self.options.scan_pdf && xdp::can_retype(file_type.name));
+        let mut disks = if builtin && self.options.scan_archive {
+            [
+                file_type.parser.disk_descriptor(),
+                if matches!(
+                    file_type.parser,
+                    classify::Parser::PartitionMap("CL_TYPE_APM")
+                ) {
+                    None
+                } else {
+                    partition::from_mbr(bytes).map(|name| (510, classify::Disk::PartitionMap(name)))
+                },
+                dmg::recognized(bytes).then(|| (bytes.len() - 512, classify::Disk::Dmg)),
+            ]
+        } else {
+            [None; 3]
+        };
+        disks.sort_by_key(|disk| disk.map_or(usize::MAX, |(offset, _)| offset));
+        let mut disks = disks.into_iter().flatten().peekable();
+        let mut hits = types
+            .into_iter()
+            .flat_map(|types| &types.offsets)
+            .peekable();
+        let mut count = 0;
+        let mut start = 0;
+        loop {
+            let disk_at = disks.peek().map(|(offset, _)| *offset);
+            let hit_at = hits.peek().map(|hit| hit.trigger);
+            let before = match (disk_at, hit_at) {
+                (Some(disk), Some(hit)) => disk.min(hit),
+                (Some(at), None) | (None, Some(at)) => at,
+                (None, None) => bytes.len(),
+            };
+            if builtin && before > start {
+                let status = embedded::extract(
+                    bytes,
+                    file_type.name,
+                    start..before,
+                    &mut count,
+                    self.options,
+                    self,
+                )?;
+                if status == Handling::Incomplete || self.stopped.is_some() {
+                    return Ok(status);
+                }
+                if status == Handling::Stopped {
+                    // The built-in scan can end after traversing a PE suffix.
+                    // Keep its existing boundary before a queued disk parser.
+                    if disk_at.is_some() || hit_at.is_some() {
+                        return Ok(status);
+                    }
+                    break;
+                }
+                start = before;
+            }
+            let status = if disk_at.is_some_and(|disk| hit_at.is_none_or(|hit| disk <= hit)) {
+                let (_, disk) = disks.next().expect("queued disk");
+                self.parents.last_mut().expect("current image").file_type = disk.name();
+                disk.extract(bytes, self)?
+            } else if let Some(hit) = hits.next() {
+                self.check()?;
+                if !embedded::can_queue(hit.name, count, self.options.max_files) {
+                    continue;
+                }
+                count += 1;
+                self.dispatch_type_match(bytes, file_type.name, hit.name, hit.offset)?
+            } else {
+                break;
+            };
+            if status == Handling::Incomplete || self.stopped.is_some() {
+                return Ok(status);
+            }
+            if status == Handling::Stopped {
+                break;
+            }
+        }
+        Ok(Handling::Unrecognized)
+    }
+
+    fn dispatch_type_match(
+        &mut self,
+        bytes: &[u8],
+        carrier: &str,
+        kind: &'static str,
+        offset: usize,
+    ) -> io::Result<Handling> {
+        if offset == 0 {
+            return Ok(Handling::Unrecognized);
+        }
+        let current = self.parents.last().expect("current layer").file_type;
+        let disk = if self.options.scan_archive {
+            match kind {
+                "CL_TYPE_MBR" => partition::from_mbr(bytes).map(classify::Disk::PartitionMap),
+                "CL_TYPE_DMG" => Some(classify::Disk::Dmg),
+                "CL_TYPE_UDF" if offset == udf::RECOGNITION => Some(classify::Disk::Udf),
+                "CL_TYPE_UDF" if offset > udf::RECOGNITION => return Ok(Handling::Incomplete),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(disk) = disk {
+            self.parents.last_mut().expect("current layer").file_type = disk.name();
+            return disk.extract(bytes, self);
+        }
+        if kind == "CL_TYPE_ISO9660" && self.options.scan_archive {
+            let volume = iso::Layout::recognize(bytes)
+                .filter(|layout| layout.descriptor_offset() == offset)
+                .map(|layout| (bytes, layout))
+                .or_else(|| iso::Layout::at(bytes, offset));
+            let Some((volume, layout)) = volume else {
+                return Ok(Handling::Incomplete);
+            };
+            self.parents.last_mut().expect("current layer").file_type = kind;
+            return iso::extract(volume, layout, self);
+        }
+        if xdp::can_retype(current) {
+            let xml = match kind {
+                "CL_TYPE_XML_WORD" => Some(xml::Format::Word),
+                "CL_TYPE_XML_XL" => Some(xml::Format::Excel),
+                "CL_TYPE_XML_HWP" => Some(xml::Format::Hwp),
+                _ => None,
+            };
+            if let Some(xml) = xml.filter(|_| self.options.scan_xml_docs) {
+                self.parents.last_mut().expect("current layer").file_type = kind;
+                return xml.extract(bytes, self);
+            }
+            if kind == "CL_TYPE_XDP" && self.options.scan_pdf {
+                return self.embedded_xdp(bytes);
+            }
+            if kind == "CL_TYPE_MHTML" && self.options.scan_mail {
+                self.parents.last_mut().expect("current layer").file_type = kind;
+                return text::before_raw(classify::Parser::Mail, bytes, self);
+            }
+        }
+        let Some(suffix) = bytes.get(offset..) else {
+            return Ok(Handling::Unrecognized);
+        };
+        if kind == "CL_TYPE_MSEXE"
+            && self.options.scan_pe
+            && embedded::pe_carrier(carrier)
+            && (self.options.max_embedded_pe == 0
+                || suffix.len() as u64 <= self.options.max_embedded_pe)
+            && ObjectContext::raw(suffix).is_valid_pe()
+        {
+            let status = self.embedded_archive(kind, suffix)?;
+            return Ok(if status == Handling::Incomplete {
+                status
+            } else {
+                Handling::Stopped
+            });
+        }
+        if !self.options.scan_archive {
+            return Ok(Handling::Unrecognized);
+        }
+        let (kind, suffix) = match kind {
+            "CL_TYPE_ZIPSFX" => ("CL_TYPE_ZIP", suffix),
+            "CL_TYPE_CABSFX" => ("CL_TYPE_MSCAB", suffix),
+            "CL_TYPE_ARJSFX" => ("CL_TYPE_ARJ", suffix),
+            "CL_TYPE_7ZSFX" => ("CL_TYPE_7Z", suffix),
+            "CL_TYPE_EGGSFX" => ("CL_TYPE_EGG", suffix),
+            "CL_TYPE_AUTOIT" | "CL_TYPE_ISHIELD_MSI" if carrier == "CL_TYPE_MSEXE" => {
+                (kind, suffix)
+            }
+            "CL_TYPE_NULSFT" if carrier == "CL_TYPE_MSEXE" && offset > 4 => {
+                (kind, &bytes[offset - 4..])
+            }
+            _ => return Ok(Handling::Unrecognized),
+        };
+        if kind == carrier {
+            return Ok(Handling::Unrecognized);
+        }
+        self.embedded_archive(kind, suffix)
     }
 
     fn report_hook_detection(&mut self, name: &str) -> bool {
@@ -1262,7 +1458,7 @@ impl ChildSink for Traversal<'_> {
             name: None,
             size: bytes.len(),
         };
-        self.match_steps(bytes, Some(&layer), |walk, step| {
+        self.match_steps(bytes, Some(&layer), None, |walk, step| {
             let object = Object {
                 logical_step: step,
                 bytes,
@@ -1519,7 +1715,7 @@ impl ChildSink for Traversal<'_> {
             size: bytes.len(),
             name: owner.name.clone(),
         };
-        self.match_steps(bytes, mapped.then_some(&layer), |walk, step| {
+        self.match_steps(bytes, mapped.then_some(&layer), None, |walk, step| {
             let (owner, parents) = walk
                 .parents
                 .split_last()

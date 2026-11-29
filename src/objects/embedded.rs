@@ -31,7 +31,7 @@ pub(super) fn contents(bytes: &[u8], kind: &str, sink: &mut dyn ChildSink) -> io
         } else {
             Handling::Complete
         }),
-        _ => archive::extract(bytes, sink),
+        _ => archive::extract_as(kind, bytes, sink),
     }
 }
 
@@ -70,10 +70,24 @@ pub(super) fn enabled(carrier: &str) -> bool {
         "CL_TYPE_GZ"
             | "CL_TYPE_CPIO_OLD"
             | "CL_TYPE_ZIP"
+            | "CL_TYPE_ZIPSFX"
+            | "CL_TYPE_ARJSFX"
+            | "CL_TYPE_RARSFX"
+            | "CL_TYPE_EGGSFX"
+            | "CL_TYPE_CABSFX"
+            | "CL_TYPE_7ZSFX"
             | "CL_TYPE_OLD_TAR"
             | "CL_TYPE_POSIX_TAR"
             | "CL_TYPE_PART_ANY"
     )
+}
+
+pub(super) fn can_queue(kind: &str, count: usize, max_files: usize) -> bool {
+    if matches!(kind, "CL_TYPE_ZIP" | "CL_TYPE_ZIPSFX") {
+        max_files == 0 || count <= max_files
+    } else {
+        count < 10
+    }
 }
 
 pub(super) fn extract(
@@ -143,11 +157,7 @@ pub(super) fn extract(
             }
             // Both counters include offset zero and same-type markers, which stock
             // records before deciding whether this carrier permits extraction.
-            if kind == "CL_TYPE_ZIP" {
-                if max_files != 0 && *count > max_files {
-                    continue;
-                }
-            } else if *count >= 10 {
+            if !can_queue(kind, *count, max_files) {
                 continue;
             }
             *count += 1;

@@ -11,9 +11,11 @@ mod kriz;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Parser {
     Archive,
+    TypedArchive(&'static str),
     Tar { posix: bool },
     Zip,
     AutoIt,
+    Nsis,
     Rtf,
     Mail,
     Tnef,
@@ -317,7 +319,13 @@ impl Parser {
     ) -> io::Result<Handling> {
         match self {
             Self::AutoIt if options.scan_archive => super::autoit::extract(bytes, sink),
+            Self::Nsis if options.scan_archive => {
+                super::installer::extract("CL_TYPE_NULSFT", bytes, sink)
+            }
             Self::Archive if options.scan_archive => archive::extract(bytes, sink),
+            Self::TypedArchive(kind) if options.scan_archive => {
+                archive::extract_as(kind, bytes, sink)
+            }
             Self::Tar { posix } if options.scan_archive => archive::tar(bytes, posix, sink),
             Self::Zip if options.scan_archive => archive::zip_extract(bytes, sink),
             Self::UniversalMachO => super::macho::extract(bytes, sink),
@@ -349,10 +357,12 @@ impl Parser {
             Self::Script if options.scan_normalized_script => text::script(bytes, sink),
             // These formats use the ordinary raw matcher after any enabled parser.
             Self::Archive
+            | Self::TypedArchive(_)
             | Self::Tar { .. }
             | Self::Zip
             | Self::Script
             | Self::AutoIt
+            | Self::Nsis
             | Self::ThinMachO
             | Self::Pe
             | Self::Elf { .. }

@@ -1,20 +1,35 @@
-//! Fixed-offset local file and partition type signatures.
+//! File and partition type signatures from one database generation.
 
 use super::{
-    ChildSink, archive,
+    ChildSink, InputKind, archive,
     classify::{FileType, Parser},
     office, partition, text, xml,
 };
 use crate::{
-    body::{ObjectContext, Target, known_file_type},
+    body::{BodyIndex, LogicalIndex, ObjectContext, Target, known_file_type},
     feed::{decimal, decode_hex, read_database},
 };
 use std::{io, path::Path};
+
+mod patterns;
+pub(super) use patterns::{RawTypeScan, RawTypes};
+
+/// Generic raw AC windows affected by configured file type rules.
+pub trait RawPatternOrder {
+    fn overlap(&self) -> usize;
+    fn cutoff(
+        &self,
+        base: usize,
+        check: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<Option<usize>>;
+}
 
 #[derive(Default)]
 pub struct FileMagic {
     files: Vec<Rule>,
     partitions: Vec<Rule>,
+    patterns: Option<patterns::Patterns>,
+    matcher_overlap: [usize; Target::Other as usize + 1],
 }
 
 struct Rule {
@@ -45,9 +60,25 @@ impl Destination {
             | "CL_TYPE_PYTHON_COMPILED"
             | "CL_TYPE_IGNORED"
             | "CL_TYPE_MBR"
+            | "CL_TYPE_SFX"
+            | "CL_TYPE_ZIPSFX"
+            | "CL_TYPE_RARSFX"
+            | "CL_TYPE_7ZSFX"
+            | "CL_TYPE_CABSFX"
+            | "CL_TYPE_ARJSFX"
+            | "CL_TYPE_EGGSFX"
+            | "CL_TYPE_ISHIELD_MSI"
+            | "CL_TYPE_ISO9660"
+            | "CL_TYPE_UDF"
+            | "CL_TYPE_DMG"
             | "CL_TYPE_RIFF" => (Target::Generic, Parser::Raw),
             "CL_TYPE_JAVA" => (Target::Java, Parser::Raw),
-            "CL_TYPE_GRAPHICS" => (Target::Graphics, Parser::Image),
+            "CL_TYPE_GRAPHICS" | "CL_TYPE_GIF" | "CL_TYPE_PNG" | "CL_TYPE_JPEG"
+            | "CL_TYPE_TIFF" => (Target::Graphics, Parser::Image),
+            "CL_TYPE_MACHO_UNIBIN" => (Target::MachO, Parser::UniversalMachO),
+            "CL_TYPE_SIS" | "CL_TYPE_LHA_LZH" => (Target::Generic, Parser::TypedArchive(name)),
+            "CL_TYPE_NULSFT" => (Target::Generic, Parser::Nsis),
+            "CL_TYPE_AUTOIT" => (Target::Generic, Parser::AutoIt),
             "CL_TYPE_ZIP" | "CL_TYPE_OOXML_WORD" | "CL_TYPE_OOXML_PPT" | "CL_TYPE_OOXML_XL"
             | "CL_TYPE_OOXML_HWP" => (Target::Generic, Parser::Zip),
             "CL_TYPE_APM" | "CL_TYPE_GPT" => (Target::Generic, Parser::PartitionMap(name)),
@@ -61,6 +92,7 @@ impl Destination {
             "CL_TYPE_TNEF" => (Target::Generic, Parser::Tnef),
             "CL_TYPE_UUENCODED" => (Target::Generic, Parser::Uuencoded),
             "CL_TYPE_MAIL" => (Target::Mail, Parser::Mail),
+            "CL_TYPE_MHTML" => (Target::Generic, Parser::Mail),
             "CL_TYPE_SCRIPT" => (Target::Generic, Parser::Script),
             "CL_TYPE_HTML" => (Target::Html, Parser::Html { big_endian: false }),
             "CL_TYPE_HTML_UTF16" => (Target::Generic, Parser::Utf16Html),
@@ -77,7 +109,7 @@ impl Destination {
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    format!("unsupported fixed file type destination {name}"),
+                    format!("unsupported file type destination {name}"),
                 ));
             }
         };
@@ -89,10 +121,15 @@ impl Destination {
     }
 
     fn classify(self, bytes: &[u8]) -> FileType {
+        let parser = if self.parser == Parser::UniversalMachO && !super::macho::recognized(bytes) {
+            Parser::Raw
+        } else {
+            self.parser
+        };
         FileType {
             name: self.name,
             context: ObjectContext::typed(self.target, bytes),
-            parser: self.parser,
+            parser,
         }
     }
 }
@@ -100,6 +137,7 @@ impl Destination {
 impl FileMagic {
     pub fn load(paths: &[&Path], flevel: u32) -> io::Result<Self> {
         let mut table = Self::default();
+        let mut definitions = Vec::new();
         for &path in paths {
             if !path
                 .extension()
@@ -110,19 +148,29 @@ impl FileMagic {
                     path.display()
                 )));
             }
-            let before = table.files.len() + table.partitions.len();
-            read_database(path, false, |line, _| table.add(line, flevel))?;
-            if table.files.len() + table.partitions.len() == before {
+            let before = table.files.len() + table.partitions.len() + definitions.len();
+            read_database(path, false, |line, _| {
+                table.add(line, flevel, &mut definitions)
+            })?;
+            if table.files.len() + table.partitions.len() + definitions.len() == before {
                 return Err(invalid(&format!(
                     "{}: no eligible file type rules",
                     path.display()
                 )));
             }
         }
+        if !definitions.is_empty() {
+            table.patterns = Some(patterns::Patterns::build(definitions)?);
+        }
         Ok(table)
     }
 
-    fn add(&mut self, line: &str, flevel: u32) -> io::Result<()> {
+    fn add(
+        &mut self,
+        line: &str,
+        flevel: u32,
+        definitions: &mut Vec<patterns::Definition>,
+    ) -> io::Result<()> {
         let fields: Vec<_> = line.split(':').collect();
         if !(6..=8).contains(&fields.len()) {
             return Err(invalid("expected 6 to 8 file type fields"));
@@ -137,7 +185,8 @@ impl FileMagic {
         {
             return Ok(());
         }
-        known_file_type(fields[4]).ok_or_else(|| invalid("unknown required file type"))?;
+        let required =
+            known_file_type(fields[4]).ok_or_else(|| invalid("unknown required file type"))?;
         let name =
             known_file_type(fields[5]).ok_or_else(|| invalid("unknown destination file type"))?;
         let mode = decimal(fields[0], "file type mode")?;
@@ -145,10 +194,10 @@ impl FileMagic {
             0 => &mut self.files,
             4 => &mut self.partitions,
             1 => {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!("unsupported file type mode {mode}"),
-                ));
+                definitions.push(patterns::Definition::compile(
+                    required, name, fields[1], fields[2],
+                )?);
+                return Ok(());
             }
             // Stock discards modes it does not recognize.
             _ => return Ok(()),
@@ -183,12 +232,84 @@ impl FileMagic {
         !self.files.is_empty()
     }
 
+    pub(super) fn has_patterns(&self) -> bool {
+        self.patterns.is_some()
+    }
+
+    /// Include the applicable body matcher roots in the raw scan window overlap.
+    pub fn set_matcher_windows(&mut self, body: &BodyIndex, logical: &LogicalIndex) {
+        for (target, span) in body.window_overlaps().chain(logical.window_overlaps()) {
+            let overlap = &mut self.matcher_overlap[target as usize];
+            *overlap = (*overlap).max(span);
+        }
+    }
+
+    pub(super) fn raw_scan<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        file_type: &'a FileType,
+        max_files: usize,
+    ) -> io::Result<Option<RawTypeScan<'a>>> {
+        self.patterns
+            .as_ref()
+            .map(|patterns| {
+                let target = file_type.context.target() as usize;
+                let overlap = self.matcher_overlap[0].max(self.matcher_overlap[target]);
+                patterns.raw_scan(
+                    bytes,
+                    file_type.name,
+                    &file_type.context,
+                    overlap,
+                    max_files,
+                )
+            })
+            .transpose()
+    }
+
     pub(super) fn classify(
         &self,
         bytes: &[u8],
-        is_partition: bool,
+        input_kind: InputKind,
         sink: &mut dyn ChildSink,
     ) -> io::Result<FileType> {
+        let is_partition = input_kind == InputKind::Partition;
+        if !is_partition && !self.replaces_files() {
+            let builtin = FileType::classify(bytes, input_kind, sink)?;
+            if let Some(patterns) = &self.patterns
+                && let Some(prior) = builtin_pattern_input(bytes, &builtin)
+                && let Some(hit) = patterns.initial(bytes, prior, &mut || sink.check())?
+            {
+                let kind = hit.destination;
+                let local_rank = patterns::rank(kind.name);
+                let builtin_rank = patterns::rank(builtin.name);
+                let ordered = hit.trigger.zip(builtin_trigger(bytes, builtin.name));
+                let local_sfx = local_rank.is_some_and(|rank| rank >= patterns::SFX_RANK);
+                let builtin_sfx = builtin_rank.is_some_and(|rank| rank >= patterns::SFX_RANK);
+                let later = ordered.is_some_and(|(local, stock)| local > stock);
+                let override_by_order = (kind.name == "CL_TYPE_MSEXE" || local_sfx) && later;
+                let outranks = local_rank > builtin_rank
+                    && (!(local_sfx && builtin_sfx) || ordered.is_none() || later);
+                if patterns::deferred(kind.name) {
+                    // Stock defers the winning embedded type. It does not retry
+                    // the runner-up from the same header.
+                    if builtin.name != prior
+                        && builtin.name != "CL_TYPE_HTML_UTF16"
+                        && (override_by_order
+                            || builtin_rank.is_some_and(|rank| rank < patterns::SFX_RANK))
+                    {
+                        return Ok(Destination::new(prior)?.classify(bytes));
+                    }
+                } else if kind.name == "CL_TYPE_IGNORED"
+                    || patterns::provisional(builtin.name)
+                    || override_by_order
+                    || (builtin.name == "CL_TYPE_HTML_UTF16" && hit.trigger.is_some())
+                    || outranks
+                {
+                    return Ok(kind.classify(bytes));
+                }
+            }
+            return Ok(builtin);
+        }
         let (rules, window) = if is_partition {
             if !self.replaces_files()
                 && matches!(bytes.get(1024..1028), Some(b"H+\x00\x04" | b"HX\x00\x05"))
@@ -197,7 +318,7 @@ impl FileMagic {
             }
             (&self.partitions, 1028)
         } else {
-            (&self.files, 1024)
+            (&self.files, patterns::HEADER_SIZE)
         };
         let head = &bytes[..bytes.len().min(window)];
         let mut selected = None;
@@ -235,7 +356,51 @@ impl FileMagic {
             }
             _ => (),
         }
+        if patterns::provisional(kind.name)
+            && let Some(patterns) = &self.patterns
+            && let Some(found) = patterns.initial(head, kind.name, &mut || sink.check())?
+            && !patterns::deferred(found.destination.name)
+        {
+            kind = found.destination;
+        }
         Ok(kind.classify(bytes))
+    }
+}
+
+fn builtin_pattern_input(bytes: &[u8], builtin: &FileType) -> Option<&'static str> {
+    // The current built-in classifier also recognizes pattern types. Their
+    // header evidence must still compete with a configured mode 1 rule.
+    let head = &bytes[..bytes.len().min(patterns::HEADER_SIZE)];
+    let possible = match builtin.name {
+        "CL_TYPE_PDF" => !head.starts_with(b"%PDF-"),
+        "CL_TYPE_MSEXE" => !head.starts_with(b"MZ"),
+        "CL_TYPE_MAIL" => !text::fixed_mail_header(head),
+        "CL_TYPE_AUTOIT"
+        | "CL_TYPE_APM"
+        | "CL_TYPE_SIS"
+        | "CL_TYPE_LHA_LZH"
+        | "CL_TYPE_HTML"
+        | "CL_TYPE_HTML_UTF16"
+        | "CL_TYPE_MACHO_UNIBIN"
+        | "CL_TYPE_JAVA"
+        | "CL_TYPE_XDP"
+        | "CL_TYPE_XML_WORD"
+        | "CL_TYPE_XML_XL"
+        | "CL_TYPE_XML_HWP" => true,
+        name => patterns::provisional(name),
+    };
+    possible.then(|| text::file_type(head))
+}
+
+fn builtin_trigger(bytes: &[u8], name: &str) -> Option<usize> {
+    let head = &bytes[..bytes.len().min(patterns::HEADER_SIZE)];
+    match name {
+        "CL_TYPE_HTML" => text::last_html_type_trigger(head),
+        "CL_TYPE_XDP" => head
+            .windows(super::xdp::MAGIC.len())
+            .rposition(|window| window == super::xdp::MAGIC)
+            .map(|at| at + 3),
+        _ => None,
     }
 }
 

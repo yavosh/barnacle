@@ -94,29 +94,42 @@ pub(super) fn file_type(bytes: &[u8]) -> Option<&'static str> {
 
 pub(super) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     match file_type(bytes) {
-        Some("CL_TYPE_XAR") => xar::extract(bytes, sink),
-        Some("CL_TYPE_ZIP") => zip::extract(bytes, sink),
-        Some("CL_TYPE_7Z") => sevenzip::extract(bytes, sink),
-        Some("CL_TYPE_MSCAB") => cabinet::extract(bytes, sink),
-        Some("CL_TYPE_MSCHM") => chm::extract(bytes, sink),
-        Some("CL_TYPE_ALZ") => alz::extract(bytes, sink),
-        Some("CL_TYPE_EGG") => egg::extract(bytes, sink),
-        Some("CL_TYPE_ARJ") => arj::extract(bytes, sink),
+        Some(kind) => extract_as(kind, bytes, sink),
+        None => Ok(Handling::Unrecognized),
+    }
+}
+
+pub(super) fn extract_as(
+    kind: &str,
+    bytes: &[u8],
+    sink: &mut dyn ChildSink,
+) -> io::Result<Handling> {
+    match kind {
+        "CL_TYPE_XAR" => xar::extract(bytes, sink),
+        "CL_TYPE_ZIP" => zip::extract(bytes, sink),
+        "CL_TYPE_7Z" => sevenzip::extract(bytes, sink),
+        "CL_TYPE_MSCAB" => cabinet::extract(bytes, sink),
+        "CL_TYPE_MSCHM" => chm::extract(bytes, sink),
+        "CL_TYPE_ALZ" => alz::extract(bytes, sink),
+        "CL_TYPE_EGG" => egg::extract(bytes, sink),
+        "CL_TYPE_ARJ" => arj::extract(bytes, sink),
         // The Debian 1.4.3 reference has no optional UnRAR module.
-        Some("CL_TYPE_RAR") => Ok(Handling::Complete),
-        Some("CL_TYPE_BINHEX") => binhex::extract(bytes, sink),
-        Some("CL_TYPE_LHA_LZH") => lha::extract(bytes, sink),
-        Some("CL_TYPE_SIS") => sis::extract(bytes, sink),
-        Some("CL_TYPE_MSSZDD") => szdd::extract(bytes, sink),
+        "CL_TYPE_RAR" => Ok(Handling::Complete),
+        "CL_TYPE_BINHEX" => binhex::extract(bytes, sink),
+        "CL_TYPE_LHA_LZH" => lha::extract(bytes, sink),
+        "CL_TYPE_SIS" => sis::extract(bytes, sink),
+        "CL_TYPE_MSSZDD" => szdd::extract(bytes, sink),
         // Stock concatenates all gzip members into a single child.
-        Some("CL_TYPE_GZ") => decoded(MultiGzDecoder::new(bytes), None, true, sink),
-        Some("CL_TYPE_BZ") => decoded(BzDecoder::new(bytes), None, false, sink),
-        Some("CL_TYPE_XZ") => xz(bytes, sink),
-        Some("CL_TYPE_POSIX_TAR" | "CL_TYPE_OLD_TAR") => {
+        "CL_TYPE_GZ" => decoded(MultiGzDecoder::new(bytes), None, true, sink),
+        "CL_TYPE_BZ" => decoded(BzDecoder::new(bytes), None, false, sink),
+        "CL_TYPE_XZ" => xz(bytes, sink),
+        "CL_TYPE_POSIX_TAR" | "CL_TYPE_OLD_TAR" => {
             tar(bytes, bytes.get(257..262) == Some(b"ustar"), sink)
         }
-        Some(_) => cpio::extract(bytes, sink),
-        None => Ok(Handling::Unrecognized),
+        "CL_TYPE_CPIO_OLD" | "CL_TYPE_CPIO_ODC" | "CL_TYPE_CPIO_NEWC" | "CL_TYPE_CPIO_CRC" => {
+            cpio::extract(bytes, sink)
+        }
+        _ => Ok(Handling::Unrecognized),
     }
 }
 
