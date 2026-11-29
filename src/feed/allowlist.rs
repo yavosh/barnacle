@@ -20,9 +20,15 @@ impl FileAllowlist {
                 )));
             }
             read_database(path, true, |line, stats| {
-                if let Some(rule) =
-                    parse_rule(line, HashScope::File, false, flevel, ignores, stats)?
-                {
+                if let Some(rule) = parse_rule(
+                    line,
+                    HashScope::File,
+                    false,
+                    flevel,
+                    ignores,
+                    &super::PuaPolicy::All,
+                    stats,
+                )? {
                     table
                         .buckets
                         .entry((rule.algorithm, rule.size))

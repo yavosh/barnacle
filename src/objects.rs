@@ -1,5 +1,5 @@
 //! Object traversal for one scan against one immutable database generation.
-use crate::body::{HandlerType, LogicalObject, ObjectContext, Target};
+use crate::body::{BodyWindowStops, HandlerType, LogicalObject, ObjectContext, Target};
 use crate::bytecode::{PdfHookContext, PdfHookResult, Program};
 use crate::index::Index;
 use crate::{FileAllowlist, FileHashes};
@@ -252,9 +252,12 @@ pub struct LogicalStep<'a> {
     pub(crate) directory: &'a Path,
     pub(crate) restored_output: &'a mut bool,
     pub(crate) raw_order: Option<&'a dyn RawPatternOrder>,
+    pub(crate) body_stops: &'a mut BodyWindowStops,
+    deferred_pua: &'a mut Option<Verdict>,
+    defer_pua: bool,
 }
 
-impl LogicalStep<'_> {
+impl<'a> LogicalStep<'a> {
     /// An allowlisted map suppresses known findings. Matchers must still run handlers
     /// and bytecode and propagate errors.
     pub fn suppressed(&self) -> bool {
@@ -264,8 +267,25 @@ impl LogicalStep<'_> {
         self.cursor.is_some()
     }
 
-    pub fn raw_pattern_order(&self) -> Option<&dyn RawPatternOrder> {
+    pub fn raw_pattern_order(&self) -> Option<&'a dyn RawPatternOrder> {
         self.raw_order
+    }
+
+    pub fn set_body_stops(&mut self, stops: BodyWindowStops) {
+        *self.body_stops = stops;
+    }
+
+    pub(crate) fn defers_pua(&self) -> bool {
+        self.defer_pua
+    }
+
+    pub(crate) fn mark_pua_uncertain(&mut self) {
+        *self.deferred_pua = Some(Verdict::Incomplete);
+    }
+
+    /// Record a PUA finding that allows scanning to continue.
+    pub fn defer_pua(&mut self, name: &str) -> bool {
+        defer_pua(self.defer_pua, self.deferred_pua, name)
     }
 }
 
@@ -298,6 +318,23 @@ pub enum Verdict {
     Incomplete,
     /// The pinned engine omits this entire top-level object.
     Skipped,
+}
+
+fn record_deferred(found: &mut Option<Verdict>, name: impl Into<String> + AsRef<str>) {
+    match found {
+        None => *found = Some(Verdict::Found(name.into())),
+        Some(Verdict::Found(prior)) if prior != name.as_ref() => *found = Some(Verdict::Incomplete),
+        _ => (),
+    }
+}
+
+fn defer_pua(enabled: bool, found: &mut Option<Verdict>, name: &str) -> bool {
+    if enabled && crate::is_pua_name(name) {
+        record_deferred(found, name);
+        true
+    } else {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -848,12 +885,14 @@ impl Traversal<'_> {
         mut evaluate: impl FnMut(&mut Self, LogicalStep<'_>) -> io::Result<Verdict>,
     ) -> io::Result<bool> {
         let mut cursor = None;
+        let mut body_stops = BodyWindowStops::default();
         let mapped_allowed = self.allowed;
         let mut recheck = false;
         loop {
             self.allowed = mapped_allowed;
             let output = self.bytecode_output();
             let mut restored_output = false;
+            let mut deferred_pua = None;
             let step = LogicalStep {
                 allowed: mapped_allowed,
                 owner_allowed,
@@ -862,8 +901,16 @@ impl Traversal<'_> {
                 directory: self.temporary_directory,
                 restored_output: &mut restored_output,
                 raw_order,
+                body_stops: &mut body_stops,
+                deferred_pua: &mut deferred_pua,
+                defer_pua: !self.options.heuristic_scan_precedence,
             };
             let verdict = evaluate(self, step)?;
+            match deferred_pua {
+                Some(Verdict::Found(name)) => record_deferred(&mut self.deferred_heuristic, name),
+                Some(Verdict::Incomplete) => self.deferred_heuristic = Some(Verdict::Incomplete),
+                _ => (),
+            }
             if restored_output {
                 self.allowed = owner_allowed;
             }
@@ -1006,8 +1053,8 @@ impl Traversal<'_> {
                     if self.last_handler_hash == hash {
                         if let Some(name) = name.map_err(unsupported)?
                             && !self.allowed
+                            && self.stop_for_finding(name)
                         {
-                            self.stopped = Some(Verdict::Found(name));
                             return Ok(MatchFlow::Done);
                         }
                         continue;
@@ -1028,17 +1075,33 @@ impl Traversal<'_> {
                         return Ok(MatchFlow::Done);
                     }
                 }
-                self.stopped = finding
-                    .map_err(unsupported)?
-                    .filter(|_| !self.allowed)
-                    .map(Verdict::Found);
+                if let Some(name) = finding.map_err(unsupported)?
+                    && !self.allowed
+                {
+                    self.stop_for_finding(name);
+                }
                 return Ok(MatchFlow::Handlers);
             }
             Verdict::Miss => (),
             Verdict::Found(_) if self.allowed => (),
+            Verdict::Found(name) => {
+                self.stop_for_finding(name);
+            }
             other => self.stopped = Some(other),
         }
         Ok(MatchFlow::Done)
+    }
+
+    fn stop_for_finding(&mut self, name: String) -> bool {
+        if defer_pua(
+            !self.options.heuristic_scan_precedence,
+            &mut self.deferred_heuristic,
+            &name,
+        ) {
+            return false;
+        }
+        self.stopped = Some(Verdict::Found(name));
+        true
     }
 
     fn after_raw(
@@ -1096,8 +1159,12 @@ impl Traversal<'_> {
             && matches!(file_type.parser, classify::Parser::Pe)
             && let Some(index) = self.section_hashes
         {
+            let defer = !self.options.heuristic_scan_precedence;
+            let deferred = &mut self.deferred_heuristic;
             for section in file_type.context.pe_sections(bytes) {
-                if let Some(name) = index.match_bytes(section, self.check)? {
+                if let Some(name) = index.match_bytes_with(section, self.check, |name| {
+                    !defer_pua(defer, deferred, name)
+                })? {
                     self.stopped = Some(Verdict::Found(name));
                     return Ok(Handling::Stopped);
                 }
@@ -1638,13 +1705,7 @@ impl ChildSink for Traversal<'_> {
             self.stopped = Some(Verdict::Found(name.to_owned()));
             true
         } else {
-            match &self.deferred_heuristic {
-                None => self.deferred_heuristic = Some(Verdict::Found(name.to_owned())),
-                Some(Verdict::Found(existing)) if existing != name => {
-                    self.deferred_heuristic = Some(Verdict::Incomplete)
-                }
-                _ => (),
-            }
+            record_deferred(&mut self.deferred_heuristic, name);
             false
         }
     }

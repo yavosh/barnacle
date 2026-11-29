@@ -384,12 +384,21 @@ impl Root {
         raw_order: Option<&dyn RawPatternOrder>,
         check: &mut impl FnMut() -> io::Result<()>,
         emit: &mut impl FnMut(BodyMatch, usize, Option<&MatchState>) -> io::Result<FileTypeDecision>,
-    ) -> io::Result<Option<BodyMatch>> {
-        let mut best: Option<(Order, BodyMatch)> = None;
+    ) -> io::Result<[Option<(Order, BodyMatch)>; 2]> {
+        // BM and AC each return their first finding in a stock window.
+        let mut best: [Option<(Order, BodyMatch)>; 2] = [None; 2];
         let mut cutoff = None;
         let mut prior_cutoff = None;
+        let body_cutoff = object
+            .logical
+            .and_then(|(stops, _)| stops.get(object.base, self.target));
+        let prior_body_cutoff = object.previous.and_then(|(base, _)| {
+            object
+                .logical
+                .and_then(|(stops, _)| stops.get(base, self.target))
+        });
         let mut start = 1;
-        while start <= object.bytes.len() {
+        'window: while start <= object.bytes.len() {
             check()?;
             let mut stop = (start + BLOCK).min(object.bytes.len() + 1);
             loop {
@@ -422,9 +431,16 @@ impl Root {
             // At a given position, stock evaluates a part before its dependent part.
             events.sort_unstable_by_key(|e| e.order);
             for e in events.iter() {
+                let best = &mut best[usize::from(e.order.ac)];
+                if object.stop_ac_on_hit && e.order.ac && best.is_some() {
+                    continue;
+                }
                 let site = &self.sites[e.site];
                 let rule = &object.rules[site.rule as usize];
                 let mut seen = object.already_seen(rule, site.part, e.trigger)?;
+                if seen && prior_body_cutoff.is_some_and(|stop| stop.compare(e).is_ge()) {
+                    seen = false;
+                }
                 if let Some(order) =
                     raw_order.filter(|_| self.target == Target::Generic && e.order.ac)
                 {
@@ -453,6 +469,18 @@ impl Root {
                 }
                 if seen {
                     continue;
+                }
+                if let Some(stop) = body_cutoff {
+                    match stop.compare(e) {
+                        std::cmp::Ordering::Greater => continue,
+                        std::cmp::Ordering::Equal => {
+                            if let Some((_, unknown)) = object.logical {
+                                unknown.borrow_mut().insert(site.rule);
+                            }
+                            continue;
+                        }
+                        std::cmp::Ordering::Less => (),
+                    }
                 }
                 let mut state = if rule.pattern.parts().len() == 1 {
                     None
@@ -490,21 +518,23 @@ impl Root {
                                 state.clear();
                             }
                         }
-                        FileTypeDecision::StopWindow => return Ok(Some(hit)),
+                        FileTypeDecision::StopWindow => break 'window,
                     }
                     if best.is_none_or(|(prior, _)| e.order < prior) {
-                        best = Some((e.order, hit));
+                        *best = Some((e.order, hit));
                     }
                 }
             }
             start = stop;
         }
-        Ok(best.map(|(_, hit)| hit))
+        Ok(best)
     }
 }
 
 struct Window<'a> {
     initial: bool,
+    stop_ac_on_hit: bool,
+    logical: Option<(&'a BodyWindowStops, &'a std::cell::RefCell<HashSet<u32>>)>,
     preserve_starts: &'a [bool],
     version_info: &'a std::cell::OnceCell<Vec<usize>>,
     rules: &'a [Rule],
@@ -589,9 +619,70 @@ pub(super) enum SearchEvent<'a> {
 
 pub(super) struct SearchIndex(Vec<Root>);
 
+// Stock's single AC trie visits longer anchors first. Equal-depth ties on the same
+// byte also depend on both databases' shared groups and allocation order.
+#[derive(Clone, Copy)]
+struct AcStop {
+    base: usize,
+    target: Target,
+    trigger: usize,
+    depth: Reverse<usize>,
+}
+
+impl AcStop {
+    fn compare(self, event: &Event) -> std::cmp::Ordering {
+        (event.trigger, event.order.depth).cmp(&(self.trigger, self.depth))
+    }
+}
+
+/// Ordinary AC hits that stopped logical evidence collection on an object.
+#[derive(Default)]
+pub struct BodyWindowStops {
+    overlap: usize,
+    stops: Vec<AcStop>,
+}
+
+impl BodyWindowStops {
+    pub fn new(
+        body: &super::BodyIndex,
+        logical: &super::LogicalIndex,
+        context: &ObjectContext,
+    ) -> Self {
+        if !body.has_pua_ac {
+            return Self::default();
+        }
+        let overlap = body
+            .window_overlaps()
+            .chain(logical.window_overlaps())
+            .filter_map(|(target, size)| context.accepts(target).then_some(size))
+            .max()
+            .unwrap_or(0);
+        Self {
+            overlap,
+            stops: Vec::new(),
+        }
+    }
+
+    fn get(&self, base: usize, target: Target) -> Option<AcStop> {
+        let i = self.stops.partition_point(|stop| stop.base < base);
+        self.stops[i..]
+            .iter()
+            .take_while(|stop| stop.base == base)
+            .find(|stop| stop.target == target)
+            .copied()
+    }
+}
+
 pub(super) struct SearchControl<'a> {
-    pub(super) first: bool,
+    pub(super) mode: MatchMode<'a>,
     pub(super) raw_order: Option<&'a dyn RawPatternOrder>,
+}
+
+pub(super) enum MatchMode<'a> {
+    All,
+    First,
+    DeferPua(&'a mut BodyWindowStops, &'a mut dyn FnMut(&str) -> bool),
+    Logical(&'a BodyWindowStops, &'a std::cell::RefCell<HashSet<u32>>),
 }
 
 impl SearchIndex {
@@ -642,7 +733,11 @@ impl SearchIndex {
             input,
             context,
             SearchControl {
-                first,
+                mode: if first {
+                    MatchMode::First
+                } else {
+                    MatchMode::All
+                },
                 raw_order: None,
             },
             check,
@@ -655,7 +750,7 @@ impl SearchIndex {
         rules: &[Rule],
         input: &[u8],
         context: &ObjectContext,
-        control: SearchControl<'_>,
+        mut control: SearchControl<'_>,
         mut check: impl FnMut() -> io::Result<()>,
         emit: &mut impl FnMut(SearchEvent<'_>) -> io::Result<()>,
     ) -> io::Result<Option<BodyMatch>> {
@@ -668,30 +763,40 @@ impl SearchIndex {
         let Some(overlap) = roots.iter().map(|(r, _)| r.max_span).max() else {
             return Ok(None);
         };
+        let overlap = overlap.max(match &control.mode {
+            MatchMode::DeferPua(stops, _) => stops.overlap,
+            MatchMode::Logical(stops, _) => stops.overlap,
+            _ => 0,
+        });
         let overlap = control
             .raw_order
             .map_or(overlap, |order| overlap.max(order.overlap()));
         let mut previous = None;
+        let mut deferred = false;
         let mut events = Vec::new();
         let version_info = std::cell::OnceCell::new();
         let mut base: usize = 0;
         loop {
             let end = base.saturating_add(STOCK_WINDOW).min(input.len());
-            let replay_tail = control.raw_order.is_some() && end - base == STOCK_WINDOW;
-            let next_base = (end < input.len() || replay_tail).then(|| end - overlap);
             let window = Window {
                 initial: false,
+                stop_ac_on_hit: matches!(control.mode, MatchMode::DeferPua(..)),
+                logical: match control.mode {
+                    MatchMode::Logical(stops, unknown) => Some((stops, unknown)),
+                    _ => None,
+                },
                 preserve_starts: &[],
                 rules,
                 context,
                 bytes: &input[base..end],
                 input,
                 base,
-                previous,
+                // A deferred hit can hide another finding in the previous window's overlap.
+                previous: if deferred { None } else { previous },
                 version_info: &version_info,
             };
             for (root, progress) in &mut roots {
-                let hit = root.window(
+                let hits = root.window(
                     &window,
                     progress,
                     &mut events,
@@ -707,15 +812,40 @@ impl SearchIndex {
                     bytes: window.bytes,
                     check: &mut check,
                 })?;
-                if control.first && hit.is_some() {
-                    return Ok(hit);
+                match &mut control.mode {
+                    MatchMode::All | MatchMode::Logical(..) => (),
+                    MatchMode::First => {
+                        if let Some((_, hit)) = hits.into_iter().flatten().next() {
+                            return Ok(Some(hit));
+                        }
+                    }
+                    MatchMode::DeferPua(stops, defer) => {
+                        for (order, hit) in hits.into_iter().flatten() {
+                            if !defer(&rules[hit.rule_id as usize].name) {
+                                return Ok(Some(hit));
+                            }
+                            if order.ac {
+                                stops.stops.push(AcStop {
+                                    base,
+                                    target: root.target,
+                                    trigger: order.trigger + base,
+                                    depth: order.depth,
+                                });
+                            }
+                            deferred = true;
+                        }
+                    }
                 }
             }
-            let Some(next) = next_base else {
+            let replay_tail = end - base == STOCK_WINDOW
+                && (control.raw_order.is_some()
+                    || deferred
+                    || matches!(&control.mode, MatchMode::Logical(stops, _) if !stops.stops.is_empty()));
+            if end == input.len() && !replay_tail {
                 return Ok(None);
-            };
+            }
             previous = Some((base, &input[base..end]));
-            base = next;
+            base = end - overlap;
         }
     }
 }

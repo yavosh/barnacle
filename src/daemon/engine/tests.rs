@@ -257,6 +257,31 @@ fn archives_fail_closed_before_activation() {
 
 #[test]
 #[ignore = "set BARNACLE_CVD_DIR to the verified FreshClam snapshot"]
+fn verified_archives_load_enabled_pua() {
+    let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap());
+    let mut fixture = Fixture::new();
+    for (name, _, _) in cvd::PINNED {
+        std::os::unix::fs::symlink(
+            snapshot.join(name),
+            fixture.config.database_directory.join(name),
+        )
+        .unwrap();
+    }
+    fixture.config.bytecode = false;
+    fixture.config.detect_pua = true;
+    let generation = Generation::load(&fixture.config).unwrap();
+    assert!(generation.body.rule_count() > 101_744);
+    assert!(generation.logical.rule_count() > 312_303);
+    assert!(matches!(
+        generation
+            .scan_checked(b"receipt with official PUA enabled".as_slice(), || Ok(()))
+            .unwrap(),
+        ScanResult::Incomplete
+    ));
+}
+
+#[test]
+#[ignore = "set BARNACLE_CVD_DIR to the verified FreshClam snapshot"]
 fn verified_archives_coexist_with_local_sources() {
     let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap());
     let mut f = Fixture::new();

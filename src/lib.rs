@@ -16,8 +16,12 @@ mod feed;
 pub mod index;
 pub mod objects;
 mod phishing;
-pub use feed::{Feed, FileAllowlist, FileInventory, IgnoreSet, PINNED_FLEVEL};
+pub use feed::{Feed, FileAllowlist, FileInventory, IgnoreSet, PINNED_FLEVEL, PuaPolicy};
 pub use phishing::PhishingRules;
+
+pub(crate) fn is_pua_name(name: &str) -> bool {
+    name.starts_with("PUA.")
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]

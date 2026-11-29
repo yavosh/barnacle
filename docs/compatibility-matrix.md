@@ -84,7 +84,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | Family and extensions | Archives containing these members | Coverage and next test |
 | --- | --- | --- |
 | Whole-file hashes, `.hdb .hsb` | main, daily | The offline matcher compares exact sizes, wildcards, miss behavior, duplicates, and competing names with stock. |
-| PUA-only hashes and rules, `.hdu .hsu .mdu .msu .ndu .ldu` | daily | The profile disables PUA. Test enabling the appropriate categories. [#10](https://github.com/yavosh/barnacle/issues/10) |
+| PUA-only hashes and rules, `.hdu .hsu .mdu .msu .ndu .ldu` | daily | Barnacle loads optional PUA rules when `DetectPUA` is enabled. Paired local tests cover category selection, signature formats, and precedence. [PUA tests](../tests/pua_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Ignore names and file allowlists, `.ign .ign2 .fp .sfp` | daily has all four. Main has `.fp .sfp`. | Local file hashes suppress findings only within the matching file or its descendants. Hash loading applies ignore entries. [File allowlist tests](../tests/allowlist_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Extended patterns, `.ndb` | main, daily | 101,744 active rules compile. Raw object comparisons cover offsets, ranges, and match counts. [Body signature coverage](body-patterns.md) |
 | Logical patterns, `.ldb` | main, daily | Local patterns, counts, and PCRE use scan-object context. Official feed coverage remains open. [#3](https://github.com/yavosh/barnacle/issues/3) |
@@ -101,6 +101,12 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 The pinned loader also recognizes `.db .sdb .imp .zmd .rmd .gdb .cat .ioc .pwdb .cud` and build-dependent `.yar .yara`.
 The frozen official archives contain none of these members. Track local-format qualification under [#10](https://github.com/yavosh/barnacle/issues/10).
 [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c) · [Signature formats](https://docs.clamav.net/manual/Signatures.html)
+
+`IncludePUA` and `ExcludePUA` apply to the optional PUA files. Stock matches repeated categories as one ordered, contiguous sequence.
+A `PUA.`-prefixed rule in an ordinary signature file remains eligible when `DetectPUA` is disabled.
+With `HeuristicScanPrecedence` disabled, a strong finding can supersede a PUA finding.
+Distinct deferred findings can produce an incomplete scan when stock has multiple possible verdict names.
+Equal-position raw and logical pattern hits can produce an unsupported scan when their order could change the verdict.
 
 Barnacle loads section hashes from the pinned official archives into a separate index.
 It skips empty sections and sections larger than 1 GiB, following pinned ClamAV.

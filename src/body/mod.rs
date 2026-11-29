@@ -4,8 +4,9 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-use crate::IgnoreSet;
+use crate::{IgnoreSet, PuaPolicy};
 use pattern::Pattern;
+pub use search::BodyWindowStops;
 pub(crate) use search::STOCK_WINDOW;
 use search::SearchIndex;
 
@@ -42,6 +43,7 @@ pub struct BodyInventory {
     pub records: usize,
     pub active: usize,
     pub skipped_flevel: usize,
+    pub skipped_pua: usize,
     pub skipped_ignored: usize,
     pub targets: BTreeMap<u8, usize>,
     pub offsets: BTreeMap<&'static str, usize>,
@@ -69,6 +71,7 @@ pub struct BodyIndex {
     pub inventory: Vec<BodyInventory>,
     rules: Vec<Rule>,
     search: SearchIndex,
+    has_pua_ac: bool,
 }
 
 impl BodyIndex {
@@ -100,6 +103,24 @@ impl BodyIndex {
         flevel: u32,
         ignored: &IgnoreSet,
         phishing_signatures: bool,
+        open: impl FnMut(&Path) -> io::Result<File>,
+    ) -> io::Result<Self> {
+        Self::load_with_pua(
+            paths,
+            flevel,
+            ignored,
+            phishing_signatures,
+            &PuaPolicy::All,
+            open,
+        )
+    }
+
+    pub fn load_with_pua(
+        paths: &[(&Path, bool)],
+        flevel: u32,
+        ignored: &IgnoreSet,
+        phishing_signatures: bool,
+        pua: &PuaPolicy,
         mut open: impl FnMut(&Path) -> io::Result<File>,
     ) -> io::Result<Self> {
         let mut rules = Vec::new();
@@ -107,10 +128,18 @@ impl BodyIndex {
         // Stock balances its static matcher prefixes separately for generic and PE roots.
         let mut occupied = [HashSet::new(), HashSet::new()];
         for &(path, official) in paths {
+            let pua = path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ndu"))
+                .then_some(pua);
             let mut stats = BodyInventory {
                 path: path.to_owned(),
                 ..Default::default()
             };
+            if pua.is_some_and(|policy| !policy.enabled()) {
+                inventory.push(stats);
+                continue;
+            }
             let file = open(path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
             let mut input = BufReader::new(file);
@@ -141,8 +170,16 @@ impl BodyIndex {
                 {
                     continue;
                 }
-                let rule = parse_record(line, official, flevel, ignored, &mut stats, &mut occupied)
-                    .map_err(located)?;
+                let rule = parse_record(
+                    line,
+                    official,
+                    flevel,
+                    ignored,
+                    pua,
+                    &mut stats,
+                    &mut occupied,
+                )
+                .map_err(located)?;
                 if let Some(rule) = rule {
                     u32::try_from(rules.len())
                         .map_err(|_| located(invalid("too many body rules")))?;
@@ -156,9 +193,13 @@ impl BodyIndex {
         }
         drop(occupied);
         let search = SearchIndex::build(&rules)?;
+        let has_pua_ac = rules
+            .iter()
+            .any(|rule| rule.bm_prefix.is_none() && crate::is_pua_name(&rule.name));
         Ok(Self {
             rules,
             search,
+            has_pua_ac,
             inventory,
         })
     }
@@ -227,7 +268,31 @@ impl BodyIndex {
             input,
             context,
             search::SearchControl {
-                first: true,
+                mode: search::MatchMode::First,
+                raw_order,
+            },
+            check,
+            &mut |_| Ok(()),
+        )?;
+        Ok(hit.map(|hit| self.name(hit.rule_id)))
+    }
+
+    /// Defer weak findings in stock phase order, continuing until a phase reports a strong finding.
+    pub fn first_match_ordered_with_pua(
+        &self,
+        input: &[u8],
+        context: &ObjectContext,
+        raw_order: Option<&dyn crate::objects::RawPatternOrder>,
+        stops: &mut BodyWindowStops,
+        check: impl FnMut() -> io::Result<()>,
+        mut defer: impl FnMut(&str) -> bool,
+    ) -> io::Result<Option<&str>> {
+        let hit = self.search.run_ordered(
+            &self.rules,
+            input,
+            context,
+            search::SearchControl {
+                mode: search::MatchMode::DeferPua(stops, &mut defer),
                 raw_order,
             },
             check,
@@ -251,6 +316,7 @@ fn parse_record(
     official: bool,
     flevel: u32,
     ignored: &IgnoreSet,
+    pua: Option<&PuaPolicy>,
     stats: &mut BodyInventory,
     occupied: &mut [HashSet<u16>; 2],
 ) -> io::Result<Option<Rule>> {
@@ -271,6 +337,10 @@ fn parse_record(
         return Err(invalid("extra body database fields"));
     }
     stats.records += 1;
+    if pua.is_some_and(|policy| !policy.allows(name)) {
+        stats.skipped_pua += 1;
+        return Ok(None);
+    }
     if ignored.matches(name, line) {
         stats.skipped_ignored += 1;
         return Ok(None);
