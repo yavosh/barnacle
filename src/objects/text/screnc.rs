@@ -1,5 +1,5 @@
 //! The standalone Microsoft Script Encoder object produces one HTML child.
-use crate::objects::{ChildSink, Handling, Snapshot};
+use crate::objects::{ChildSink, Handling, Limit, Snapshot};
 use std::io::{self, Write};
 
 pub(in crate::objects) const MAGIC: &[u8] = b"#@~^";
@@ -47,11 +47,12 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
     }
 
     let mut size = (OPEN.len() + CLOSE.len()) as u64;
-    if sink.skip_declared_size(size) || !sink.can_enter_child() {
-        return Ok(Handling::Complete);
+    // Stock checks the actual decoded size before the file and recursion limits.
+    let mut snapshot = (sink.size_limit(size).is_none() && sink.child_limit().is_none())
+        .then(|| Snapshot::new(sink.temporary_directory()));
+    if let Some(snapshot) = &mut snapshot {
+        snapshot.write_all(OPEN)?;
     }
-    let mut snapshot = Snapshot::new(sink.temporary_directory());
-    snapshot.write_all(OPEN)?;
     let mut decoder = Decoder {
         remaining: length(header),
         phase: 0,
@@ -60,18 +61,29 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
     while decoder.remaining != 0 {
         decoder.decode(&chunk[start..], &mut decoded);
         size += decoded.len() as u64;
-        if sink.skip_declared_size(size) {
-            return Ok(Handling::Complete);
+        match sink.size_limit(size) {
+            Some(Limit::MaxScanSize) => break,
+            // A later block can make MaxScanSize take precedence over MaxFileSize.
+            Some(_) => snapshot = None,
+            None => {
+                if let Some(snapshot) = &mut snapshot {
+                    snapshot.write_all(&decoded)?;
+                }
+            }
         }
-        snapshot.write_all(&decoded)?;
         if decoder.remaining == 0 || !input.next(&mut chunk, sink)? {
             break;
         }
         start = 0;
     }
-    snapshot.write_all(CLOSE)?;
-    if sink.visit_snapshot(snapshot, None, Some(b"screnc.html"))? {
-        return Ok(Handling::Stopped);
+    if sink.skip_declared_size(size) || !sink.can_enter_child() {
+        return Ok(Handling::Complete);
+    }
+    if let Some(mut snapshot) = snapshot {
+        snapshot.write_all(CLOSE)?;
+        if sink.visit_snapshot(snapshot, None, Some(b"screnc.html"))? {
+            return Ok(Handling::Stopped);
+        }
     }
     Ok(Handling::Complete)
 }

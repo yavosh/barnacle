@@ -91,6 +91,28 @@ fn compare(profile: Profile<'_>) -> io::Result<()> {
         Some(script),
         OPTIONS,
     )?;
+    for (max_size, limit) in [(60, "MaxScanSize"), (80, "MaxFiles")] {
+        let expected = format!("Heuristics.Limits.Exceeded.{limit} FOUND");
+        profile.scan_with_options(
+            Some(MAGIC),
+            &[b"<script>Office receipt</script>"],
+            &[(limit, script, &expected)],
+            None,
+            &format!("{OPTIONS}AlertExceedsMax yes\nMaxFiles 1\nMaxScanSize {max_size}\n"),
+        )?;
+    }
+    let mut crossing_limits = b"#@~^9B8AAA==".to_vec();
+    crossing_limits.extend([b'A'; 8180]);
+    for (max_size, limit) in [(16388, "MaxScanSize"), (16400, "MaxFileSize")] {
+        let expected = format!("Heuristics.Limits.Exceeded.{limit} FOUND");
+        profile.scan_with_options(
+            Some(MAGIC),
+            &[b"<script>Office receipt</script>"],
+            &[(limit, &crossing_limits, &expected)],
+            None,
+            &format!("{OPTIONS}AlertExceedsMax yes\nMaxFileSize 8195\nMaxScanSize {max_size}\n"),
+        )?;
+    }
     profile.scan_with_options(
         None,
         &[receipt, b"<script>Office receipt</script>"],
