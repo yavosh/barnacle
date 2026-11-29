@@ -19,6 +19,13 @@ Barnacle is an independent Rust implementation of a scanner for ClamAV signature
 - For non-trivial changes, challenge your own work first: "is there a more elegant way?"
 - Before opening a PR, check changed Rust modules for large inline test modules. Move them into a separate `tests.rs` in the module directory and keep `#[cfg(test)] mod tests;` in the parent module.
 
+## Greptile review
+
+- Challenge each finding against the code and the expected behavior.
+- Before changing code, reproduce the reported failure or verify it against authoritative source or reference behavior.
+- Push back on invalid findings. Explain which evidence contradicts the report.
+- Record any uncertainty when the available evidence is inconclusive.
+
 ## Hard Constraints (never violate)
 
 - **Secrets:** never send secrets (keys, passwords, tokens, connection strings) through the cloud API — reference, never inline. Never read .env, .envrc, *.auto.tfvars, credentials.json, or any likely-secret file; existence is enough. Exclude likely-secret files from searches. Never print environment variables or credential-bearing output.
