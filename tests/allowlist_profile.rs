@@ -273,13 +273,60 @@ fn compare_catalog_sizes(executable: &Path, miss: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn compare_limit_order(executable: &Path, miss: &str) -> io::Result<()> {
+    const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
+    let tar = |entries: &[(&str, &[u8])]| {
+        let mut builder = tar::Builder::new(Vec::new());
+        for &(name, bytes) in entries {
+            let mut header = tar::Header::new_ustar();
+            header.set_mode(0o644);
+            header.set_size(bytes.len() as u64);
+            builder.append_data(&mut header, name, bytes)?;
+        }
+        builder.into_inner()
+    };
+    let inner = tar(&[("receipt.txt", FIRST)])?;
+    let inner_entry = ("inner.tar", inner.as_slice());
+    let sibling_entry = ("note.txt", SECOND);
+    let inner_first = tar(&[inner_entry, sibling_entry])?;
+    let sibling_first = tar(&[sibling_entry, inner_entry])?;
+    let hash = md5_rule(b"Unrelated signature fixture", "Allowlist.Anchor");
+    let allow = md5_rule(&inner, "Allowlist.InnerTar");
+    let options = "AlertExceedsMax yes\nMaxFiles 2\n";
+    compare(
+        executable,
+        miss,
+        &[("local.hdb", hash.as_bytes())],
+        options,
+        &[("first limit in unlisted TAR", &inner_first, Some(MAX_FILES))],
+    )?;
+    compare(
+        executable,
+        miss,
+        &[
+            ("local.hdb", hash.as_bytes()),
+            ("local.fp", allow.as_bytes()),
+        ],
+        options,
+        &[
+            ("first limit inside allowlisted TAR", &inner_first, None),
+            (
+                "first limit outside allowlisted TAR",
+                &sibling_first,
+                Some(MAX_FILES),
+            ),
+        ],
+    )
+}
+
 #[test]
 fn barnacle_local_file_allowlists() -> io::Result<()> {
     let executable = Path::new(env!("CARGO_BIN_EXE_barnacle"));
     let miss = "Incomplete scan: unsupported detection coverage. ERROR";
     compare_scopes(executable, miss)?;
     compare_normalized(executable, miss)?;
-    compare_catalog_sizes(executable, miss)
+    compare_catalog_sizes(executable, miss)?;
+    compare_limit_order(executable, miss)
 }
 
 #[test]
@@ -293,5 +340,6 @@ fn stock_clamd_local_file_allowlists() -> io::Result<()> {
     let executable = Path::new("/usr/sbin/clamd");
     compare_scopes(executable, "OK")?;
     compare_normalized(executable, "OK")?;
-    compare_catalog_sizes(executable, "OK")
+    compare_catalog_sizes(executable, "OK")?;
+    compare_limit_order(executable, "OK")
 }

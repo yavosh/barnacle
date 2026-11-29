@@ -547,6 +547,7 @@ enum MatchFlow {
 
 impl Traversal<'_> {
     fn record_limit(&mut self, limit: Limit) -> (Limit, bool) {
+        // Stock considers only the first limit, even if its alert is allowlisted.
         *self.first_limit.get_or_insert((limit, self.allowed))
     }
 
