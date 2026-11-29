@@ -132,12 +132,13 @@ fn trust_checks_both_validity_ranges() {
         panic!("expected both certificates with increasing validity bounds");
     };
     let expiry = time(0x18, b"20521202000000Z").ok().unwrap();
-    assert!(first.valid_at(expiry));
-    assert!(!first.valid_at(ValidityTime::from_utc(expiry.stock_utc + 1)));
-    assert!(second.valid_at(expiry));
-    assert!(!second.valid_at(ValidityTime::from_utc(
-        time(0x18, b"21001202000000Z").ok().unwrap().utc + 1,
-    )));
+    assert!(expiry.within(first.not_before, first.not_after));
+    assert!(
+        !ValidityTime::from_utc(expiry.stock_utc + 1).within(first.not_before, first.not_after)
+    );
+    assert!(expiry.within(second.not_before, second.not_after));
+    let after = ValidityTime::from_utc(time(0x18, b"21001202000000Z").ok().unwrap().utc + 1);
+    assert!(!after.within(second.not_before, second.not_after));
 }
 
 #[test]

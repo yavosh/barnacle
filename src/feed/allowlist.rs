@@ -29,11 +29,7 @@ impl FileAllowlist {
                     &super::PuaPolicy::All,
                     stats,
                 )? {
-                    table
-                        .buckets
-                        .entry((rule.algorithm, rule.size))
-                        .or_default()
-                        .insert(rule.digest);
+                    table.insert_digest(rule.algorithm, rule.size, rule.digest);
                 }
                 Ok(())
             })?;
@@ -43,6 +39,18 @@ impl FileAllowlist {
 
     pub fn is_empty(&self) -> bool {
         self.buckets.is_empty()
+    }
+
+    pub(crate) fn insert_digest(
+        &mut self,
+        algorithm: Algorithm,
+        size: Option<u32>,
+        digest: [u8; 32],
+    ) {
+        self.buckets
+            .entry((algorithm, size))
+            .or_default()
+            .insert(digest);
     }
 
     // Stock reserves SHA-1 and SHA-256 hashes with size 2 for PE image digests.

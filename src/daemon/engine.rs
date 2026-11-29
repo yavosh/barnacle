@@ -60,8 +60,11 @@ impl Source {
     }
 
     fn copy_to(&self, destination: &Path) -> io::Result<()> {
+        self.copy_into(File::create_new(destination)?)
+    }
+
+    fn copy_into(&self, mut output: impl Write) -> io::Result<()> {
         let mut input = open_database(&self.path)?;
-        let mut output = File::create_new(destination)?;
         let consistent = |m: fs::Metadata| Self::new(self.path.clone(), &m) == *self;
         if !consistent(input.metadata()?)
             || io::copy(
@@ -254,6 +257,7 @@ impl Generation {
         let local_dir = temp.path().join("local");
         fs::create_dir(&local_dir)?;
         let mut paths = Vec::new();
+        let mut catalogs = Vec::new();
         let mut signed_bytecode = HashMap::new();
         let mut has_local_bytecode = false;
         for source in &inputs {
@@ -261,6 +265,11 @@ impl Generation {
             let ext = extension(path);
             match ext.as_str() {
                 "pdb" | "wdb" | "gdb" if !config.phishing_urls => continue,
+                "cat" => {
+                    if load_certificates {
+                        catalogs.push(source);
+                    }
+                }
                 "cvd" => cvd::extract(
                     path,
                     temp.path(),
@@ -350,7 +359,16 @@ impl Generation {
                 || inputs.iter().any(|s| {
                     matches!(
                         extension(&s.path).as_str(),
-                        "pdb" | "wdb" | "gdb" | "hdu" | "hsu" | "mdu" | "msu" | "ndu" | "ldu"
+                        "pdb"
+                            | "wdb"
+                            | "gdb"
+                            | "hdu"
+                            | "hsu"
+                            | "mdu"
+                            | "msu"
+                            | "ndu"
+                            | "ldu"
+                            | "cat"
                     )
                 })
                 || !allowlist_paths.is_empty())
@@ -371,10 +389,18 @@ impl Generation {
                 || config.objects.alert_phishing_cloak))
             .then(|| barnacle::PhishingRules::load(&phishing_paths, PINNED_FLEVEL))
             .transpose()?;
-        let certificates = (load_certificates && !certificate_paths.is_empty())
+        let mut certificates = (load_certificates && !certificate_paths.is_empty())
             .then(|| barnacle::CertificateRules::load(&certificate_paths, PINNED_FLEVEL))
             .transpose()?;
-        let allowlist = FileAllowlist::load(&allowlist_paths, PINNED_FLEVEL, &ignores)?;
+        let mut allowlist = FileAllowlist::load(&allowlist_paths, PINNED_FLEVEL, &ignores)?;
+        if let Some(rules) = &mut certificates {
+            // All CRB roots precede local catalogs. Preserve catalog database order.
+            for catalog in catalogs {
+                let mut snapshot = Snapshot::new(temp.path());
+                catalog.copy_into(&mut snapshot)?;
+                snapshot.with_bytes(|bytes| rules.load_catalog(bytes, &mut allowlist))?;
+            }
+        }
         let needs_hashes = (!partial_only && has_hash_rules)
             || config.extended_detection_info
             || (!partial_only

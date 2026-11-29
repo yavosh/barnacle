@@ -91,6 +91,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | PE section hashes, `.mdb .msb` | main, daily | Local scans check PE32 and PE32+ sections after raw matches and before PE overlay scans and bytecode hooks. The existing `ScanPE` option controls this stage. [Section hash tests](../tests/section_profile.rs) |
 | Container metadata, `.cdb` | main, daily | Stock loads 120 ZIP rules and 13 RAR rules after ignores. Paired tests cover ZIP header order, member positions, size ranges, and competing findings. [ZIP metadata tests](../tests/container_metadata_profile.rs) |
 | PE certificates, `.crb` | main, daily | Barnacle loads 22 revocations and eight trust rules from the verified archives. Paired tests cover RSA signatures, certificate chains, revocation, legacy timestamps, tampering, and embedded PE scan scope. [Certificate tests](../tests/authenticode_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
+| Signed Windows catalogs, `.cat` | none | Local catalogs can add PE and CAB digests. Paired tests cover trust, member order, tampering, and `DisableCertCheck`. [Catalog tests](../tests/catalog_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | PE icons, `.idb` | daily | Local icon-group rules use PE resources and preserve rule precedence. [PE icon comparisons](../tests/logical_pe_icons.rs) |
 | URL rules, `.pdb .wdb` | daily | The verified archive supplies 263 monitored hosts, 89 host-pair allow rules, and 96 regex allow rules. Paired mail fixtures cover URL extraction, scan options, and detection order. [Mail URL comparisons](../tests/phishing_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | File type magic, `.ftm` | daily | Barnacle loads 187 fixed file rules, 67 pattern rules, and two partition rules from the verified daily archive. Paired tests cover selected destinations and decoded children. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
@@ -98,7 +99,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
 | Generation metadata, `.info` | main, daily, bytecode | Validate signed archives before activation. Exercise CVD and CLD update behavior. [#11](https://github.com/yavosh/barnacle/issues/11) |
 
-The pinned loader also recognizes `.db .sdb .imp .zmd .rmd .gdb .cat .ioc .pwdb .cud` and build-dependent `.yar .yara`.
+The pinned loader also recognizes `.db .sdb .imp .zmd .rmd .gdb .ioc .pwdb .cud` and build-dependent `.yar .yara`.
 The frozen official archives contain none of these members. Track local-format qualification under [#10](https://github.com/yavosh/barnacle/issues/10).
 [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c) · [Signature formats](https://docs.clamav.net/manual/Signatures.html)
 
@@ -125,7 +126,10 @@ PE certificate checks run before raw PE signatures. A trusted image skips scanni
 For `GeneralizedTime`, the pinned ClamAV parser can read a different year from the one encoded in the certificate.
 Barnacle requires both date interpretations to pass before granting trust.
 `DisableCertCheck` controls these checks, including Authenticode digest allowlists.
-Loading Windows catalog files (`.cat`) remains open. [ClamAV Authenticode rules](https://docs.clamav.net/manual/Signatures/AuthenticodeRules.html)
+Barnacle authenticates local catalogs against the configured certificate rules before importing SHA-1 or SHA-256 digests.
+Barnacle enrolls catalog certificates after signature verification. The pinned ClamAV parser can enroll them earlier.
+A CAB catalog digest can suppress a raw finding while Barnacle reports incomplete scan coverage.
+With `DisableCertCheck yes`, startup can import CAB digests. A reload skips the catalogs. [ClamAV Authenticode documentation](https://docs.clamav.net/appendix/Authenticode.html)
 
 Mail URL checks inspect decoded mail bodies up to 100 KiB. `ScanMail` and `PhishingScanURLs` control this stage.
 The URL allowlist runs before monitored-host checks.

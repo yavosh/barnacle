@@ -22,6 +22,11 @@ pub(in crate::authenticode) struct ValidityTime {
 }
 
 impl ValidityTime {
+    pub fn within(self, start: Self, end: Self) -> bool {
+        (start.utc..=end.utc).contains(&self.utc)
+            && (start.stock_utc..=end.stock_utc).contains(&self.stock_utc)
+    }
+
     pub fn from_utc(seconds: i64) -> Self {
         Self {
             utc: seconds,
@@ -113,11 +118,6 @@ impl<'a> Certificate<'a> {
             && (!other.code_sign || self.code_sign)
             && (!other.time_sign || self.time_sign)
             && (!other.cert_sign || self.cert_sign)
-    }
-
-    pub fn valid_at(&self, time: ValidityTime) -> bool {
-        (self.not_before.utc..=self.not_after.utc).contains(&time.utc)
-            && (self.not_before.stock_utc..=self.not_after.stock_utc).contains(&time.stock_utc)
     }
 }
 
