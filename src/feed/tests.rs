@@ -31,13 +31,15 @@ fn catalog_entries_use_algorithm_specific_size_gates() -> io::Result<()> {
         let table = load(&format!("{sha256}:1:Catalog\n{other}:{size}:Other:73\n"))?;
         assert!(table.matches_bytes(bytes, &mut || Ok(()))?);
     }
-    assert!(
-        load(&format!("{sha1}:2:Signed\n"))
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("Authenticode")
-    );
+    let table = load(&format!("{sha1}:2:Signed\n{sha256}:2:Signed\n"))?;
+    assert!(table.has_authenticode(Algorithm::Sha1));
+    assert!(table.has_authenticode(Algorithm::Sha256));
+    assert!(!table.has_authenticode(Algorithm::Md5));
+    assert!(table.matches_authenticode(Algorithm::Sha1, &sha1::Sha1::digest(bytes)));
+    assert!(table.matches_authenticode(Algorithm::Sha256, &Sha256::digest(bytes)));
+    assert!(!table.matches_hashes(&hashes));
+    assert!(!table.may_match_size(2));
+    assert!(!table.may_match_above(1));
     assert!(load(&format!("{sha1}:2:Future:214\n"))?.is_empty());
     Ok(())
 }

@@ -78,7 +78,7 @@ Use each profile's recorded database digests when comparing results.
 Local file allowlists use exact or wildcard sizes and share the generation's signature ignores.
 An allowlisted file still counts toward traversal limits.
 An ordinary miss still reports incomplete coverage.
-SHA entries reserved for Authenticode require certificate support and return a load error.
+Local SHA-1 and SHA-256 allowlist entries with size 2 match the Authenticode digest of a PE image.
 With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error while allowlist precedence remains unverified for that path.
 
 | Family and extensions | Archives containing these members | Coverage and next test |
@@ -90,7 +90,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | Logical patterns, `.ldb` | main, daily | Local patterns, counts, and PCRE use scan-object context. Official feed coverage remains open. [#3](https://github.com/yavosh/barnacle/issues/3) |
 | PE section hashes, `.mdb .msb` | main, daily | Local scans check PE32 and PE32+ sections after raw matches and before PE overlay scans and bytecode hooks. The existing `ScanPE` option controls this stage. [Section hash tests](../tests/section_profile.rs) |
 | Container metadata, `.cdb` | main, daily | Stock loads 120 ZIP rules and 13 RAR rules after ignores. Paired tests cover ZIP header order, member positions, size ranges, and competing findings. [ZIP metadata tests](../tests/container_metadata_profile.rs) |
-| PE certificates, `.crb` | main, daily | Exercise certificate decisions. [#10](https://github.com/yavosh/barnacle/issues/10) |
+| PE certificates, `.crb` | main, daily | Barnacle loads 22 revocations and eight trust rules from the verified archives. Paired tests cover RSA signatures, certificate chains, revocation, legacy timestamps, tampering, and embedded PE scan scope. [Certificate tests](../tests/authenticode_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | PE icons, `.idb` | daily | Local icon-group rules use PE resources and preserve rule precedence. [PE icon comparisons](../tests/logical_pe_icons.rs) |
 | URL rules, `.pdb .wdb` | daily | The verified archive supplies 263 monitored hosts, 89 host-pair allow rules, and 96 regex allow rules. Paired mail fixtures cover URL extraction, scan options, and detection order. [Mail URL comparisons](../tests/phishing_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | File type magic, `.ftm` | daily | Barnacle loads 187 fixed file rules, 67 pattern rules, and two partition rules from the verified daily archive. Paired tests cover selected destinations and decoded children. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
@@ -114,6 +114,12 @@ The pinned Debian build has no UnRAR module, so its RAR rules produce no metadat
 Active rules for other containers or wildcard types return a load error until those metadata events are supported.
 
 [ClamAV 1.4.3 ZIP scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c#L3101-L3257)
+
+PE certificate checks run before raw PE signatures. A trusted image skips scanning for that image.
+For `GeneralizedTime`, the pinned ClamAV parser can read a different year from the one encoded in the certificate.
+Barnacle requires both date interpretations to pass before granting trust.
+`DisableCertCheck` controls these checks, including Authenticode digest allowlists.
+Loading Windows catalog files (`.cat`) remains open. [ClamAV Authenticode rules](https://docs.clamav.net/manual/Signatures/AuthenticodeRules.html)
 
 Mail URL checks inspect decoded mail bodies up to 100 KiB. `ScanMail` and `PhishingScanURLs` control this stage.
 The URL allowlist runs before monitored-host checks.

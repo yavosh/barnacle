@@ -23,12 +23,6 @@ impl FileAllowlist {
                 if let Some(rule) =
                     parse_rule(line, HashScope::File, false, flevel, ignores, stats)?
                 {
-                    if rule.algorithm != Algorithm::Md5 && rule.size == Some(2) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            "unsupported Authenticode allowlist entry",
-                        ));
-                    }
                     table
                         .buckets
                         .entry((rule.algorithm, rule.size))
@@ -45,11 +39,29 @@ impl FileAllowlist {
         self.buckets.is_empty()
     }
 
+    // Stock reserves SHA-1 and SHA-256 hashes with size 2 for PE image digests.
+    pub(crate) fn has_authenticode(&self, alg: Algorithm) -> bool {
+        alg != Algorithm::Md5 && self.buckets.contains_key(&(alg, Some(2)))
+    }
+
+    pub(crate) fn matches_authenticode(&self, alg: Algorithm, digest: &[u8]) -> bool {
+        if digest.len() != alg.digest_len() || alg == Algorithm::Md5 {
+            return false;
+        }
+        let mut key = [0; 32];
+        key[..digest.len()].copy_from_slice(digest);
+        self.buckets
+            .get(&(alg, Some(2)))
+            .is_some_and(|set| set.contains(&key))
+    }
+
     fn eligible(&self, size: u64) -> [bool; 3] {
         let size = u32::try_from(size).ok();
         Algorithm::ALL.map(|alg| {
             self.buckets.contains_key(&(alg, None))
-                || size.is_some_and(|n| self.buckets.contains_key(&(alg, Some(n))))
+                || size.is_some_and(|n| {
+                    (n != 2 || alg == Algorithm::Md5) && self.buckets.contains_key(&(alg, Some(n)))
+                })
                 || alg == Algorithm::Sha1 && self.buckets.contains_key(&(alg, Some(1)))
         })
     }
@@ -61,7 +73,7 @@ impl FileAllowlist {
     /// A scan-size alert can require a digest after the upload exceeded its capture limit.
     pub fn may_match_above(&self, limit: u64) -> bool {
         self.buckets.keys().any(|&(algorithm, size)| {
-            size.is_none_or(|n| u64::from(n) > limit)
+            size.is_none_or(|n| u64::from(n) > limit && (n != 2 || algorithm == Algorithm::Md5))
                 || algorithm == Algorithm::Sha1 && size == Some(1)
         })
     }
@@ -76,7 +88,9 @@ impl FileAllowlist {
                     .is_some_and(|set| set.contains(&hashes.digests[alg as usize]))
             };
             eligible[alg as usize]
-                && (contains(size) || contains(None) || alg != Algorithm::Md5 && contains(Some(1)))
+                && (size.is_some_and(|n| (n != 2 || alg == Algorithm::Md5) && contains(Some(n)))
+                    || contains(None)
+                    || alg != Algorithm::Md5 && contains(Some(1)))
         })
     }
 

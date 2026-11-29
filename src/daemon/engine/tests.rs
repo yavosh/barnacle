@@ -187,6 +187,25 @@ fn competing_and_unsupported_results_remain_incomplete() {
 }
 
 #[test]
+fn startup_validates_crb_even_when_certificate_checks_are_disabled() {
+    let mut f = Fixture::new();
+    f.config.objects.check_pe_certificates = false;
+    f.write("local.crb", "# certificate records\nmalformed\n");
+    let error = Generation::load(&f.config).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("local.crb:2:"));
+    f.write("local.crb", "# no active certificates\n");
+    let original = Generation::load(&f.config).unwrap();
+    f.write("replacement.crb", "malformed\n");
+    let disabled = Generation::reload(&f.config).unwrap();
+    assert!(disabled.certificates.is_none());
+    f.config.objects.check_pe_certificates = true;
+    let error = Generation::reload(&f.config).err().unwrap();
+    assert!(error.to_string().contains("replacement.crb:1:"));
+    assert!(original.certificates.is_some());
+}
+
+#[test]
 fn disabled_phishing_ndb_names_skip_validation() {
     let mut f = Fixture::new();
     f.write(
@@ -303,6 +322,7 @@ fn verified_archives_coexist_with_local_sources() {
     assert_eq!(db.metadata.rule_count(), 133);
     assert!(db.file_magic.is_some());
     assert!(db.phishing.is_some());
+    assert!(db.certificates.is_some());
     let logical_control = b"local logical snapshot receipt";
     assert_eq!(
         db.logical

@@ -187,6 +187,7 @@ impl Config {
             }
             "ScanArchive" => self.objects.scan_archive = boolean(value)?,
             "ScanPE" => self.objects.scan_pe = boolean(value)?,
+            "DisableCertCheck" => self.objects.check_pe_certificates = !boolean(value)?,
             "MaxIconsPE" => self.max_icons_pe = number(value)?,
             "MaxEmbeddedPE" => self.objects.max_embedded_pe = size(value)?,
             "ScanELF" => self.objects.scan_elf = boolean(value)?,
@@ -366,8 +367,7 @@ fn reference_engine_value(key: &str, value: &str) -> bool {
         | "ScanPartialMessages"
         | "StructuredDataDetection"
         | "OLE2BlockMacros"
-        | "ForceToDisk"
-        | "DisableCertCheck" => boolean(value).ok() == Some(false),
+        | "ForceToDisk" => boolean(value).ok() == Some(false),
         "BytecodeSecurity" => value == "TrustSigned",
         "MaxZipTypeRcg" => size(value).ok() == Some(1 << 20),
         _ => false,

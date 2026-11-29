@@ -19,11 +19,18 @@ Barnacle is an independent Rust implementation of a scanner for ClamAV signature
 - For non-trivial changes, challenge your own work first: "is there a more elegant way?"
 - Before opening a PR, check changed Rust modules for large inline test modules. Move them into a separate `tests.rs` in the module directory and keep `#[cfg(test)] mod tests;` in the parent module.
 
+## Greptile review
+
+- Challenge each finding against the code and the expected behavior.
+- Before changing code, reproduce the reported failure or verify it against authoritative source or reference behavior.
+- Push back on invalid findings. Explain which evidence contradicts the report.
+- Record any uncertainty when the available evidence is inconclusive.
+
 ## Hard Constraints (never violate)
 
 - **Secrets:** never send secrets (keys, passwords, tokens, connection strings) through the cloud API — reference, never inline. Never read .env, .envrc, *.auto.tfvars, credentials.json, or any likely-secret file; existence is enough. Exclude likely-secret files from searches. Never print environment variables or credential-bearing output.
 - **Destructive ops:** never execute destructive operations affecting existing user data or shared state; highlight and hand them to the user. You may remove disposable files and branches you created for the current task. You may also remove code, imports, and variables your changes made unused.
-- **Modifying shared/prod state:** always confirm first.
+- **Modifying shared/prod state:** Standing approval covers non-force pushes to Barnacle feature branches and opening Barnacle pull requests. Confirm other shared or production changes first.
 - **Email:** Gmail drafts/sends go ONLY to yavosh@gmail.com, or any address at `nar.cy` / `narity.com` (own infrastructure, for mail-path testing) — never any other recipient.
 - **Git:** never push to main. Serialize Git operations that modify repository state. Independent read-only queries may run concurrently.
 - **Branches:** choose a suitable named feature branch automatically for requested work. Do not ask permission to create or name it. Stay on an open PR branch for the same concern. Never create a throwaway branch to hold a commit.
@@ -59,6 +66,6 @@ Barnacle is an independent Rust implementation of a scanner for ClamAV signature
 
 ## Workspace
 
-- Use the sibling depot and infra repositories as references. Confirm before modifying shared or production state.
+- Use the sibling depot and infra repositories as references. Confirm before modifying shared or production state in those repositories.
 - Keep secrets out of searches, command output, and commits. Never read credential files or print environment variables.
 - Use a named feature branch. Never push to main or run destructive operations on existing user data.

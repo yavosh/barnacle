@@ -197,7 +197,7 @@ impl State {
 
     fn reload_database(&self) {
         let outcome = if self.config.concurrent_reload {
-            Generation::load(&self.config)
+            Generation::reload(&self.config)
                 .map(|next| *self.generation.write().unwrap() = Arc::new(next))
         } else {
             // Block new scan snapshots and let in-flight scans release their old version.
@@ -212,7 +212,7 @@ impl State {
             if self.stopping() {
                 return;
             }
-            Generation::load(&self.config).map(|next| *current = Arc::new(next))
+            Generation::reload(&self.config).map(|next| *current = Arc::new(next))
         };
         match outcome {
             Ok(()) => self.log("Database reloaded"),
