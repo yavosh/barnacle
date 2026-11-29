@@ -14,6 +14,14 @@ fn cryptff(receipt: &[u8]) -> Vec<u8> {
     wrapped
 }
 
+fn script_run(length: &[u8; 8], count: usize, tail: &[u8]) -> Vec<u8> {
+    let mut input = b"#@~^".to_vec();
+    input.extend(length);
+    input.resize(input.len() + count, b'A');
+    input.extend(tail);
+    input
+}
+
 fn compare(profile: Profile<'_>) -> io::Result<()> {
     let receipt = b"Plain office receipt";
     let wrapped = cryptff(receipt);
@@ -46,16 +54,21 @@ fn compare(profile: Profile<'_>) -> io::Result<()> {
     let short_footer = b"#@~^DgAAAA==660r1+,D+1+b2Y note";
     let extended = b"#@~^DgAAAA==660r1+,D+1+b2YWAUAAA==^#~@ note";
     let escapes = b"#@~^DgAAAA==r\0@!\r\n@#@$@&@*\x81\xa1Cr\0\0\0";
-    let mut across_chunks = b"#@~^ACAAAA==".to_vec();
-    across_chunks.extend([b'A'; 8192]);
-    across_chunks.extend(b"AAAAAA==^#~@");
+    let footer = b"AAAAAA==^#~@";
+    let across_chunks = script_run(b"ACAAAA==", 8192, footer);
+    let split_escape = script_run(b"9B8AAA==", 8178, b"@!AAAAAA==^#~@");
+    let split_pair = script_run(b"8x8AAA==", 8178, b"\x81\xa1AAAAAA==^#~@");
+    let split_footer = script_run(b"7h8AAA==", 8174, footer);
     let repeated_block = b"wEBwEBEBBEBEwBEBwBEBwwEBBEwBEBBEwwBEBEBwBwwEBwBEwBEBwwEBBwwEBwBE";
-    let large_child = [
-        b"<script>".as_slice(),
-        &repeated_block.repeat(128),
-        b"</script>",
+    let decoded = repeated_block.repeat(128);
+    // Stock handles an escape, a high-byte pair, and a footer within each chunk.
+    let [large_child, escape_child, pair_child, footer_child] = [
+        (8192, b"".as_slice()),
+        (8178, b"\xff"),
+        (8178, b"\x81\xa1AAAAAA==^#~@"),
+        (8174, b"AAAAA"),
     ]
-    .concat();
+    .map(|(length, tail)| [b"<script>", &decoded[..length], tail, b"</script>"].concat());
     profile.scan_with_options(
         Some(MAGIC),
         &[
@@ -64,6 +77,9 @@ fn compare(profile: Profile<'_>) -> io::Result<()> {
             b"<script></script>",
             b"<script>i<\r@\n>\x81\xa1*O</script>",
             &large_child,
+            &escape_child,
+            &pair_child,
+            &footer_child,
         ],
         &[
             ("decoded script beats the outer hash", script, FOUND),
@@ -87,6 +103,9 @@ fn compare(profile: Profile<'_>) -> io::Result<()> {
             ),
             ("escapes, line breaks, and paired bytes", escapes, FOUND),
             ("script spanning 8 KiB chunks", &across_chunks, FOUND),
+            ("escape split between chunks", &split_escape, FOUND),
+            ("high-byte pair split between chunks", &split_pair, FOUND),
+            ("footer split between chunks", &split_footer, FOUND),
         ],
         Some(script),
         OPTIONS,
@@ -101,8 +120,7 @@ fn compare(profile: Profile<'_>) -> io::Result<()> {
             &format!("{OPTIONS}AlertExceedsMax yes\nMaxFiles 1\nMaxScanSize {max_size}\n"),
         )?;
     }
-    let mut crossing_limits = b"#@~^9B8AAA==".to_vec();
-    crossing_limits.extend([b'A'; 8180]);
+    let crossing_limits = script_run(b"9B8AAA==", 8180, b"");
     for (max_size, limit) in [(16388, "MaxScanSize"), (16400, "MaxFileSize")] {
         let expected = format!("Heuristics.Limits.Exceeded.{limit} FOUND");
         profile.scan_with_options(
