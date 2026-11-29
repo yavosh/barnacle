@@ -76,10 +76,6 @@ fn compare(profile: Profile<'_>) -> io::Result<()> {
             b"<script>Office receipt note</script>",
             b"<script></script>",
             b"<script>i<\r@\n>\x81\xa1*O</script>",
-            &large_child,
-            &escape_child,
-            &pair_child,
-            &footer_child,
         ],
         &[
             ("decoded script beats the outer hash", script, FOUND),
@@ -102,14 +98,31 @@ fn compare(profile: Profile<'_>) -> io::Result<()> {
                 profile.miss,
             ),
             ("escapes, line breaks, and paired bytes", escapes, FOUND),
-            ("script spanning 8 KiB chunks", &across_chunks, FOUND),
-            ("escape split between chunks", &split_escape, FOUND),
-            ("high-byte pair split between chunks", &split_pair, FOUND),
-            ("footer split between chunks", &split_footer, FOUND),
         ],
         Some(script),
         OPTIONS,
     )?;
+    for (label, input, child) in [
+        ("script spanning 8 KiB chunks", across_chunks, large_child),
+        ("escape split between chunks", split_escape, escape_child),
+        (
+            "high-byte pair split between chunks",
+            split_pair,
+            pair_child,
+        ),
+        ("footer split between chunks", split_footer, footer_child),
+    ] {
+        profile.scan_with_options(
+            Some(MAGIC),
+            &[&child],
+            &[
+                (label, &input, FOUND),
+                ("empty script differs", b"#@~^AAAAAA==", profile.miss),
+            ],
+            None,
+            OPTIONS,
+        )?;
+    }
     for (max_size, limit) in [(60, "MaxScanSize"), (80, "MaxFiles")] {
         let expected = format!("Heuristics.Limits.Exceeded.{limit} FOUND");
         profile.scan_with_options(
