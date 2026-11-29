@@ -89,7 +89,8 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | Extended patterns, `.ndb` | main, daily | 101,744 active rules compile. Raw object comparisons cover offsets, ranges, and match counts. [Body signature coverage](body-patterns.md) |
 | Logical patterns, `.ldb` | main, daily | Local patterns, counts, and PCRE use scan-object context. Official feed coverage remains open. [#3](https://github.com/yavosh/barnacle/issues/3) |
 | PE section hashes, `.mdb .msb` | main, daily | Local scans check PE32 and PE32+ sections after raw matches and before PE overlay scans and bytecode hooks. The existing `ScanPE` option controls this stage. [Section hash tests](../tests/section_profile.rs) |
-| Container metadata and certificates, `.cdb .crb` | main, daily | Exercise nested object metadata and certificate decisions. [#9](https://github.com/yavosh/barnacle/issues/9) · [#10](https://github.com/yavosh/barnacle/issues/10) |
+| Container metadata, `.cdb` | main, daily | Stock loads 120 ZIP rules and 13 RAR rules after ignores. Paired tests cover ZIP header order, member positions, size ranges, and competing findings. [ZIP metadata tests](../tests/container_metadata_profile.rs) |
+| PE certificates, `.crb` | main, daily | Exercise certificate decisions. [#10](https://github.com/yavosh/barnacle/issues/10) |
 | PE icons, `.idb` | daily | Local icon-group rules use PE resources and preserve rule precedence. [PE icon comparisons](../tests/logical_pe_icons.rs) |
 | URL rules, `.pdb .wdb` | daily | Exercise benign URL fixtures. [#10](https://github.com/yavosh/barnacle/issues/10) |
 | File types and dynamic settings, `.ftm .cfg` | daily | Check type reclassification at each layer and feature selection. [#9](https://github.com/yavosh/barnacle/issues/9) · [#10](https://github.com/yavosh/barnacle/issues/10) |
@@ -104,6 +105,14 @@ Barnacle loads section hashes from the pinned official archives into a separate 
 It skips empty sections and sections larger than 1 GiB, following pinned ClamAV.
 Official-feed scans still return incomplete before matching.
 The section index uses resident memory. Full-daemon memory and throughput qualification remain open.
+
+ZIP metadata matches use the central and local headers before extraction.
+When stock retries in physical ZIP order, Barnacle checks each local header before scanning its member.
+The pinned `.cdb` loader ignores the reserved CRC and Res2 fields. Conditional ignores hash the signature name.
+The pinned Debian build has no UnRAR module, so its RAR rules produce no metadata findings.
+Active rules for other containers or wildcard types return a load error until those metadata events are supported.
+
+[ClamAV 1.4.3 ZIP scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c#L3101-L3257)
 
 ## Object handling coverage
 

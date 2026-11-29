@@ -24,6 +24,7 @@ fn scan_xz(
         options: &options,
         temporary_directory: directory.path(),
         section_hashes: None,
+        metadata: None,
         allowlist: None,
         root_hashes: None,
         allowed: false,

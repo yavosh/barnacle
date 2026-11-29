@@ -266,6 +266,8 @@ fn verified_archives_coexist_with_local_sources() {
     assert_eq!(db.logical.pe_hooks().unwrap().programs.len(), 2);
     assert_eq!(db.logical.pe_hooks().unwrap().unpackers.len(), 6);
     assert_eq!(db.logical.icon_rule_count(), 222);
+    // Stock loads 133 container rules after applying the two pinned ignores.
+    assert_eq!(db.metadata.rule_count(), 133);
     let logical_control = b"local logical snapshot receipt";
     assert_eq!(
         db.logical

@@ -8,6 +8,8 @@ use sha2::Sha256;
 
 pub mod body;
 pub mod bytecode;
+mod container_metadata;
+pub use container_metadata::ContainerMetadata;
 mod feed;
 pub mod index;
 pub mod objects;

@@ -60,7 +60,24 @@ impl<'a> Entry<'a> {
         })
     }
 
-    fn visit(&self, sink: &mut dyn ChildSink) -> io::Result<Handling> {
+    fn visit_counted(
+        &self,
+        sink: &mut dyn ChildSink,
+        unpacked: &mut usize,
+    ) -> io::Result<Handling> {
+        let result = self.visit(sink, true)?;
+        if result == Handling::Complete && !self.compressed.is_empty() && self.flags & 1 == 0 {
+            // The reference counts successful unpacking even for a tiny output.
+            *unpacked += 1;
+            if sink.max_files() != 0 && *unpacked >= sink.max_files() {
+                sink.record_file_limit();
+                return Ok(Handling::Stopped);
+            }
+        }
+        Ok(result)
+    }
+
+    fn visit(&self, sink: &mut dyn ChildSink, track_unpack: bool) -> io::Result<Handling> {
         if self.flags & 0x2000 != 0 {
             return Ok(Handling::Incomplete);
         }
@@ -75,7 +92,16 @@ impl<'a> Entry<'a> {
                 // Stored bytes already reside in the immutable archive. The reference
                 // clips this span at MaxFileSize before checking the scan budget.
                 let len = (self.compressed.len() as u64).min(max_file_size);
-                if len <= 5 || (sink.child_limit().is_some() && sink.recorded_limit().is_some()) {
+                if len <= 5 {
+                    return Ok(Handling::Complete);
+                }
+                if track_unpack && sink.child_limit().is_some() {
+                    if !sink.skip_declared_size(len) {
+                        sink.can_enter_child();
+                    }
+                    return Ok(Handling::Stopped);
+                }
+                if sink.child_limit().is_some() && sink.recorded_limit().is_some() {
                     return Ok(Handling::Complete);
                 }
                 let bytes = &self.compressed[..len as usize];
@@ -90,19 +116,21 @@ impl<'a> Entry<'a> {
             8 => self.scan(
                 ZipOutput::new(DeflateDecoder::new(self.compressed), max_file_size),
                 sink,
+                track_unpack,
             ),
-            9 => self.deflate64(sink),
+            9 => self.deflate64(sink, track_unpack),
             12 => self.scan(
                 ZipOutput::new(bzip2::read::BzDecoder::new(self.compressed), max_file_size),
                 sink,
+                track_unpack,
             ),
             _ => Ok(Handling::Incomplete),
         }
     }
 
-    fn deflate64(&self, sink: &mut dyn ChildSink) -> io::Result<Handling> {
+    fn deflate64(&self, sink: &mut dyn ChildSink, track_unpack: bool) -> io::Result<Handling> {
         let denied = sink.child_limit();
-        if denied.is_some() && sink.recorded_limit().is_some() {
+        if !track_unpack && denied.is_some() && sink.recorded_limit().is_some() {
             return Ok(Handling::Complete);
         }
         let file_limit = sink.max_file_size();
@@ -131,7 +159,11 @@ impl<'a> Entry<'a> {
                     }
                     if denied.is_some() && !count_before_spilling && size > 5 {
                         sink.can_enter_child();
-                        return Ok(Handling::Complete);
+                        return Ok(if track_unpack {
+                            Handling::Incomplete
+                        } else {
+                            Handling::Complete
+                        });
                     }
                     let end = used < block.len() || decoder.finished();
                     if count_before_spilling && size > Snapshot::MEMORY_LIMIT as u64 && !end {
@@ -146,8 +178,15 @@ impl<'a> Entry<'a> {
                 }
             }
             // Stock skips outputs of at most five bytes before entering the child scanner.
-            if size <= 5 || !sink.can_enter_child() {
+            if size <= 5 {
                 return Ok(Handling::Complete);
+            }
+            if !sink.can_enter_child() {
+                return Ok(if track_unpack {
+                    Handling::Stopped
+                } else {
+                    Handling::Complete
+                });
             }
             if let Some(child) = child {
                 return Ok(if sink.visit_snapshot(child, None, Some(self.name))? {
@@ -162,12 +201,17 @@ impl<'a> Entry<'a> {
         }
     }
 
-    fn scan(&self, reader: impl Read, sink: &mut dyn ChildSink) -> io::Result<Handling> {
+    fn scan(
+        &self,
+        reader: impl Read,
+        sink: &mut dyn ChildSink,
+        track_unpack: bool,
+    ) -> io::Result<Handling> {
         let remaining = sink.remaining();
         // When a child cannot enter, check its actual expanded size before recording
         // count or recursion. Stock ignores outputs of at most five bytes.
         let denied = sink.child_limit().is_some();
-        if denied && sink.recorded_limit().is_some() {
+        if !track_unpack && denied && sink.recorded_limit().is_some() {
             return Ok(Handling::Complete);
         }
         if denied || remaining < 5 {
@@ -193,6 +237,14 @@ impl<'a> Entry<'a> {
                     return Ok(Handling::Stopped);
                 }
                 sink.can_enter_child();
+                if track_unpack {
+                    // A bounded probe can stop before the decoder reports its final status.
+                    return Ok(if stream.limit() == 0 {
+                        Handling::Incomplete
+                    } else {
+                        Handling::Stopped
+                    });
+                }
             }
             return Ok(Handling::Complete);
         }
@@ -354,13 +406,84 @@ fn locate(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Option<Directory
     Ok(None)
 }
 
+fn metadata_name(bytes: &[u8], length: u16) -> Option<&[u8]> {
+    let len = usize::from(length);
+    if bytes.len() <= len {
+        return None;
+    }
+    let prefix = &bytes[..len.min(255)];
+    Some(prefix.split(|&b| b == 0).next().unwrap())
+}
+
+enum MetadataEntry {
+    Stopped,
+    Skipped,
+    Catalogued,
+}
+
+fn local_metadata(
+    bytes: &[u8],
+    position: usize,
+    central_size: Option<u32>,
+    sink: &mut dyn ChildSink,
+) -> io::Result<MetadataEntry> {
+    let Some((head, rest)) = bytes.split_at_checked(30) else {
+        return Ok(MetadataEntry::Skipped);
+    };
+    if !head.starts_with(LOCAL) {
+        return Ok(MetadataEntry::Skipped);
+    }
+    let name_len = u16_at(head, 26);
+    let Some(name) = metadata_name(rest, name_len) else {
+        return Ok(MetadataEntry::Skipped);
+    };
+    let flags = u16_at(head, 6);
+    let compressed = u32_at(head, 18);
+    if sink.zip_metadata(crate::container_metadata::Member {
+        name,
+        compressed,
+        expanded: u32_at(head, 22),
+        encrypted: flags & 1 != 0,
+        position,
+    })? {
+        return Ok(MetadataEntry::Stopped);
+    }
+    // The catalogue charges MaxFiles for nonempty data spans inside this map.
+    let compressed = if flags & 8 != 0 {
+        central_size.unwrap_or(0)
+    } else {
+        compressed
+    };
+    let data_start = usize::from(name_len) + usize::from(u16_at(head, 28));
+    Ok(
+        if flags & 0x2000 == 0
+            && compressed != 0
+            && rest
+                .get(data_start..)
+                .is_some_and(|data| compressed as usize <= data.len())
+        {
+            MetadataEntry::Catalogued
+        } else {
+            MetadataEntry::Skipped
+        },
+    )
+}
+
 pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
+    if sink.has_zip_metadata()
+        && matches!(
+            local_metadata(bytes, 0, None, sink)?,
+            MetadataEntry::Stopped
+        )
+    {
+        return Ok(Handling::Stopped);
+    }
     if bytes.len() < 30 || u16_at(bytes, 6) & 8 != 0 {
         // The embedded reader has no central directory for data-descriptor sizes.
         return Ok(Handling::Complete);
     }
     match Entry::parse(bytes, (0, 0)) {
-        Some(member) => member.visit(sink),
+        Some(member) => member.visit(sink, false),
         None => Ok(Handling::Incomplete),
     }
 }
@@ -377,14 +500,48 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
         // and sizes so each filename and member body still borrows the source object.
         let mut records = Vec::new();
         let max_files = sink.max_files();
+        let metadata = sink.has_zip_metadata();
         let mut visited = 0;
-        while visited < count && (max_files == 0 || records.len() < max_files) {
+        let mut catalogued = 0;
+        while (visited < count || metadata && directory.starts_with(CENTRAL))
+            && (max_files == 0 || catalogued < max_files)
+        {
             visited += 1;
             sink.check()?;
             let Some((head, rest)) = directory.split_at_checked(46) else {
                 return Ok(Handling::Incomplete);
             };
-            if &head[..4] != CENTRAL || u16_at(head, 34) != 0 {
+            if &head[..4] != CENTRAL {
+                return Ok(Handling::Incomplete);
+            }
+            let sizes = (u32_at(head, 20), u32_at(head, 24));
+            let offset = u32_at(head, 42);
+            let mut valid_record = !metadata;
+            if metadata {
+                let Some(name) = metadata_name(rest, u16_at(head, 28)) else {
+                    return Ok(Handling::Incomplete);
+                };
+                if sink.zip_metadata(crate::container_metadata::Member {
+                    name,
+                    compressed: sizes.0,
+                    expanded: sizes.1,
+                    encrypted: u16_at(head, 8) & 1 != 0,
+                    position: visited,
+                })? {
+                    return Ok(Handling::Stopped);
+                }
+                if let Some(local) = bytes.get(offset as usize..) {
+                    match local_metadata(local, visited, Some(sizes.0), sink)? {
+                        MetadataEntry::Stopped => return Ok(Handling::Stopped),
+                        MetadataEntry::Catalogued => {
+                            catalogued += 1;
+                            valid_record = true;
+                        }
+                        MetadataEntry::Skipped => (),
+                    }
+                }
+            }
+            if u16_at(head, 34) != 0 {
                 return Ok(Handling::Incomplete);
             }
             let fields: usize = [28, 30, 32]
@@ -395,8 +552,10 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
                 return Ok(Handling::Incomplete);
             };
             directory = next;
-            let offset = u32_at(head, 42);
-            let sizes = (u32_at(head, 20), u32_at(head, 24));
+            // Metadata follows physical headers. Extraction retains its declared count bound.
+            if !valid_record || visited > count || (max_files != 0 && records.len() >= max_files) {
+                continue;
+            }
             if zip64_end.is_some() || (max_files != 0 && count >= max_files) {
                 // Empty compressed spans and ZIP64 sentinels consume no directory slot.
                 if zip64_end.is_some() && offset == u32::MAX {
@@ -418,19 +577,26 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
                 }
             }
             records.push((offset, sizes));
+            if !metadata {
+                catalogued = records.len();
+            }
         }
         // Stock records the directory cap before trying the collected members.
-        if max_files != 0 && records.len() == max_files {
+        if max_files != 0 && catalogued == max_files {
             sink.record_file_limit();
         }
-        if visited == count
-            && !directory.starts_with(END)
-            && zip64_end != Some(bytes.len() - directory.len())
+        if visited > count
+            || (visited == count
+                && !directory.starts_with(END)
+                && zip64_end != Some(bytes.len() - directory.len()))
         {
             return Ok(Handling::Incomplete);
         }
         records.sort_unstable();
         records.dedup();
+        let attempted = records.len();
+        let track_unpack = metadata && attempted >= 4;
+        let mut unpacked = 0;
         let mut last_end = 0;
         for (offset, sizes) in records {
             sink.check()?;
@@ -445,14 +611,55 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
                 return Ok(Handling::Incomplete);
             }
             last_end = offset + entry.consumed;
-            match entry.visit(sink)? {
+            let status = if track_unpack {
+                entry.visit_counted(sink, &mut unpacked)?
+            } else {
+                entry.visit(sink, false)?
+            };
+            match status {
                 Handling::Complete => {}
-                Handling::Stopped => break,
+                Handling::Stopped => return Ok(Handling::Complete),
                 other => return Ok(other),
             }
+        }
+        if track_unpack && unpacked != 0 && unpacked <= attempted / 4 {
+            return retry_local(bytes, unpacked, sink);
         }
     }
     // In 1.4.3 the local-header retry requires a previously extracted directory entry.
     // An archive missing its entire directory therefore produces no child.
+    Ok(Handling::Complete)
+}
+
+fn retry_local(
+    mut bytes: &[u8],
+    mut unpacked: usize,
+    sink: &mut dyn ChildSink,
+) -> io::Result<Handling> {
+    let mut position = 1;
+    while bytes.starts_with(LOCAL) {
+        sink.check()?;
+        if matches!(
+            local_metadata(bytes, position, None, sink)?,
+            MetadataEntry::Stopped
+        ) {
+            return Ok(Handling::Stopped);
+        }
+        let Some(head) = bytes.get(..30) else { break };
+        if u16_at(head, 6) & (8 | 0x2000) != 0 {
+            // Stock checks the filename before stopping at masked or descriptor-only headers.
+            break;
+        }
+        let Some(entry) = Entry::parse(bytes, (0, 0)) else {
+            return Ok(Handling::Incomplete);
+        };
+        match entry.visit_counted(sink, &mut unpacked)? {
+            Handling::Complete => (),
+            Handling::Stopped => return Ok(Handling::Complete),
+            other => return Ok(other),
+        }
+        bytes = &bytes[entry.consumed..];
+        position += 1;
+    }
     Ok(Handling::Complete)
 }
