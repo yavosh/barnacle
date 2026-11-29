@@ -447,7 +447,8 @@ impl Generation {
             return Ok(self.limit_result(Limit::MaxFileSize, None));
         }
         if size > self.scan_limit {
-            if self.objects.alert_exceeds_max
+            if !self.partial_only
+                && self.objects.alert_exceeds_max
                 && hashes
                     .as_ref()
                     .is_some_and(|h| self.allowlist.matches_hashes(h))

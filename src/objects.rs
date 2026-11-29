@@ -235,6 +235,8 @@ pub struct LogicalStep<'a> {
 }
 
 impl LogicalStep<'_> {
+    /// An allowlisted map suppresses known findings. Matchers must still run handlers
+    /// and bytecode and propagate errors.
     pub fn suppressed(&self) -> bool {
         self.allowed
     }
@@ -486,7 +488,9 @@ pub struct ScanRules<'a> {
     pub pdf_hooks: Option<PdfHooks<'a>>,
     pub pe_hooks: Option<PeHooks<'a>>,
     pub section_hashes: Option<&'a Index>,
+    /// Suppress findings for matching file maps and their descendants.
     pub allowlist: Option<&'a FileAllowlist>,
+    /// Optional precomputed digests of the exact root bytes passed to `scan_with_rules`.
     pub root_hashes: Option<&'a FileHashes>,
 }
 
@@ -884,7 +888,9 @@ impl Traversal<'_> {
                 let hash: [u8; 16] = md5.finalize().into();
                 for (name, kind) in rules {
                     if self.last_handler_hash == hash {
-                        if let Some(name) = name.map_err(unsupported)? {
+                        if let Some(name) = name.map_err(unsupported)?
+                            && !self.allowed
+                        {
                             self.stopped = Some(Verdict::Found(name));
                             return Ok(MatchFlow::Done);
                         }
@@ -906,10 +912,14 @@ impl Traversal<'_> {
                         return Ok(MatchFlow::Done);
                     }
                 }
-                self.stopped = finding.map_err(unsupported)?.map(Verdict::Found);
+                self.stopped = finding
+                    .map_err(unsupported)?
+                    .filter(|_| !self.allowed)
+                    .map(Verdict::Found);
                 return Ok(MatchFlow::Handlers);
             }
             Verdict::Miss => (),
+            Verdict::Found(_) if self.allowed => (),
             other => self.stopped = Some(other),
         }
         Ok(MatchFlow::Done)

@@ -215,6 +215,10 @@ fn verified_archives_coexist_with_local_sources() {
     }
     let bytes = b"local mixed generation";
     f.write("local.hdb", rule(bytes, "Mixed"));
+    let oversized = b"warehouse receipt\n".repeat(96);
+    f.write("local.fp", rule(&oversized, "Receipt"));
+    f.config.objects.max_scan_size = 1024;
+    f.config.objects.alert_exceeds_max = true;
     f.write(
         "local.ndb",
         "MixedBody:0:*:6c6f63616c206d697865642067656e65726174696f6e\n",
@@ -224,6 +228,9 @@ fn verified_archives_coexist_with_local_sources() {
         "MixedLogical;Target:0;0;6c6f63616c206c6f676963616c20736e617073686f742072656365697074\n",
     );
     let mut db = Generation::load(&f.config).unwrap();
+    let limit = db.scan(oversized.as_slice()).unwrap().unwrap();
+    assert_eq!(limit.name, Limit::MaxScanSize.signature());
+    assert!(limit.hashes.is_none());
     assert!(db.version().starts_with("ClamAV 1.4.3/28187/"));
     let local = hash_reader(&bytes[..])
         .unwrap()
@@ -304,7 +311,16 @@ fn verified_archives_coexist_with_local_sources() {
     }
     drop(db);
     f.config.bytecode = false;
+    f.config.extended_detection_info = true;
     let disabled = Generation::load(&f.config).unwrap();
+    let limit = disabled.scan(oversized.as_slice()).unwrap().unwrap();
+    assert_eq!(limit.name, Limit::MaxScanSize.signature());
+    let hashes = limit.hashes.unwrap();
+    assert_eq!(hashes.size, oversized.len() as u64);
+    assert_eq!(
+        hashes.md5_hex(),
+        hash_reader(oversized.as_slice()).unwrap().md5_hex()
+    );
     assert_eq!(disabled.logical.rule_count(), 312_304);
     assert!(disabled.logical.pdf_hooks().is_none());
     assert!(disabled.logical.pe_hooks().is_none());
