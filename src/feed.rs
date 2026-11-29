@@ -160,7 +160,7 @@ fn decode_hex(hex: &str, out: &mut [u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn decimal(field: &str, label: &str) -> io::Result<u32> {
+pub(crate) fn decimal(field: &str, label: &str) -> io::Result<u32> {
     if !field.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid(format!("invalid {label}")));
     }
@@ -390,7 +390,7 @@ impl Feed {
     }
 }
 
-fn read_database(
+pub(crate) fn read_database(
     path: &Path,
     require_nonempty: bool,
     mut record: impl FnMut(&str, &mut FileInventory) -> io::Result<()>,

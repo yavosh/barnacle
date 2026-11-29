@@ -67,6 +67,9 @@ pub struct PeHooks<'a> {
 }
 
 trait ChildSink {
+    fn has_zip_metadata(&self) -> bool;
+    fn zip_metadata(&mut self, member: crate::container_metadata::Member<'_>) -> io::Result<bool>;
+
     /// Visit one child synchronously. A true return stops traversal in this handler.
     fn child(
         &mut self,
@@ -393,6 +396,7 @@ struct Traversal<'a> {
     temporary_directory: &'a Path,
     section_hashes: Option<&'a Index>,
     allowlist: Option<&'a FileAllowlist>,
+    metadata: Option<&'a crate::ContainerMetadata>,
     root_hashes: Option<&'a FileHashes>,
     allowed: bool,
     parents: Vec<Layer>,
@@ -475,6 +479,7 @@ pub fn scan_with_hooks(
             pdf_hooks,
             pe_hooks,
             section_hashes: None,
+            metadata: None,
             allowlist: None,
             root_hashes: None,
         },
@@ -488,6 +493,7 @@ pub struct ScanRules<'a> {
     pub pdf_hooks: Option<PdfHooks<'a>>,
     pub pe_hooks: Option<PeHooks<'a>>,
     pub section_hashes: Option<&'a Index>,
+    pub metadata: Option<&'a crate::ContainerMetadata>,
     /// Suppress findings for matching file maps and their descendants.
     pub allowlist: Option<&'a FileAllowlist>,
     /// Optional precomputed digests of the exact root bytes passed to `scan_with_rules`.
@@ -506,6 +512,7 @@ pub fn scan_with_rules(
         options,
         temporary_directory,
         section_hashes: rules.section_hashes,
+        metadata: rules.metadata,
         allowlist: rules.allowlist,
         root_hashes: rules.root_hashes,
         allowed: false,
@@ -1014,6 +1021,39 @@ impl Traversal<'_> {
 }
 
 impl ChildSink for Traversal<'_> {
+    fn has_zip_metadata(&self) -> bool {
+        !self.allowed
+            && self.metadata.is_some_and(crate::ContainerMetadata::has_zip)
+            && self
+                .parents
+                .last()
+                .is_some_and(|parent| parent.file_type == "CL_TYPE_ZIP")
+    }
+
+    fn zip_metadata(&mut self, member: crate::container_metadata::Member<'_>) -> io::Result<bool> {
+        let metadata = self.metadata.expect("ZIP metadata is enabled");
+        let size = self.parents.last().expect("active ZIP map").size;
+        for (index, rule) in metadata.zip_rules().enumerate() {
+            if index % 32 == 0 {
+                (self.check)()?;
+            }
+            let Some(name) = rule.match_name(size, &member) else {
+                continue;
+            };
+            if name.starts_with("PUA.")
+                || name.starts_with("Heuristics.")
+                || name.starts_with("BC.Heuristics.")
+            {
+                if self.report_heuristic(name) {
+                    return Ok(true);
+                }
+            } else {
+                self.stopped = Some(Verdict::Found(name.to_owned()));
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     fn pdf_hooks_enabled(&self) -> bool {
         self.pdf_hooks
             .is_some_and(|hooks| !hooks.programs.is_empty())

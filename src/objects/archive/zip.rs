@@ -354,7 +354,78 @@ fn locate(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Option<Directory
     Ok(None)
 }
 
+fn metadata_name(bytes: &[u8], length: u16) -> Option<&[u8]> {
+    let len = usize::from(length);
+    if bytes.len() <= len {
+        return None;
+    }
+    let prefix = &bytes[..len.min(255)];
+    Some(prefix.split(|&b| b == 0).next().unwrap())
+}
+
+enum MetadataEntry {
+    Stopped,
+    Skipped,
+    Catalogued,
+}
+
+fn local_metadata(
+    bytes: &[u8],
+    position: usize,
+    central_size: Option<u32>,
+    sink: &mut dyn ChildSink,
+) -> io::Result<MetadataEntry> {
+    let Some((head, rest)) = bytes.split_at_checked(30) else {
+        return Ok(MetadataEntry::Skipped);
+    };
+    if !head.starts_with(LOCAL) {
+        return Ok(MetadataEntry::Skipped);
+    }
+    let name_len = u16_at(head, 26);
+    let Some(name) = metadata_name(rest, name_len) else {
+        return Ok(MetadataEntry::Skipped);
+    };
+    let flags = u16_at(head, 6);
+    let compressed = u32_at(head, 18);
+    if sink.zip_metadata(crate::container_metadata::Member {
+        name,
+        compressed,
+        expanded: u32_at(head, 22),
+        encrypted: flags & 1 != 0,
+        position,
+    })? {
+        return Ok(MetadataEntry::Stopped);
+    }
+    // The catalogue charges MaxFiles for nonempty data spans inside this map.
+    let compressed = if flags & 8 != 0 {
+        central_size.unwrap_or(0)
+    } else {
+        compressed
+    };
+    let data_start = usize::from(name_len) + usize::from(u16_at(head, 28));
+    Ok(
+        if flags & 0x2000 == 0
+            && compressed != 0
+            && rest
+                .get(data_start..)
+                .is_some_and(|data| compressed as usize <= data.len())
+        {
+            MetadataEntry::Catalogued
+        } else {
+            MetadataEntry::Skipped
+        },
+    )
+}
+
 pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
+    if sink.has_zip_metadata()
+        && matches!(
+            local_metadata(bytes, 0, None, sink)?,
+            MetadataEntry::Stopped
+        )
+    {
+        return Ok(Handling::Stopped);
+    }
     if bytes.len() < 30 || u16_at(bytes, 6) & 8 != 0 {
         // The embedded reader has no central directory for data-descriptor sizes.
         return Ok(Handling::Complete);
@@ -377,14 +448,44 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
         // and sizes so each filename and member body still borrows the source object.
         let mut records = Vec::new();
         let max_files = sink.max_files();
+        let metadata = sink.has_zip_metadata();
         let mut visited = 0;
-        while visited < count && (max_files == 0 || records.len() < max_files) {
+        let mut catalogued = 0;
+        while (visited < count || metadata && directory.starts_with(CENTRAL))
+            && (max_files == 0 || catalogued < max_files)
+        {
             visited += 1;
             sink.check()?;
             let Some((head, rest)) = directory.split_at_checked(46) else {
                 return Ok(Handling::Incomplete);
             };
-            if &head[..4] != CENTRAL || u16_at(head, 34) != 0 {
+            if &head[..4] != CENTRAL {
+                return Ok(Handling::Incomplete);
+            }
+            let sizes = (u32_at(head, 20), u32_at(head, 24));
+            let offset = u32_at(head, 42);
+            if metadata {
+                let Some(name) = metadata_name(rest, u16_at(head, 28)) else {
+                    return Ok(Handling::Incomplete);
+                };
+                if sink.zip_metadata(crate::container_metadata::Member {
+                    name,
+                    compressed: sizes.0,
+                    expanded: sizes.1,
+                    encrypted: u16_at(head, 8) & 1 != 0,
+                    position: visited,
+                })? {
+                    return Ok(Handling::Stopped);
+                }
+                if let Some(local) = bytes.get(offset as usize..) {
+                    match local_metadata(local, visited, Some(sizes.0), sink)? {
+                        MetadataEntry::Stopped => return Ok(Handling::Stopped),
+                        MetadataEntry::Catalogued => catalogued += 1,
+                        MetadataEntry::Skipped => (),
+                    }
+                }
+            }
+            if u16_at(head, 34) != 0 {
                 return Ok(Handling::Incomplete);
             }
             let fields: usize = [28, 30, 32]
@@ -395,8 +496,10 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
                 return Ok(Handling::Incomplete);
             };
             directory = next;
-            let offset = u32_at(head, 42);
-            let sizes = (u32_at(head, 20), u32_at(head, 24));
+            // Metadata follows physical headers. Extraction retains its declared count bound.
+            if visited > count || (max_files != 0 && records.len() >= max_files) {
+                continue;
+            }
             if zip64_end.is_some() || (max_files != 0 && count >= max_files) {
                 // Empty compressed spans and ZIP64 sentinels consume no directory slot.
                 if zip64_end.is_some() && offset == u32::MAX {
@@ -418,14 +521,18 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
                 }
             }
             records.push((offset, sizes));
+            if !metadata {
+                catalogued = records.len();
+            }
         }
         // Stock records the directory cap before trying the collected members.
-        if max_files != 0 && records.len() == max_files {
+        if max_files != 0 && catalogued == max_files {
             sink.record_file_limit();
         }
-        if visited == count
-            && !directory.starts_with(END)
-            && zip64_end != Some(bytes.len() - directory.len())
+        if visited > count
+            || (visited == count
+                && !directory.starts_with(END)
+                && zip64_end != Some(bytes.len() - directory.len()))
         {
             return Ok(Handling::Incomplete);
         }

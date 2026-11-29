@@ -7,7 +7,9 @@ use barnacle::body::{BodyIndex, LogicalIndex};
 use barnacle::bytecode::MAX_MEMBER_BYTES;
 use barnacle::index::{self, Index};
 use barnacle::objects::{self, Limit, Options, Snapshot, Verdict};
-use barnacle::{Feed, FileAllowlist, FileHashes, IgnoreSet, PINNED_FLEVEL, hash_reader};
+use barnacle::{
+    ContainerMetadata, Feed, FileAllowlist, FileHashes, IgnoreSet, PINNED_FLEVEL, hash_reader,
+};
 use nix::libc;
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -173,6 +175,7 @@ pub(super) struct Generation {
     index: Index,
     section_hashes: Option<Index>,
     allowlist: FileAllowlist,
+    metadata: ContainerMetadata,
     body: BodyIndex,
     logical: LogicalIndex,
     temporary_directory: PathBuf,
@@ -269,7 +272,7 @@ impl Generation {
                     paths.push((output, false));
                 }
                 "hdb" | "hsb" | "ndb" | "ndu" | "ldb" | "ldu" | "ign" | "ign2" | "fp" | "sfp"
-                | "idb" | "mdb" | "msb" => {
+                | "idb" | "mdb" | "msb" | "cdb" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
@@ -283,12 +286,14 @@ impl Generation {
         let mut hash_paths = Vec::new();
         let mut section_paths = Vec::new();
         let mut allowlist_paths = Vec::new();
+        let mut metadata_paths = Vec::new();
         let mut icon_paths = Vec::new();
         for (path, official) in &paths {
             let group = match extension(path).as_str() {
                 "ndb" | "ndu" => &mut body_paths,
                 "ldb" | "ldu" | "cbc" => &mut logical_paths,
                 "mdb" | "msb" => &mut section_paths,
+                "cdb" => &mut metadata_paths,
                 "fp" | "sfp" if !official => {
                     allowlist_paths.push(path.as_path());
                     continue;
@@ -307,6 +312,7 @@ impl Generation {
                 || !logical_paths.is_empty()
                 || !icon_paths.is_empty()
                 || !section_paths.is_empty()
+                || !metadata_paths.is_empty()
                 || !allowlist_paths.is_empty())
         {
             (Feed::default(), IgnoreSet::default())
@@ -315,6 +321,7 @@ impl Generation {
         };
         let partial_only = has_cvd || feed.inventory.iter().any(|i| i.outside_matcher > 0);
         let has_hash_rules = !feed.rules.is_empty();
+        let metadata = ContainerMetadata::load(&metadata_paths, PINNED_FLEVEL, &ignores)?;
         let allowlist = FileAllowlist::load(&allowlist_paths, PINNED_FLEVEL, &ignores)?;
         let needs_hashes = (!partial_only && has_hash_rules)
             || config.extended_detection_info
@@ -384,6 +391,7 @@ impl Generation {
             index,
             section_hashes,
             allowlist,
+            metadata,
             body,
             logical,
             temporary_directory: config.temporary_directory.clone(),
@@ -481,6 +489,7 @@ impl Generation {
                     pdf_hooks: self.logical.pdf_hooks(),
                     pe_hooks: self.logical.pe_hooks(),
                     section_hashes: self.section_hashes.as_ref(),
+                    metadata: Some(&self.metadata),
                     allowlist: (!self.allowlist.is_empty()).then_some(&self.allowlist),
                     root_hashes: hashes.as_ref(),
                 },
