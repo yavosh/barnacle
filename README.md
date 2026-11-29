@@ -12,7 +12,7 @@ Use stock `clamd` for production scan verdicts while the gaps below remain. [Bod
 
 | Area | Remaining work | Tracking |
 | --- | --- | --- |
-| Official signature databases | Barnacle reports incomplete coverage with the pinned official databases. Finish file typing from CVD archives, URL rules, Authenticode rules, and PUA coverage. | [Auxiliary signatures and precedence](https://github.com/yavosh/barnacle/issues/10) |
+| Official signature databases | Barnacle loads file type rules from the verified daily archive. Official-feed scans still report incomplete coverage. URL rules, Authenticode rules, and PUA coverage remain open. | [Auxiliary signatures and precedence](https://github.com/yavosh/barnacle/issues/10) |
 | Logical signatures, bytecode, and heuristics | Verify the remaining logical rules, bytecode hooks, and heuristic outcomes against the pinned ClamAV feed. | [Logical signatures](https://github.com/yavosh/barnacle/issues/3) · [Bytecode and heuristics](https://github.com/yavosh/barnacle/issues/4) |
 | Executable unpacking | Test more UPX releases and compiler outputs. Match stock handling of unusual UPX streams and add the remaining PE unpackers. | [UPX releases](https://github.com/yavosh/barnacle/issues/24) · [Compiler coverage](https://github.com/yavosh/barnacle/issues/25) · [Other unpackers](https://github.com/yavosh/barnacle/issues/26) · [UPX stream handling](https://github.com/yavosh/barnacle/issues/27) |
 | Database updates | Qualify CVD and CLD reloads, rollback, and generation isolation during concurrent scans. | [Database generation updates](https://github.com/yavosh/barnacle/issues/11) |

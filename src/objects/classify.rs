@@ -20,6 +20,8 @@ pub(super) enum Parser {
     Mail,
     Tnef,
     Uuencoded,
+    CryptFf,
+    ScriptEncoded,
     Html { big_endian: bool },
     Utf16Html,
     Pdf,
@@ -115,6 +117,16 @@ impl FileType {
         }
         if bytes.starts_with(b"RIFF") || bytes.starts_with(b"RIFX") {
             return Ok(Self::generic(bytes, "CL_TYPE_RIFF", Parser::Raw));
+        }
+        if bytes.starts_with(super::cryptff::MAGIC) {
+            return Ok(Self::generic(bytes, "CL_TYPE_CRYPTFF", Parser::CryptFf));
+        }
+        if bytes.starts_with(text::SCRIPT_ENCODED_MAGIC) {
+            return Ok(Self::generic(
+                bytes,
+                "CL_TYPE_SCRENC",
+                Parser::ScriptEncoded,
+            ));
         }
         if let Some(layout) = iso::Layout::recognize(bytes) {
             return Ok(Self::generic(
@@ -354,6 +366,8 @@ impl Parser {
                 text::before_raw(self, bytes, sink)
             }
             Self::Uuencoded => text::before_raw(self, bytes, sink),
+            Self::CryptFf => super::cryptff::extract(bytes, sink),
+            Self::ScriptEncoded => text::script_encoded(bytes, sink),
             Self::Script if options.scan_normalized_script => text::script(bytes, sink),
             // These formats use the ordinary raw matcher after any enabled parser.
             Self::Archive

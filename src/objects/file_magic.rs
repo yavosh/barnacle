@@ -71,12 +71,21 @@ impl Destination {
             | "CL_TYPE_ISO9660"
             | "CL_TYPE_UDF"
             | "CL_TYPE_DMG"
+            | "CL_TYPE_LNK"
+            | "CL_TYPE_PS"
             | "CL_TYPE_RIFF" => (Target::Generic, Parser::Raw),
             "CL_TYPE_JAVA" => (Target::Java, Parser::Raw),
+            "CL_TYPE_INTERNAL" => (Target::Internal, Parser::Raw),
             "CL_TYPE_GRAPHICS" | "CL_TYPE_GIF" | "CL_TYPE_PNG" | "CL_TYPE_JPEG"
             | "CL_TYPE_TIFF" => (Target::Graphics, Parser::Image),
             "CL_TYPE_MACHO_UNIBIN" => (Target::MachO, Parser::UniversalMachO),
-            "CL_TYPE_SIS" | "CL_TYPE_LHA_LZH" => (Target::Generic, Parser::TypedArchive(name)),
+            "CL_TYPE_MACHO" => (Target::MachO, Parser::ThinMachO),
+            "CL_TYPE_ELF" => (Target::Elf, Parser::Elf { has_layout: false }),
+            "CL_TYPE_SIS" | "CL_TYPE_LHA_LZH" | "CL_TYPE_ALZ" | "CL_TYPE_XAR" | "CL_TYPE_BZ"
+            | "CL_TYPE_MSCHM" | "CL_TYPE_EGG" | "CL_TYPE_ARJ" | "CL_TYPE_GZ" | "CL_TYPE_7Z"
+            | "CL_TYPE_CPIO_NEWC" | "CL_TYPE_CPIO_OLD" | "CL_TYPE_CPIO_ODC"
+            | "CL_TYPE_CPIO_CRC" | "CL_TYPE_RAR" | "CL_TYPE_MSCAB" | "CL_TYPE_BINHEX"
+            | "CL_TYPE_MSSZDD" | "CL_TYPE_XZ" => (Target::Generic, Parser::TypedArchive(name)),
             "CL_TYPE_NULSFT" => (Target::Generic, Parser::Nsis),
             "CL_TYPE_AUTOIT" => (Target::Generic, Parser::AutoIt),
             "CL_TYPE_ZIP" | "CL_TYPE_OOXML_WORD" | "CL_TYPE_OOXML_PPT" | "CL_TYPE_OOXML_XL"
@@ -87,10 +96,15 @@ impl Destination {
             "CL_TYPE_PDF" => (Target::Pdf, Parser::Pdf),
             "CL_TYPE_MSEXE" => (Target::Pe, Parser::Pe),
             "CL_TYPE_MSOLE2" => (Target::Ole2, Parser::Ole2),
+            "CL_TYPE_HWPOLE2" => (Target::Generic, Parser::HwpOle2),
+            "CL_TYPE_HWP3" => (Target::Generic, Parser::Hwp3),
+            "CL_TYPE_ONENOTE" => (Target::Generic, Parser::OneNote),
             "CL_TYPE_SWF" => (Target::Flash, Parser::Swf),
             "CL_TYPE_RTF" => (Target::Generic, Parser::Rtf),
             "CL_TYPE_TNEF" => (Target::Generic, Parser::Tnef),
             "CL_TYPE_UUENCODED" => (Target::Generic, Parser::Uuencoded),
+            "CL_TYPE_CRYPTFF" => (Target::Generic, Parser::CryptFf),
+            "CL_TYPE_SCRENC" => (Target::Generic, Parser::ScriptEncoded),
             "CL_TYPE_MAIL" => (Target::Mail, Parser::Mail),
             "CL_TYPE_MHTML" => (Target::Generic, Parser::Mail),
             "CL_TYPE_SCRIPT" => (Target::Generic, Parser::Script),
@@ -121,14 +135,18 @@ impl Destination {
     }
 
     fn classify(self, bytes: &[u8]) -> FileType {
-        let parser = if self.parser == Parser::UniversalMachO && !super::macho::recognized(bytes) {
-            Parser::Raw
-        } else {
-            self.parser
+        let context = ObjectContext::typed(self.target, bytes);
+        let parser = match self.parser {
+            Parser::UniversalMachO if !super::macho::recognized(bytes) => Parser::Raw,
+            Parser::ThinMachO if !context.has_executable_layout() => Parser::None,
+            Parser::Elf { .. } => Parser::Elf {
+                has_layout: context.has_executable_layout(),
+            },
+            parser => parser,
         };
         FileType {
             name: self.name,
-            context: ObjectContext::typed(self.target, bytes),
+            context,
             parser,
         }
     }
@@ -175,13 +193,18 @@ impl FileMagic {
         if !(6..=8).contains(&fields.len()) {
             return Err(invalid("expected 6 to 8 file type fields"));
         }
+        // The pinned loader reads an empty version field as zero.
+        let level = |value: &str, label: &str| match value {
+            "" => Ok(0),
+            _ => decimal(value, label),
+        };
         if let Some(min) = fields.get(6)
-            && decimal(min, "minimum functionality level")? > flevel
+            && level(min, "minimum functionality level")? > flevel
         {
             return Ok(());
         }
         if let Some(max) = fields.get(7)
-            && decimal(max, "maximum functionality level")? < flevel
+            && level(max, "maximum functionality level")? < flevel
         {
             return Ok(());
         }

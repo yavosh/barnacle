@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::ffi::CStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -239,7 +239,9 @@ impl Generation {
         if config.detect_pua && has_cvd {
             return Err(invalid("PUA database matching is unsupported"));
         }
-        let temp = tempfile::tempdir_in(&config.temporary_directory)?;
+        let temp = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&config.temporary_directory)?;
         let local_dir = temp.path().join("local");
         fs::create_dir(&local_dir)?;
         let mut paths = Vec::new();
@@ -296,7 +298,7 @@ impl Generation {
                 "ldb" | "ldu" | "cbc" => &mut logical_paths,
                 "mdb" | "msb" => &mut section_paths,
                 "cdb" => &mut metadata_paths,
-                "ftm" if !official => {
+                "ftm" => {
                     magic_paths.push(path.as_path());
                     continue;
                 }

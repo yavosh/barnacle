@@ -7,7 +7,9 @@ use std::path::Path;
 mod attachments;
 mod html;
 mod mail;
+mod screnc;
 pub(super) use mail::{SavedLetters, base64_reader, valid_base64};
+pub(super) use screnc::{MAGIC as SCRIPT_ENCODED_MAGIC, extract as script_encoded};
 
 fn text_byte(b: u8) -> bool {
     matches!(b, 7..=10 | 12 | 13 | 27 | 0x20..=0x7e | 0x80..=0xff)

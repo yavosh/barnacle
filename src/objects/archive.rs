@@ -78,18 +78,11 @@ pub(super) fn file_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.get(257..262) == Some(b"ustar") {
         return Some("CL_TYPE_POSIX_TAR");
     }
-    match bytes {
-        [b'0', b'7', b'0', b'7', b'0', b'1', ..] => Some("CL_TYPE_CPIO_NEWC"),
-        [b'0', b'7', b'0', b'7', b'0', b'2', ..] => Some("CL_TYPE_CPIO_CRC"),
-        [b'0', b'7', b'0', b'7', b'0', b'7', ..] => Some("CL_TYPE_CPIO_ODC"),
-        [0x71, 0xc7, ..] | [0xc7, 0x71, ..] => Some("CL_TYPE_CPIO_OLD"),
-        _ if bytes.get(..512).is_some_and(|h| tar_checksum(h, false))
-            && !super::text::plain(bytes) =>
-        {
-            Some("CL_TYPE_OLD_TAR")
-        }
-        _ => None,
+    if let Some(kind) = cpio::file_type(bytes) {
+        return Some(kind);
     }
+    (bytes.get(..512).is_some_and(|h| tar_checksum(h, false)) && !super::text::plain(bytes))
+        .then_some("CL_TYPE_OLD_TAR")
 }
 
 pub(super) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
@@ -127,7 +120,7 @@ pub(super) fn extract_as(
             tar(bytes, bytes.get(257..262) == Some(b"ustar"), sink)
         }
         "CL_TYPE_CPIO_OLD" | "CL_TYPE_CPIO_ODC" | "CL_TYPE_CPIO_NEWC" | "CL_TYPE_CPIO_CRC" => {
-            cpio::extract(bytes, sink)
+            cpio::extract(kind, bytes, sink)
         }
         _ => Ok(Handling::Unrecognized),
     }

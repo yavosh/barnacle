@@ -1,8 +1,12 @@
 //! Compare file type signatures against the pinned stock daemon.
 #[path = "../examples/compat_oracle/daemon.rs"]
 mod daemon;
+#[path = "file_magic_profile/destinations.rs"]
+mod destinations;
 #[path = "file_magic_profile/patterns.rs"]
 mod patterns;
+#[path = "file_magic_profile/wrappers.rs"]
+mod wrappers;
 #[path = "common/zip.rs"]
 mod zip;
 
@@ -73,6 +77,9 @@ impl Profile<'_> {
                 "FileMagic.Body:0:*:426f647920??61747465726e2077696e6e6572\n",
                 "FileMagic.Static:0:*:5374617469632073746f636b2077696e6e6572\n",
                 "FileMagic.TypedBody:5:*:547970656420??61747465726e2077696e6e6572\n",
+                "FileMagic.ElfSection:6:S3+0:4120646174612d6f6e6c7920454c462073656374696f6e\n",
+                "FileMagic.MachNote:9:*:5265666572656e6365206e6f74652073746f726564\n",
+                "FileMagic.Internal:13:0:4c65646765722072656365697074\n",
             ),
         )?;
         fs::write(
