@@ -2,6 +2,7 @@
 use crate::body::{HandlerType, LogicalObject, ObjectContext, Target};
 use crate::bytecode::{PdfHookContext, PdfHookResult, Program};
 use crate::index::Index;
+use crate::{FileAllowlist, FileHashes};
 use md5::{Digest, Md5};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -225,6 +226,8 @@ impl Layer {
 }
 
 pub struct LogicalStep<'a> {
+    pub(crate) allowed: bool,
+    pub(crate) owner_allowed: bool,
     pub(crate) cursor: &'a mut Option<Box<crate::body::LogicalCursor>>,
     pub(crate) output: &'a std::cell::RefCell<crate::bytecode::Output>,
     pub(crate) directory: &'a Path,
@@ -232,6 +235,11 @@ pub struct LogicalStep<'a> {
 }
 
 impl LogicalStep<'_> {
+    /// An allowlisted map suppresses known findings. Matchers must still run handlers
+    /// and bytecode and propagate errors.
+    pub fn suppressed(&self) -> bool {
+        self.allowed
+    }
     pub fn is_resuming(&self) -> bool {
         self.cursor.is_some()
     }
@@ -384,12 +392,15 @@ struct Traversal<'a> {
     options: &'a Options,
     temporary_directory: &'a Path,
     section_hashes: Option<&'a Index>,
+    allowlist: Option<&'a FileAllowlist>,
+    root_hashes: Option<&'a FileHashes>,
+    allowed: bool,
     parents: Vec<Layer>,
     normalized_depth: usize,
     bytes_scanned: u64,
     files_scanned: usize,
     stopped: Option<Verdict>,
-    first_limit: Option<Limit>,
+    first_limit: Option<(Limit, bool)>,
     deferred_heuristic: Option<Verdict>,
     last_handler_hash: [u8; 16],
     pdf_hooks: Option<PdfHooks<'a>>,
@@ -464,6 +475,8 @@ pub fn scan_with_hooks(
             pdf_hooks,
             pe_hooks,
             section_hashes: None,
+            allowlist: None,
+            root_hashes: None,
         },
         matcher,
         check,
@@ -475,6 +488,10 @@ pub struct ScanRules<'a> {
     pub pdf_hooks: Option<PdfHooks<'a>>,
     pub pe_hooks: Option<PeHooks<'a>>,
     pub section_hashes: Option<&'a Index>,
+    /// Suppress findings for matching file maps and their descendants.
+    pub allowlist: Option<&'a FileAllowlist>,
+    /// Optional precomputed digests of the exact root bytes passed to `scan_with_rules`.
+    pub root_hashes: Option<&'a FileHashes>,
 }
 
 pub fn scan_with_rules(
@@ -489,6 +506,9 @@ pub fn scan_with_rules(
         options,
         temporary_directory,
         section_hashes: rules.section_hashes,
+        allowlist: rules.allowlist,
+        root_hashes: rules.root_hashes,
+        allowed: false,
         parents: Vec::new(),
         normalized_depth: 0,
         bytes_scanned: 0,
@@ -507,12 +527,13 @@ pub fn scan_with_rules(
     Ok(walk.stopped.unwrap_or_else(|| {
         match (
             walk.deferred_heuristic,
-            walk.first_limit.filter(|_| options.alert_exceeds_max),
+            walk.first_limit
+                .filter(|(_, allowed)| options.alert_exceeds_max && !allowed),
         ) {
             // Pinned daemons can select either name among distinct deferred alerts.
             (Some(_), Some(_)) => Verdict::Incomplete,
             (Some(alert), None) => alert,
-            (None, Some(limit)) => Verdict::Found(limit.signature()),
+            (None, Some((limit, _))) => Verdict::Found(limit.signature()),
             (None, None) => Verdict::Miss,
         }
     }))
@@ -525,6 +546,28 @@ enum MatchFlow {
 }
 
 impl Traversal<'_> {
+    fn record_limit(&mut self, limit: Limit) -> (Limit, bool) {
+        // Stock considers only the first limit, even if its alert is allowlisted.
+        *self.first_limit.get_or_insert((limit, self.allowed))
+    }
+
+    fn with_map<T>(
+        &mut self,
+        bytes: &[u8],
+        scan: impl FnOnce(&mut Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let owner = self.allowed;
+        if !owner && let Some(allowlist) = self.allowlist {
+            self.allowed = match self.root_hashes.take() {
+                Some(hashes) => allowlist.matches_hashes(hashes),
+                None => allowlist.matches_bytes(bytes, self.check)?,
+            };
+        }
+        let result = scan(self);
+        self.allowed = owner;
+        result
+    }
+
     fn recursion_limit(&self) -> usize {
         match self.options.max_recursion {
             0 => 17,
@@ -544,7 +587,7 @@ impl Traversal<'_> {
             return Ok(());
         }
         if self.options.max_files != 0 && self.files_scanned >= self.options.max_files {
-            self.first_limit.get_or_insert(Limit::MaxFiles);
+            self.record_limit(Limit::MaxFiles);
             return Ok(());
         }
         if self.skip_declared_size(bytes.len() as u64) {
@@ -552,6 +595,16 @@ impl Traversal<'_> {
         }
         self.files_scanned += 1;
         self.bytes_scanned += bytes.len() as u64;
+        self.with_map(bytes, |walk| walk.visit_map(bytes, kind, name, normalized))
+    }
+
+    fn visit_map(
+        &mut self,
+        bytes: &[u8],
+        kind: InputKind,
+        name: Option<&[u8]>,
+        normalized: bool,
+    ) -> io::Result<()> {
         if kind == InputKind::File && classify::ignored(bytes) {
             if self.parents.is_empty() {
                 self.stopped = Some(Verdict::Skipped);
@@ -661,23 +714,47 @@ impl Traversal<'_> {
         &mut self,
         bytes: &[u8],
         virtual_layer: Option<&Layer>,
+        evaluate: impl FnMut(&mut Self, LogicalStep<'_>) -> io::Result<Verdict>,
+    ) -> io::Result<bool> {
+        let owner = self.allowed;
+        if virtual_layer.is_some() {
+            self.with_map(bytes, |walk| {
+                walk.match_map_steps(bytes, virtual_layer, owner, evaluate)
+            })
+        } else {
+            self.match_map_steps(bytes, virtual_layer, owner, evaluate)
+        }
+    }
+
+    fn match_map_steps(
+        &mut self,
+        bytes: &[u8],
+        virtual_layer: Option<&Layer>,
+        owner_allowed: bool,
         mut evaluate: impl FnMut(&mut Self, LogicalStep<'_>) -> io::Result<Verdict>,
     ) -> io::Result<bool> {
         let mut cursor = None;
+        let mapped_allowed = self.allowed;
         let mut recheck = false;
         loop {
+            self.allowed = mapped_allowed;
             let output = self.bytecode_output();
             let mut restored_output = false;
             let step = LogicalStep {
+                allowed: mapped_allowed,
+                owner_allowed,
                 cursor: &mut cursor,
                 output: &output,
                 directory: self.temporary_directory,
                 restored_output: &mut restored_output,
             };
             let verdict = evaluate(self, step)?;
+            if restored_output {
+                self.allowed = owner_allowed;
+            }
             let output = output.into_inner();
             if let Some(reason) = output.rejected {
-                self.first_limit.get_or_insert(reason);
+                self.record_limit(reason);
             }
             if let Some(snapshot) = output.snapshot {
                 let layer = virtual_layer.filter(|_| !restored_output);
@@ -730,7 +807,7 @@ impl Traversal<'_> {
             return false;
         }
         if self.options.max_files != 0 && self.files_scanned >= self.options.max_files {
-            self.first_limit.get_or_insert(Limit::MaxFiles);
+            self.record_limit(Limit::MaxFiles);
             return false;
         }
         self.files_scanned += 1;
@@ -745,7 +822,7 @@ impl Traversal<'_> {
             return Ok(None);
         }
         if let Some(reason) = self.size_limit(size).or_else(|| self.child_limit()) {
-            self.first_limit.get_or_insert(reason);
+            self.record_limit(reason);
             return Ok(Some(reason));
         }
         self.visit_snapshot(snapshot, None, None)?;
@@ -760,7 +837,7 @@ impl Traversal<'_> {
         let (snapshot, size) = {
             let mut spool = output.borrow_mut();
             if let Some(reason) = spool.rejected.take() {
-                self.first_limit.get_or_insert(reason);
+                self.record_limit(reason);
             }
             if spool.size == 0 {
                 return Ok(Some(0));
@@ -812,7 +889,9 @@ impl Traversal<'_> {
                 let hash: [u8; 16] = md5.finalize().into();
                 for (name, kind) in rules {
                     if self.last_handler_hash == hash {
-                        if let Some(name) = name.map_err(unsupported)? {
+                        if let Some(name) = name.map_err(unsupported)?
+                            && !self.allowed
+                        {
                             self.stopped = Some(Verdict::Found(name));
                             return Ok(MatchFlow::Done);
                         }
@@ -825,7 +904,7 @@ impl Traversal<'_> {
                     .or_else(|| self.child_limit())
                     .or_else(|| self.size_limit(bytes.len() as u64));
                     if let Some(limit) = limit {
-                        self.first_limit.get_or_insert(limit);
+                        self.record_limit(limit);
                         return Ok(MatchFlow::HandlerLimit);
                     }
                     let filename = self.parents.last().and_then(|p| p.name.clone());
@@ -834,10 +913,14 @@ impl Traversal<'_> {
                         return Ok(MatchFlow::Done);
                     }
                 }
-                self.stopped = finding.map_err(unsupported)?.map(Verdict::Found);
+                self.stopped = finding
+                    .map_err(unsupported)?
+                    .filter(|_| !self.allowed)
+                    .map(Verdict::Found);
                 return Ok(MatchFlow::Handlers);
             }
             Verdict::Miss => (),
+            Verdict::Found(_) if self.allowed => (),
             other => self.stopped = Some(other),
         }
         Ok(MatchFlow::Done)
@@ -903,7 +986,8 @@ impl Traversal<'_> {
                 return Ok(result);
             }
         }
-        if self.options.scan_pe
+        if !self.allowed
+            && self.options.scan_pe
             && matches!(file_type.parser, classify::Parser::Pe)
             && let Some(index) = self.section_hashes
         {
@@ -918,6 +1002,9 @@ impl Traversal<'_> {
     }
 
     fn report_hook_detection(&mut self, name: &str) -> bool {
+        if self.allowed {
+            return false;
+        }
         if name.starts_with("BC.Heuristics") {
             return self.report_heuristic(name);
         }
@@ -1009,7 +1096,7 @@ impl ChildSink for Traversal<'_> {
             let (_, extracted) = session.into_inner();
             let output = output.into_inner();
             if let Some(reason) = output.rejected {
-                self.first_limit.get_or_insert(reason);
+                self.record_limit(reason);
             }
             if let Some(snapshot) = output.snapshot {
                 self.bytecode_child(snapshot, output.size)?;
@@ -1039,7 +1126,7 @@ impl ChildSink for Traversal<'_> {
 
     fn can_enter_child(&mut self) -> bool {
         if let Some(reason) = self.child_limit() {
-            self.first_limit.get_or_insert(reason);
+            self.record_limit(reason);
             return false;
         }
         true
@@ -1048,8 +1135,8 @@ impl ChildSink for Traversal<'_> {
         let Some(limit) = self.size_limit(size).or_else(|| self.child_limit()) else {
             return false;
         };
-        let limit = self.first_limit.get_or_insert(limit);
-        self.stopped = Some(if self.options.alert_exceeds_max {
+        let (limit, allowed) = self.record_limit(limit);
+        self.stopped = Some(if self.options.alert_exceeds_max && !allowed {
             Verdict::Found(limit.signature())
         } else {
             // The pinned daemon reports a finding without a signature name here.
@@ -1147,6 +1234,9 @@ impl ChildSink for Traversal<'_> {
     }
 
     fn report_heuristic(&mut self, name: &str) -> bool {
+        if self.allowed {
+            return false;
+        }
         if self.options.heuristic_scan_precedence {
             self.stopped = Some(Verdict::Found(name.to_owned()));
             true
@@ -1179,7 +1269,7 @@ impl ChildSink for Traversal<'_> {
             name: None,
             size: bytes.len(),
         });
-        let result = embedded::contents(bytes, kind, self);
+        let result = self.with_map(bytes, |walk| embedded::contents(bytes, kind, walk));
         self.parents.pop();
         result
     }
@@ -1257,12 +1347,39 @@ impl ChildSink for Traversal<'_> {
     }
 
     fn utf16_html(&mut self, bytes: &[u8]) -> io::Result<Handling> {
-        if self.skip_declared_size((bytes.len() / 2) as u64) || !self.can_enter_child() {
+        let size = (bytes.len() / 2) as u64;
+        if self.skip_declared_size(size) || !self.can_enter_child() {
             return Ok(Handling::Complete);
         }
+        let projection = if !self.allowed
+            && self
+                .allowlist
+                .is_some_and(|table| table.may_match_size(size))
+            && size <= self.options.max_html_normalize
+        {
+            // The decoded map can match an allowlist before HTML drops whitespace and NULs.
+            let mut projection = Snapshot::new(self.temporary_directory);
+            let mut decoded = [0u8; 8192];
+            for block in bytes.chunks(decoded.len() * 2) {
+                self.check()?;
+                let pairs = block.as_chunks::<2>().0;
+                for (out, &pair) in decoded.iter_mut().zip(pairs) {
+                    *out = text::html_byte(pair);
+                }
+                projection.write_all(&decoded[..pairs.len()])?;
+            }
+            Some(projection)
+        } else {
+            None
+        };
         // Stock counts this buffer for recursion but hides normalized parents from signatures.
         self.normalized_depth += 1;
-        let result = text::unicode_html(bytes, true, self);
+        let result = match projection {
+            Some(projection) => projection.with_bytes(|decoded| {
+                self.with_map(decoded, |walk| text::unicode_html(bytes, true, walk))
+            }),
+            None => text::unicode_html(bytes, true, self),
+        };
         self.normalized_depth -= 1;
         result
     }
@@ -1354,11 +1471,11 @@ impl ChildSink for Traversal<'_> {
     }
 
     fn recorded_limit(&self) -> Option<Limit> {
-        self.first_limit
+        self.first_limit.map(|(limit, _)| limit)
     }
 
     fn record_file_limit(&mut self) {
-        self.first_limit.get_or_insert(Limit::MaxFiles);
+        self.record_limit(Limit::MaxFiles);
     }
 
     fn ole_directory_limit(&mut self, depth: usize, preceding_streams: usize) -> bool {
@@ -1371,7 +1488,7 @@ impl ChildSink for Traversal<'_> {
         } else {
             return false;
         };
-        self.first_limit.get_or_insert(limit);
+        self.record_limit(limit);
         true
     }
     fn size_limit(&self, size: u64) -> Option<Limit> {
@@ -1385,7 +1502,7 @@ impl ChildSink for Traversal<'_> {
     }
     fn skip_declared_size(&mut self, size: u64) -> bool {
         if let Some(reason) = self.size_limit(size) {
-            self.first_limit.get_or_insert(reason);
+            self.record_limit(reason);
             return true;
         }
         false

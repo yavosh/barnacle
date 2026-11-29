@@ -11,7 +11,7 @@ pub mod bytecode;
 mod feed;
 pub mod index;
 pub mod objects;
-pub use feed::{Feed, FileInventory, IgnoreSet, PINNED_FLEVEL};
+pub use feed::{Feed, FileAllowlist, FileInventory, IgnoreSet, PINNED_FLEVEL};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]
@@ -72,6 +72,26 @@ pub fn hash_reader(mut input: impl Read) -> io::Result<FileHashes> {
 }
 
 impl FileHashes {
+    fn selected(
+        bytes: &[u8],
+        eligible: [bool; 3],
+        check: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let (mut md5, mut sha1, mut sha256) = (Md5::new(), Sha1::new(), Sha256::new());
+        for chunk in bytes.chunks(32 * 1024) {
+            if eligible[0] {
+                md5.update(chunk);
+            }
+            if eligible[1] {
+                sha1.update(chunk);
+            }
+            if eligible[2] {
+                sha256.update(chunk);
+            }
+            check()?;
+        }
+        Ok(Self::finish(bytes.len() as u64, md5, sha1, sha256))
+    }
     fn finish(size: u64, md5: Md5, sha1: Sha1, sha256: Sha256) -> Self {
         let mut digests = [[0; 32]; 3];
         digests[0][..16].copy_from_slice(&md5.finalize());

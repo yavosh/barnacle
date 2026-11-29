@@ -1,4 +1,6 @@
 use crate::{Algorithm, Rule};
+mod allowlist;
+pub use allowlist::FileAllowlist;
 use md5::{Digest, Md5};
 use sha2::Sha256;
 use std::cmp::Ordering;
@@ -430,7 +432,7 @@ fn read_database(
         }
         stats.records += 1;
         record(line, &mut stats)
-            .map_err(|e| invalid(format!("{}:{number}: {e}", path.display())))?;
+            .map_err(|e| io::Error::new(e.kind(), format!("{}:{number}: {e}", path.display())))?;
     }
     if number == 0 && require_nonempty {
         return Err(invalid(format!("{}: empty hash database", path.display())));
@@ -516,96 +518,4 @@ fn reduce_duplicate_keys(rules: &mut Vec<Rule>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    fn hex(bytes: &[u8]) -> String {
-        let mut text = String::with_capacity(2 * bytes.len());
-        for byte in bytes {
-            write!(text, "{byte:02x}").unwrap();
-        }
-        text
-    }
-
-    #[test]
-    fn section_sources_keep_original_lines_and_hash_buckets() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let mdb = dir.path().join("notes.MDB");
-        let msb = dir.path().join("receipts.msb");
-        let md5 = hex(&Md5::digest(b"notes")).to_ascii_uppercase();
-        let sha1 = hex(&sha1::Sha1::digest(b"notes"));
-        let sha256 = hex(&Sha256::digest(b"notes"));
-        let ignored = format!("03:{md5}:Receipt:73:213");
-        let first = format!(
-            "# notes\r\n{ignored}\r\n4:{md5}:Receipt\r\n*:{md5}:Any:73\r\n5:{md5}:Earlier\r\n\
-             3:{md5}:Future:214\r\n3:{md5}:Expired:73:212\r\n"
-        );
-        let second = format!("5:{md5}:Later\n*:{sha1}:Sha1:73\n3:{sha256}:Sha256\n");
-        fs::write(&mdb, &first)?;
-        fs::write(&msb, &second)?;
-        let mut ignores = IgnoreSet::default();
-        ignores.add(&format!(
-            "Receipt:{}",
-            hex(&Md5::digest(ignored.as_bytes()))
-        ))?;
-        let feed =
-            Feed::load_section_sources(&[(&mdb, false), (&msb, true)], PINNED_FLEVEL, &ignores)?;
-        assert_eq!(feed.inventory[0].records, 6);
-        assert_eq!(feed.inventory[0].skipped_ignored, 1);
-        assert_eq!(feed.inventory[0].skipped_flevel, 2);
-        assert_eq!(feed.inventory[0].eligible, [[2, 1], [0, 0], [0, 0]]);
-        assert_eq!(feed.inventory[1].eligible, [[1, 0], [0, 1], [1, 0]]);
-        for (source, contents) in feed.inventory.iter().zip([first, second]) {
-            assert_eq!(source.sha256, hex(&Sha256::digest(contents.as_bytes())));
-        }
-        assert_eq!(feed.duplicate_keys, 1);
-        let hashes = crate::hash_reader(&b"notes"[..])?;
-        for rule in &feed.rules {
-            assert_eq!(rule.digest, hashes.digests[rule.algorithm as usize]);
-        }
-        let keys: Vec<_> = feed
-            .rules
-            .iter()
-            .map(|r| (r.algorithm, r.size, r.name.as_str()))
-            .collect();
-        assert_eq!(
-            keys,
-            [
-                (Algorithm::Md5, None, "Any.UNOFFICIAL"),
-                (Algorithm::Md5, Some(4), "Receipt.UNOFFICIAL"),
-                (Algorithm::Md5, Some(5), "Later"),
-                (Algorithm::Sha1, None, "Sha1"),
-                (Algorithm::Sha256, Some(3), "Sha256"),
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn section_sources_reject_other_families_and_invalid_sizes() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let ignores = IgnoreSet::default();
-        for ext in ["hdb", "hsb", "mdu", "msu", "ign", "fp"] {
-            let path = dir.path().join(format!("notes.{ext}"));
-            let error = Feed::load_section_sources(&[(&path, false)], PINNED_FLEVEL, &ignores)
-                .err()
-                .unwrap();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        }
-        let path = dir.path().join("notes.mdb");
-        fs::write(
-            &path,
-            format!("# note\n*:{}:Note\n", hex(&Md5::digest(b"notes"))),
-        )?;
-        let error = Feed::load_section_sources(&[(&path, false)], PINNED_FLEVEL, &ignores)
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("notes.mdb:2: wildcard size"));
-        let error = Feed::load_sources(&[(&path, false)], PINNED_FLEVEL)
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("unsupported database family"));
-        Ok(())
-    }
-}
+mod tests;

@@ -453,6 +453,7 @@ impl LogicalIndex {
                     &object,
                     evidence,
                     rescan && !object.unmapped_script,
+                    step.as_ref().is_some_and(|step| step.allowed),
                     check,
                 )?
             }
@@ -463,6 +464,16 @@ impl LogicalIndex {
             pe_hooks: Vec::new(),
         };
         loop {
+            if let Some(step) = step.as_mut() {
+                *step.restored_output = cursor.restored;
+            }
+            let suppressed = step.as_ref().is_some_and(|step| {
+                if cursor.restored {
+                    step.owner_allowed
+                } else {
+                    step.allowed
+                }
+            });
             let (view_bytes, view_object) = if cursor.restored {
                 let source = object.script_source.expect("restored source");
                 (
@@ -543,9 +554,6 @@ impl LogicalIndex {
                                 .matches
                                 .get(&id)
                                 .map_or(&[][..], |e| e.counts.as_slice());
-                            if let Some(step) = step.as_mut() {
-                                *step.restored_output = cursor.restored;
-                            }
                             Ok(program.run_logical(
                                 input,
                                 LogicalInput {
@@ -563,6 +571,11 @@ impl LogicalIndex {
                         }
                     }
                 };
+                let result = if suppressed {
+                    result.map(|_| None)
+                } else {
+                    result
+                };
                 if cursor.rescan
                     && let Some(handler) = attributes.and_then(|a| a.handler)
                 {
@@ -571,10 +584,10 @@ impl LogicalIndex {
                     matches.finding = result;
                     return Ok(matches);
                 }
-                if step
-                    .as_ref()
-                    .is_some_and(|step| step.output.borrow().snapshot.is_some())
-                {
+                if step.as_ref().is_some_and(|step| {
+                    let output = step.output.borrow();
+                    output.snapshot.is_some() || output.rejected.is_some()
+                }) {
                     paused = true;
                     break;
                 }
@@ -600,7 +613,14 @@ impl LogicalIndex {
                 script_source: None,
                 ..object
             };
-            cursor = self.candidates(context, &restored, ScanEvidence::default(), false, check)?;
+            cursor = self.candidates(
+                context,
+                &restored,
+                ScanEvidence::default(),
+                false,
+                step.as_ref().is_some_and(|step| step.owner_allowed),
+                check,
+            )?;
             cursor.restored = true;
         }
     }
@@ -903,6 +923,7 @@ impl LogicalIndex {
         object: &LogicalObject<'_>,
         evidence: ScanEvidence,
         rescan: bool,
+        suppressed: bool,
         check: &mut impl FnMut() -> io::Result<()>,
     ) -> io::Result<LogicalCursor> {
         // Each target's logical table is evaluated in load order after scanning.
@@ -944,7 +965,7 @@ impl LogicalIndex {
                     .is_some_and(|a| a.icon_groups.is_some() || rescan && a.handler.is_some())
             {
                 pending.push((key, pe_hook));
-            } else {
+            } else if !suppressed {
                 winner = Some(key);
             }
         }
@@ -1359,128 +1380,4 @@ const CONTAINERS: &[&str] = &[
 ];
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn load(text: &str) -> io::Result<LogicalIndex> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("sample.ldb");
-        std::fs::write(&path, text)?;
-        LogicalIndex::load_with(&[(&path, true)], 213, &IgnoreSet::default(), |p| {
-            File::open(p)
-        })
-    }
-
-    #[test]
-    fn counts_and_target_precedence_are_local_to_each_object() -> io::Result<()> {
-        let index = load(concat!(
-            "Generic;Target:0;0;68656164\n",
-            "Missing;Target:7;0=0;7461696c\n",
-            "Multiple;Target:7;0=2;68656164*7461696c\n",
-            "Other;Target:7;0;7461696c\n",
-        ))?;
-        for (bytes, target, expected) in [
-            (b"head tail tail".as_slice(), Target::Ascii, "Multiple"),
-            (b"other text".as_slice(), Target::Ascii, "Missing"),
-            (b"head tail".as_slice(), Target::Ascii, "Other"),
-            (b"head".as_slice(), Target::Pdf, "Generic"),
-        ] {
-            assert_eq!(
-                index.first_match_checked(
-                    bytes,
-                    &ObjectContext::typed(target, bytes),
-                    LogicalObject {
-                        parents: &[],
-                        recursion_level: 0,
-                        file_size: bytes.len(),
-                        unmapped_script: false,
-                        script_source: None,
-                    },
-                    || Ok(())
-                )?,
-                Some(expected)
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn top_level_container_and_file_map_size() -> io::Result<()> {
-        let index = load(concat!(
-            "Top;Engine:51-255,Target:7,Container:CL_TYPE_ANY,FileSize:20-21;0;6d61726b\n",
-            "Member;Engine:51-255,Target:7,Container:CL_TYPE_ZIP;0;6d61726b\n",
-        ))?;
-        let bytes = b"mark";
-        let context = ObjectContext::typed(Target::Ascii, bytes);
-        for (parent, size, expected) in [
-            (None, 20, Some("Top")),
-            (None, 21, Some("Top")),
-            (None, 19, None),
-            (Some("CL_TYPE_ZIP"), 20, Some("Member")),
-            (Some("CL_TYPE_GZ"), 20, None),
-        ] {
-            let layers = parent.map(|file_type| Layer {
-                file_type,
-                target: Target::Generic,
-                size,
-                name: None,
-                normalized: false,
-            });
-            assert_eq!(
-                index.first_match_checked(
-                    bytes,
-                    &context,
-                    LogicalObject {
-                        parents: layers.as_slice(),
-                        recursion_level: layers.as_slice().len(),
-                        file_size: size,
-                        unmapped_script: false,
-                        script_source: None,
-                    },
-                    || Ok(())
-                )?,
-                expected
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn invalid_or_unsupported_active_rules_have_located_errors() -> io::Result<()> {
-        let skipped = "Future;Engine:214-255,Target:0;0;0/read/i\n";
-        assert!(load(skipped)?.is_empty());
-        for (rule, reason) in [
-            ("Current;Target:0;1;6d61726b;0/read/j", "PCRE option"),
-            (
-                "Current;Target:0;0&1;6d61726b;0/r(ead;file/i",
-                "PCRE2 compile error",
-            ),
-            (
-                "Current;Engine:51-255,Target:0,HandlerType:CL_TYPE_MAIL;0;6d61726b",
-                "HandlerType",
-            ),
-            (
-                "Current;Target:0;0;616263!(64|65)666768::a",
-                "negated alternatives",
-            ),
-            ("Current;Engine:81-255,Target:0;0;6d61726b::x", "modifier"),
-            ("Current;Target:0,FileSize:4-4;0;6d61726b", "Engine minimum"),
-            (
-                "Current;Engine:51-255,Target:0,EntryPoint:0-0;0;6d61726b",
-                "executable Target",
-            ),
-            (
-                "Current;Engine:50-255,Target:1,NumberOfSections:1-1;0;6d61726b",
-                "Engine minimum",
-            ),
-        ] {
-            let error = load(&format!("{skipped}{rule}\n"))
-                .err()
-                .expect("unsupported active rule");
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-            assert!(error.to_string().contains("sample.ldb:2:"));
-            assert!(error.to_string().contains(reason), "{error}");
-        }
-        Ok(())
-    }
-}
+mod tests;

@@ -75,11 +75,17 @@ These counts include one COPYING file per archive. Bytecode contains 85 CBC memb
 The local fixture profile uses harmless custom hashes. The official profile runs with the pinned generation.
 Use each profile's recorded database digests when comparing results.
 
+Local file allowlists use exact or wildcard sizes and share the generation's signature ignores.
+An allowlisted file still counts toward traversal limits.
+An ordinary miss still reports incomplete coverage.
+SHA entries reserved for Authenticode require certificate support and return a load error.
+With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error while allowlist precedence remains unverified for that path.
+
 | Family and extensions | Archives containing these members | Coverage and next test |
 | --- | --- | --- |
 | Whole-file hashes, `.hdb .hsb` | main, daily | The offline matcher compares exact sizes, wildcards, miss behavior, duplicates, and competing names with stock. |
 | PUA-only hashes and rules, `.hdu .hsu .mdu .msu .ndu .ldu` | daily | The profile disables PUA. Test enabling the appropriate categories. [#10](https://github.com/yavosh/barnacle/issues/10) |
-| Ignore names and file allowlists, `.ign .ign2 .fp .sfp` | daily has all four. Main has `.fp .sfp`. | Hash loading applies ignore entries. Test full-scan allowlist and competing-match precedence. [#10](https://github.com/yavosh/barnacle/issues/10) |
+| Ignore names and file allowlists, `.ign .ign2 .fp .sfp` | daily has all four. Main has `.fp .sfp`. | Local file hashes suppress findings only within the matching file or its descendants. Hash loading applies ignore entries. [File allowlist tests](../tests/allowlist_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Extended patterns, `.ndb` | main, daily | 101,744 active rules compile. Raw object comparisons cover offsets, ranges, and match counts. [Body signature coverage](body-patterns.md) |
 | Logical patterns, `.ldb` | main, daily | Local patterns, counts, and PCRE use scan-object context. Official feed coverage remains open. [#3](https://github.com/yavosh/barnacle/issues/3) |
 | PE section hashes, `.mdb .msb` | main, daily | Local scans check PE32 and PE32+ sections after raw matches and before PE overlay scans and bytecode hooks. The existing `ScanPE` option controls this stage. [Section hash tests](../tests/section_profile.rs) |
