@@ -169,7 +169,7 @@ fn compare_embedded(profile: Profile<'_>) -> io::Result<()> {
     )?;
     let unrestricted =
         format!("{FIXED}1:*:{ZIP_MARKER}:Embedded receipt:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n");
-    profile.scan_with_root_hash(
+    profile.scan_with_options(
         Some(&unrestricted),
         &[RECEIPT],
         &[(
@@ -178,6 +178,7 @@ fn compare_embedded(profile: Profile<'_>) -> io::Result<()> {
             "FileMagic.Root.UNOFFICIAL FOUND",
         )],
         Some(&carrier),
+        "",
     )?;
 
     let decoy = super::zip::zip(
@@ -228,7 +229,7 @@ fn compare_raw_ignore(profile: Profile<'_>) -> io::Result<()> {
     )?;
     let ignore =
         "1:1200,128:49676e6f7265206f6666696365206e6f7465:Raw type:CL_TYPE_ANY:CL_TYPE_IGNORED\n";
-    profile.scan_with_root_hash(
+    profile.scan_with_options(
         Some(ignore),
         &[RECEIPT],
         &[
@@ -244,6 +245,7 @@ fn compare_raw_ignore(profile: Profile<'_>) -> io::Result<()> {
             ),
         ],
         Some(&early_ignore),
+        "",
     )?;
     profile.scan(
         Some(ignore),
@@ -277,6 +279,18 @@ fn compare_raw_ignore(profile: Profile<'_>) -> io::Result<()> {
             "target-specific AC runs before generic file typing",
             &typed,
             "FileMagic.TypedBody.UNOFFICIAL FOUND",
+        )],
+    )?;
+
+    let mut binary = early_ignore.clone();
+    binary[..1200].fill(0);
+    profile.scan(
+        Some(ignore),
+        &[RECEIPT],
+        &[(
+            "the final binary pass runs generic AC without type recognition",
+            &binary,
+            found,
         )],
     )
 }
@@ -330,13 +344,51 @@ fn compare_builtin_order(profile: Profile<'_>) -> io::Result<()> {
     )
 }
 
+fn compare_duplicate_type_hits(profile: Profile<'_>) -> io::Result<()> {
+    let first = zip::zip(
+        &[("first.txt", b"Ordinary inventory note")],
+        true,
+        false,
+        false,
+    )?;
+    let second = zip::zip(&[("second.txt", RECEIPT)], true, false, false)?;
+    let mut carrier = vec![b' '; 2048];
+    carrier.extend(first);
+    carrier.extend(second);
+    let limits = "MaxFiles 3\nAlertExceedsMax yes\n";
+    profile.scan_with_options(
+        None,
+        &[RECEIPT],
+        &[(
+            "one type rule leaves room for the second archive",
+            &carrier,
+            FOUND,
+        )],
+        None,
+        limits,
+    )?;
+    let rule = "1:*:504b0304:Zip:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n";
+    profile.scan_with_options(
+        Some(rule),
+        &[RECEIPT],
+        &[(
+            "the duplicate ZIP event also uses the file budget",
+            &carrier,
+            "Heuristics.Limits.Exceeded.MaxFiles FOUND",
+        )],
+        None,
+        limits,
+    )
+}
+
 fn compare(executable: &Path, miss: &str) -> io::Result<()> {
     let profile = Profile { executable, miss };
     compare_header(profile)?;
     compare_windows(profile)?;
     compare_embedded(profile)?;
     compare_raw_ignore(profile)?;
-    compare_builtin_order(profile)
+    compare_builtin_order(profile)?;
+    compare_duplicate_type_hits(profile)
 }
 
 #[test]

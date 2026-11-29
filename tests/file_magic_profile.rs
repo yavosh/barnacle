@@ -31,15 +31,16 @@ impl Profile<'_> {
         matches: &[&[u8]],
         scans: &[(&str, &[u8], &str)],
     ) -> io::Result<()> {
-        self.scan_with_root_hash(magic, matches, scans, None)
+        self.scan_with_options(magic, matches, scans, None, "")
     }
 
-    fn scan_with_root_hash(
+    fn scan_with_options(
         self,
         magic: Option<&str>,
         matches: &[&[u8]],
         scans: &[(&str, &[u8], &str)],
         root_hash: Option<&[u8]>,
+        options: &str,
     ) -> io::Result<()> {
         let temp = tempfile::tempdir_in("/tmp")?;
         let db = temp.path().join("db");
@@ -86,7 +87,7 @@ impl Profile<'_> {
         fs::write(
             &config,
             format!(
-                "Foreground yes\nDisableCache yes\nLocalSocket {}\nDatabaseDirectory {}\n",
+                "Foreground yes\nDisableCache yes\nLocalSocket {}\nDatabaseDirectory {}\n{options}",
                 socket.display(),
                 db.display()
             ),
