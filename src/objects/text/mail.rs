@@ -70,6 +70,24 @@ impl Part<'_> {
             .eq_ignore_ascii_case(b"attachment")
             && parameter(&self.disposition, b"filename").is_some_and(|name| !name.is_empty())
     }
+
+    fn has_phishing_body(&self, multipart_member: bool) -> bool {
+        let mime = self.media_type();
+        let text = mime
+            .get(..5)
+            .is_some_and(|kind| kind.eq_ignore_ascii_case(b"text/"));
+        if !multipart_member {
+            return text || mime.is_empty();
+        }
+        let disposition = self
+            .disposition
+            .split(|&b| b == b';')
+            .next()
+            .unwrap_or_default()
+            .trim_ascii();
+        text && (disposition.is_empty() || disposition.eq_ignore_ascii_case(b"inline"))
+            && !(mime.eq_ignore_ascii_case(b"text/plain") && self.encoding.trim_ascii().is_empty())
+    }
 }
 
 fn mailbox_media(mime: &[u8]) -> bool {
@@ -240,7 +258,16 @@ impl<'a> Body<'a> {
     // reduced throughput even for messages with no Base64 content.
     #[inline(always)]
     fn next_byte(&mut self) -> io::Result<Option<u8>> {
+        self.decode_byte(|_| Ok(()))
+    }
+
+    #[inline(always)]
+    fn decode_byte(
+        &mut self,
+        mut check_input: impl FnMut(usize) -> io::Result<()>,
+    ) -> io::Result<Option<u8>> {
         while let Some((&b, rest)) = self.data.split_first() {
+            check_input(self.data.len())?;
             self.data = rest;
             match self.mode {
                 Encoding::Base64 => {
@@ -642,6 +669,12 @@ fn part<'a>(
     if matches!(mode, Encoding::Base64) && !valid_base64(p.body, sink)? {
         return Ok(Handling::Incomplete);
     }
+    if sink.phishing_enabled()
+        && p.has_phishing_body(multipart_member)
+        && scan_links(p.body, mode, sink)?
+    {
+        return Ok(Handling::Stopped);
+    }
     let filename = parameter(&p.disposition, b"filename")
         .or_else(|| parameter(&p.kind, b"name"))
         .or(forwarded.then_some(b"textportion".as_slice()));
@@ -653,6 +686,41 @@ fn part<'a>(
     }
     deferred.prior_limit |= sink.child_limit().is_some();
     submit_parts(prefix, body, mode, filename, sink)
+}
+
+fn scan_links(data: &[u8], mode: Encoding, sink: &mut dyn ChildSink) -> io::Result<bool> {
+    const MAX_BODY: usize = 100 * 1024;
+    if matches!(mode, Encoding::Plain) {
+        if data.len() > 2 * MAX_BODY {
+            return Ok(false);
+        }
+        if !data.contains(&b'\r') {
+            let size = data.len() + usize::from(!data.is_empty() && !data.ends_with(b"\n"));
+            return if size <= MAX_BODY {
+                super::html::scan_mail_links(data, sink)
+            } else {
+                Ok(false)
+            };
+        }
+    }
+    let mut next_check = data.len();
+    let mut body = Body::new(data, mode);
+    let mut decoded = Vec::new();
+    while decoded.len() <= MAX_BODY {
+        // Base64 whitespace and quoted-printable soft breaks may consume input
+        // without producing a byte. Check time against consumed input instead.
+        match body.decode_byte(|remaining| {
+            if remaining <= next_check {
+                sink.check()?;
+                next_check = remaining.saturating_sub(8192);
+            }
+            Ok(())
+        })? {
+            Some(byte) => decoded.push(byte),
+            None => return super::html::scan_mail_links(&decoded, sink),
+        }
+    }
+    Ok(false)
 }
 
 fn parse_message(bytes: &[u8], standalone: bool, sink: &mut dyn ChildSink) -> io::Result<Handling> {

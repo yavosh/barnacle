@@ -13,7 +13,9 @@ pub use container_metadata::ContainerMetadata;
 mod feed;
 pub mod index;
 pub mod objects;
+mod phishing;
 pub use feed::{Feed, FileAllowlist, FileInventory, IgnoreSet, PINNED_FLEVEL};
+pub use phishing::PhishingRules;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]

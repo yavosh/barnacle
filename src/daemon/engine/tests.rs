@@ -187,6 +187,18 @@ fn competing_and_unsupported_results_remain_incomplete() {
 }
 
 #[test]
+fn disabled_phishing_ndb_names_skip_validation() {
+    let mut f = Fixture::new();
+    f.write(
+        "local.ndb",
+        "HTML.Phishing.Bad\nEmail.Phishing.Bad\nOrdinary:0:*:526563656970742e\n",
+    );
+    assert!(Generation::load(&f.config).is_err());
+    f.config.phishing_signatures = false;
+    assert_eq!(Generation::load(&f.config).unwrap().body.rule_count(), 1);
+}
+
+#[test]
 fn official_only_skips_external_file_types() {
     let mut f = Fixture::new();
     f.write("daily.cvd", "archive selection only");
@@ -235,6 +247,7 @@ fn verified_archives_coexist_with_local_sources() {
     }
     let bytes = b"local mixed generation";
     f.write("local.hdb", rule(bytes, "Mixed"));
+    f.write("local.pdb", "H:example.com\n");
     let oversized = b"warehouse receipt\n".repeat(96);
     f.write("local.fp", rule(&oversized, "Receipt"));
     f.config.objects.max_scan_size = 1024;
@@ -289,6 +302,7 @@ fn verified_archives_coexist_with_local_sources() {
     // Stock loads 133 container rules after applying the two pinned ignores.
     assert_eq!(db.metadata.rule_count(), 133);
     assert!(db.file_magic.is_some());
+    assert!(db.phishing.is_some());
     let logical_control = b"local logical snapshot receipt";
     assert_eq!(
         db.logical
@@ -316,6 +330,15 @@ fn verified_archives_coexist_with_local_sources() {
     // This override is confined to the ignored test; misses still remain incomplete.
     db.partial_only = false;
     db.needs_hashes = db.has_hash_rules;
+    let mail = concat!(
+        "From: sender@example.net\nTo: recipient@example.org\nSubject: Receipt\n",
+        "MIME-Version: 1.0\nContent-Type: text/html; charset=us-ascii\n\n",
+        "<html><a href=\"https://receipt.example.net/\">https://accounts.example.com/</a></html>\n"
+    );
+    assert!(matches!(
+        db.scan_checked(mail.as_bytes(), || Ok(())).unwrap(),
+        ScanResult::Found(hit) if hit.name == "Heuristics.Phishing.Email.SpoofedDomain"
+    ));
     let mut cryptff = b"\xb6\xb9\xac\xae\xfe\xff\xff\xff\0\0\0\0\0\0\0\0".to_vec();
     cryptff.extend(bytes.iter().map(|byte| !byte));
     assert!(matches!(

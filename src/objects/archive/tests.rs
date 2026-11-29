@@ -25,6 +25,7 @@ fn scan_xz(
         temporary_directory: directory.path(),
         section_hashes: None,
         metadata: None,
+        phishing: None,
         file_magic: None,
         allowlist: None,
         root_hashes: None,
