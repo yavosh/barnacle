@@ -1,14 +1,32 @@
 # Barnacle
 
-Barnacle is an experimental Rust scanner for ClamAV whole-file hashes and extended body signatures.
-A confirmed detection reports the stock signature name. Stock clamd supplies complete scan verdicts. [Body signature coverage](docs/body-patterns.md)
+Barnacle is an independent Rust implementation of `clamd`, the ClamAV scanning daemon.
+The goal is a drop-in replacement that works with existing clients, configuration, and ClamAV signature databases.
+Barnacle builds as a single executable. It aims to use less memory while matching stock scan throughput and p95 latency.
+
+Barnacle can report findings from whole-file hashes, body patterns, logical signatures, and selected archive and file checks.
+Findings use the ClamAV signature name. Scans that require unsupported coverage return an incomplete-scan error.
+Use stock `clamd` for production scan verdicts while the gaps below remain. [Body signature coverage](docs/body-patterns.md)
+
+## Current gaps
+
+| Area | Remaining work | Tracking |
+| --- | --- | --- |
+| Official signature databases | Barnacle reports incomplete coverage with the pinned official databases. Finish file typing from CVD archives, URL rules, Authenticode rules, and PUA coverage. | [Auxiliary signatures and precedence](https://github.com/yavosh/barnacle/issues/10) |
+| Logical signatures, bytecode, and heuristics | Verify the remaining logical rules, bytecode hooks, and heuristic outcomes against the pinned ClamAV feed. | [Logical signatures](https://github.com/yavosh/barnacle/issues/3) · [Bytecode and heuristics](https://github.com/yavosh/barnacle/issues/4) |
+| Executable unpacking | Test more UPX releases and compiler outputs. Match stock handling of unusual UPX streams and add the remaining PE unpackers. | [UPX releases](https://github.com/yavosh/barnacle/issues/24) · [Compiler coverage](https://github.com/yavosh/barnacle/issues/25) · [Other unpackers](https://github.com/yavosh/barnacle/issues/26) · [UPX stream handling](https://github.com/yavosh/barnacle/issues/27) |
+| Database updates | Qualify CVD and CLD reloads, rollback, and generation isolation during concurrent scans. | [Database generation updates](https://github.com/yavosh/barnacle/issues/11) |
+| Production qualification | Test existing clients and Depot upload flows. Measure full-daemon memory, throughput, and p95 latency against stock. | [Release qualification](https://github.com/yavosh/barnacle/issues/12) · [Release criteria](docs/clamd-roadmap.md#release-criteria) |
+
+Follow detailed compatibility and overall release readiness in the project tracker. [Compatibility matrix](docs/compatibility-matrix.md) · [Drop-in replacement](https://github.com/yavosh/barnacle/issues/5)
+
+## Build and test
 
 Build and test the executable with `cargo build --release --locked` and `cargo test --locked`.
 Run a private daemon with `barnacle serve --foreground --config-file /path/to/clamd.conf`. [Daemon guide](docs/daemon.md)
 See the [offline matcher guide](docs/whole-file-hashes.md), [benchmark protocol](docs/hash-baseline.md), and [measured results](docs/hash-benchmark-results.md).
 
 Use the [Rust compatibility runner](docs/compatibility/replay.md) to compare a candidate daemon with the pinned Debian clamd.
-The [compatibility matrix](docs/compatibility-matrix.md) links measured behavior and remaining coverage gaps.
 
 The [stock memory profile](docs/stock-memory-profile.md) measures clamd during scans and reloads and compares signature-family storage costs.
 

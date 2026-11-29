@@ -328,7 +328,7 @@ impl Generation {
         };
         let partial_only = has_cvd || feed.inventory.iter().any(|i| i.outside_matcher > 0);
         let has_hash_rules = !feed.rules.is_empty();
-        let file_magic = (!magic_paths.is_empty())
+        let mut file_magic = (!magic_paths.is_empty())
             .then(|| objects::FileMagic::load(&magic_paths, PINNED_FLEVEL))
             .transpose()?;
         let metadata = ContainerMetadata::load(&metadata_paths, PINNED_FLEVEL, &ignores)?;
@@ -383,6 +383,9 @@ impl Generation {
         .with_pcre_limits(config.pcre)
         .with_image_fuzzy_hash(config.objects.scan_image && config.scan_image_fuzzy_hash)
         .with_icons(&icon_paths, &ignores, config.max_icons_pe, open_snapshot)?;
+        if let Some(magic) = &mut file_magic {
+            magic.set_matcher_windows(&body, &logical);
+        }
         if inputs != sources(config)? {
             return Err(invalid("database changed while loading"));
         }
@@ -515,10 +518,12 @@ impl Generation {
                             return Ok(Verdict::Incomplete);
                         }
                         let suppressed = obj.logical_step.suppressed();
-                        if let Some(name) =
-                            self.body
-                                .first_match_checked(obj.bytes, obj.context, &mut *check)?
-                            && !suppressed
+                        if let Some(name) = self.body.first_match_ordered(
+                            obj.bytes,
+                            obj.context,
+                            obj.logical_step.raw_pattern_order(),
+                            &mut *check,
+                        )? && !suppressed
                         {
                             return Ok(Verdict::Found(name.to_owned()));
                         }

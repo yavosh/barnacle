@@ -46,6 +46,9 @@ pub(super) fn plain(bytes: &[u8]) -> bool {
     file_type(bytes) != "CL_TYPE_BINARY_DATA"
 }
 
+pub(super) use html::last_type_trigger as last_html_type_trigger;
+pub(super) use mail::fixed_header as fixed_mail_header;
+
 pub(super) fn parser(bytes: &[u8]) -> Option<Parser> {
     let head = &bytes[..bytes.len().min(1024)];
     if mail::recognizes(head) {

@@ -3,7 +3,7 @@ use super::{ChildSink, Handling};
 pub(in crate::objects) use mbox::SavedLetters;
 use std::io::{self, Read};
 
-pub(super) fn recognizes(bytes: &[u8]) -> bool {
+pub(in crate::objects) fn fixed_header(bytes: &[u8]) -> bool {
     const START: &[&[u8]] = &[
         b"From: ",
         b"From ",
@@ -23,6 +23,10 @@ pub(super) fn recognizes(bytes: &[u8]) -> bool {
         b"X-Original-To: ",
     ];
     START.iter().any(|s| bytes.starts_with(s))
+}
+
+pub(super) fn recognizes(bytes: &[u8]) -> bool {
+    fixed_header(bytes)
         || (bytes
             .get(..13)
             .is_some_and(|s| s.eq_ignore_ascii_case(b"MIME-Version:"))

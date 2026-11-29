@@ -93,7 +93,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | PE certificates, `.crb` | main, daily | Exercise certificate decisions. [#10](https://github.com/yavosh/barnacle/issues/10) |
 | PE icons, `.idb` | daily | Local icon-group rules use PE resources and preserve rule precedence. [PE icon comparisons](../tests/logical_pe_icons.rs) |
 | URL rules, `.pdb .wdb` | daily | Exercise benign URL fixtures. [#10](https://github.com/yavosh/barnacle/issues/10) |
-| File type magic, `.ftm` | daily | Local fixed-offset rules type files and partitions. Pattern-based file typing and official `.ftm` loading remain open. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
+| File type magic, `.ftm` | daily | Local fixed-offset and pattern rules select file types. Official `.ftm` archive loading remains open. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Dynamic settings, `.cfg` | daily | Check feature selection. [#9](https://github.com/yavosh/barnacle/issues/9) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
 | Generation metadata, `.info` | main, daily, bytecode | Validate signed archives before activation. Exercise CVD and CLD update behavior. [#11](https://github.com/yavosh/barnacle/issues/11) |
@@ -119,7 +119,10 @@ Local `.ftm` files support fixed-offset modes 0 and 4 for supported file and par
 The last eligible matching rule wins within each table.
 An active mode 0 rule replaces the built-in file type definitions, including embedded type recognition.
 A mode 4 rule can type a partition using its first 1,028 bytes.
-Active pattern-based rules and unsupported destination types return a database load error.
+Mode 1 uses the body pattern syntax. It checks the required type during initial typing and the raw scan.
+Initial matching uses the first 1,024 file bytes. Raw matching also calculates relative offsets against the full object.
+A raw type-ignore match ends generic AC matching for that window. Target-specific and whole-file matching follow their own stages.
+Unsupported destination types return a database load error.
 [File Type Magic format](https://docs.clamav.net/manual/Signatures/FileTypeMagic.html)
 
 ## Object handling coverage

@@ -22,13 +22,13 @@ fn loader_distinguishes_ineligible_rows_empty_magic_and_empty_databases() -> io:
 
     fs::write(
         &path,
-        "# harmless header\n1:0:aa:Receipt:CL_TYPE_ANY:CL_TYPE_GRAPHICS\n",
+        "# harmless header\n1:0:52656365697074:Receipt:CL_TYPE_ANY:CL_TYPE_CRYPTFF\n",
     )?;
     let err = FileMagic::load(&[&path], 213).err().unwrap();
     assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     assert!(
         err.to_string()
-            .contains("receipt.ftm:2: unsupported file type mode 1")
+            .contains("receipt.ftm:2: unsupported file type destination CL_TYPE_CRYPTFF")
     );
 
     fs::write(&path, "")?;
@@ -37,5 +37,34 @@ fn loader_distinguishes_ineligible_rows_empty_magic_and_empty_databases() -> io:
         err.to_string()
             .contains("receipt.ftm: no eligible file type rules")
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the pinned daily.cvd in BARNACLE_CVD_DIR"]
+fn pinned_daily_file_type_patterns_compile() -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let directory = std::env::var_os("BARNACLE_CVD_DIR")
+        .ok_or_else(|| io::Error::other("set BARNACLE_CVD_DIR to the pinned database directory"))?;
+    let mut archive = fs::File::open(Path::new(&directory).join("daily.cvd"))?;
+    archive.seek(SeekFrom::Start(512))?;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    let mut source = String::new();
+    for member in archive.entries()? {
+        let mut member = member?;
+        if member.path()?.as_os_str() == "daily.ftm" {
+            member.read_to_string(&mut source)?;
+            break;
+        }
+    }
+    assert!(!source.is_empty());
+    let mut table = FileMagic::default();
+    let mut definitions = Vec::new();
+    for line in source.lines().filter(|line| line.starts_with("1:")) {
+        table.add(line, 213, &mut definitions)?;
+    }
+    assert_eq!(definitions.len(), 67);
+    patterns::Patterns::build(definitions)?;
     Ok(())
 }
