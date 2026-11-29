@@ -214,10 +214,48 @@ fn compare_certificate_dates(executable: &Path) -> io::Result<()> {
     compare(executable, &revoked, "", "", cases)
 }
 
+fn compare_legacy_timestamp(executable: &Path) -> io::Result<()> {
+    let expired = unpack(include_bytes!(
+        "fixtures/authenticode/expired-signature.exe.gz"
+    ))?;
+    let timestamped = unpack(include_bytes!(
+        "fixtures/authenticode/legacy-timestamp.exe.gz"
+    ))?;
+    let trusted = include_str!("fixtures/authenticode/legacy-timestamp.crb");
+    // The counterSignature OCTET STRING is the final DER field before zero padding.
+    let mut tampered = timestamped.clone();
+    let signature_byte = tampered.iter_mut().rfind(|byte| **byte != 0).unwrap();
+    *signature_byte ^= 0x80;
+    compare(
+        executable,
+        trusted,
+        "",
+        "",
+        &[
+            (
+                "expired signing certificate without a timestamp",
+                &expired,
+                RAW,
+            ),
+            (
+                "legacy timestamp from July 2020 within signer validity",
+                &timestamped,
+                "OK",
+            ),
+            (
+                "modified timestamp signature leaves the raw finding",
+                &tampered,
+                RAW,
+            ),
+        ],
+    )
+}
+
 fn compare_profile(executable: &Path) -> io::Result<()> {
     compare_certificates(executable)?;
     compare_chain(executable)?;
     compare_certificate_dates(executable)?;
+    compare_legacy_timestamp(executable)?;
     compare_catalog(executable)
 }
 

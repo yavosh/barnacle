@@ -67,6 +67,7 @@ impl HashAlgorithm {
         let modulus = unsigned(modulus);
         let exponent = unsigned(exponent);
         let signature = unsigned(signature);
+        // ClamAV 1.4.3 rejects unsigned widths that differ by more than one byte.
         if !(128..=MAX_MODULUS_BYTES).contains(&modulus.len())
             || !(1..=5).contains(&exponent.len())
             || !(modulus.len() - 1..=modulus.len()).contains(&signature.len())
