@@ -376,6 +376,29 @@ fn compare_local_header_retry(profile: &Profile<'_>) -> io::Result<()> {
             &[(label, &zip, Some(expected))],
         )?;
     }
+    let single = zip::zip(&[("readable.txt", FIRST)], true, false, false)?;
+    let four = zip_with_protected_members(4)?;
+    let retry_limits = format!("ScanHTML no\nMaxScanSize {}\n", four.len() + FIRST.len());
+    for (label, archive, options) in [
+        (
+            "local retry preserves the outer hash after its scan limit",
+            &four,
+            retry_limits.as_str(),
+        ),
+        (
+            "limited single-member ZIP still checks its own hash",
+            &single,
+            "MaxFiles 1\n",
+        ),
+    ] {
+        let hash = hash_rule(archive, "Metadata.Container");
+        profile.compare(
+            "Metadata.Unrelated:CL_TYPE_ZIP:*:^stocklist[.]txt$:*:*:*:*:*:*\n",
+            &[("competing.hdb", &hash)],
+            options,
+            &[(label, archive, Some("Metadata.Container.UNOFFICIAL"))],
+        )?;
+    }
     Ok(())
 }
 

@@ -595,6 +595,7 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
         records.sort_unstable();
         records.dedup();
         let attempted = records.len();
+        let track_unpack = metadata && attempted >= 4;
         let mut unpacked = 0;
         let mut last_end = 0;
         for (offset, sizes) in records {
@@ -610,7 +611,7 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
                 return Ok(Handling::Incomplete);
             }
             last_end = offset + entry.consumed;
-            let status = if metadata {
+            let status = if track_unpack {
                 entry.visit_counted(sink, &mut unpacked)?
             } else {
                 entry.visit(sink, false)?
@@ -621,7 +622,7 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
                 other => return Ok(other),
             }
         }
-        if metadata && unpacked != 0 && unpacked <= attempted / 4 {
+        if track_unpack && unpacked != 0 && unpacked <= attempted / 4 {
             return retry_local(bytes, unpacked, sink);
         }
     }
@@ -654,6 +655,7 @@ fn retry_local(
         };
         match entry.visit_counted(sink, &mut unpacked)? {
             Handling::Complete => (),
+            Handling::Stopped => return Ok(Handling::Complete),
             other => return Ok(other),
         }
         bytes = &bytes[entry.consumed..];
