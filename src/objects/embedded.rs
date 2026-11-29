@@ -115,7 +115,13 @@ pub(super) fn extract(
                 break;
             }
             let (magic, kind) = MAGICS[found.pattern().as_usize()];
-            if types.is_some_and(|types| !types.permits(at, magic.len())) {
+            // The stock AC parts differ from these parser markers by one byte.
+            let part_len = match kind {
+                "CL_TYPE_ISO9660" => iso::PVD.len() - 1,
+                "CL_TYPE_AUTOIT" => autoit::MAGIC.len() + 1,
+                _ => magic.len(),
+            };
+            if types.is_some_and(|types| !types.permits(at, part_len)) {
                 continue;
             }
             if kind == "CL_TYPE_ISO9660" {
@@ -146,10 +152,7 @@ pub(super) fn extract(
                 continue;
             }
             let mut suffix = &bytes[at..];
-            if kind == "CL_TYPE_AUTOIT"
-                && (!autoit::recognized(suffix)
-                    || types.is_some_and(|types| !types.permits(at, 23)))
-            {
+            if kind == "CL_TYPE_AUTOIT" && !autoit::recognized(suffix) {
                 continue;
             }
             if kind == "CL_TYPE_ISHIELD_MSI"

@@ -1103,7 +1103,7 @@ impl Traversal<'_> {
                 if let Some((offset, disk)) = *entry {
                     let allowed = match disk {
                         classify::Disk::Iso(layout) => {
-                            types.permits(offset, 6)
+                            types.permits(offset, iso::PVD.len() - 1)
                                 && types.permits(layout.next_type_part(offset), 5)
                         }
                         classify::Disk::Udf => types.permits(offset, 6),
