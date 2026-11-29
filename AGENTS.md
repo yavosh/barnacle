@@ -16,6 +16,7 @@ Barnacle is an independent Rust implementation of a scanner for ClamAV signature
 - Prefer the simplest readable solution; avoid unnecessary abstractions.
 - **Surgical edits:** change only lines the request requires. Don't "improve" adjacent code/comments/formatting. Match existing style even if you'd write it differently. Mention unrelated issues/dead code — don't fix unasked. Clean up orphans you created (unused imports/vars); leave pre-existing dead code alone.
 - For non-trivial changes, challenge your own work first: "is there a more elegant way?"
+- Before opening a PR, check changed Rust modules for large inline test modules. Move them into a separate `tests.rs` in the module directory and keep `#[cfg(test)] mod tests;` in the parent module.
 
 ## Hard Constraints (never violate)
 
