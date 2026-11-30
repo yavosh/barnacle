@@ -131,6 +131,53 @@ fn corrupt_historical_manifest(cld: &Path) -> io::Result<()> {
     Err(io::Error::other("missing bytecode.info"))
 }
 
+fn check_older_cvd(executable: &Path, root: &Path, older: &Path, newer: &Path) -> io::Result<()> {
+    let db = root.join("older-cvd");
+    fs::create_dir(&db)?;
+    let cvd = db.join("bytecode.cvd");
+    fs::copy(older, &cvd)?;
+    cld(newer, &db.join("bytecode.cld"), true)?;
+    // MD5 of the harmless text "abc".
+    fs::write(
+        db.join("receipt.hdb"),
+        "900150983cd24fb0d6963f7d28e17f72:3:Receipt\n",
+    )?;
+    let config = root.join("older-cvd.conf");
+    let socket = root.join("older-cvd.sock");
+    fs::write(
+        &config,
+        format!(
+            "Foreground yes\nDatabaseDirectory {}\nLocalSocket {}\nBytecode no\n",
+            db.display(),
+            socket.display()
+        ),
+    )?;
+    drop(daemon::Daemon::start(executable, &config, &socket)?);
+    if socket.exists() {
+        fs::remove_file(&socket)?;
+    }
+
+    let mut archive = File::options().read(true).write(true).open(&cvd)?;
+    let offset = archive.seek(SeekFrom::End(-1))?;
+    assert!(offset >= 512);
+    let mut last = [0];
+    archive.read_exact(&mut last)?;
+    archive.seek(SeekFrom::Start(offset))?;
+    archive.write_all(&[last[0] ^ 1])?;
+    drop(archive);
+    let error = match daemon::Daemon::start(executable, &config, &socket) {
+        Ok(_) => panic!("daemon accepted an older CVD with a corrupt payload"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("bytecode.cvd")
+            && (error.contains("Can't verify database integrity")
+                || error.contains("CVD payload MD5 differs from its header")),
+        "{error}"
+    );
+    Ok(())
+}
+
 fn scan(socket: &Path, bytes: &[u8]) -> io::Result<String> {
     daemon::unix_request(socket, &daemon::stream_frame(bytes)?)
 }
@@ -187,6 +234,7 @@ fn compare(executable: &Path, historical: Option<&Path>) -> io::Result<()> {
                     60_449,
                     "fb1ae86172fe4a7d4c1952395b8f568112ca7862f013dbdfd211b29aeca1dcfc",
                 )?;
+                check_older_cvd(executable, root, &older, &source)?;
                 let damaged = cvd.join("bytecode.cld");
                 cld(&older, &damaged, false)?;
                 corrupt_historical_manifest(&damaged)?;
