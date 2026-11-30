@@ -1,3 +1,5 @@
+<img src="docs/assets/barnacle-logo.svg" alt="Barnacle logo" width="64" height="64">
+
 # Barnacle
 
 Barnacle is an independent Rust implementation of `clamd`, the ClamAV scanning daemon.
