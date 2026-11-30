@@ -61,9 +61,14 @@ The test used Depot revision `531704866a5d1881f23a4beb633dcdefb0da6bb9` in an is
 Run the ordinary Rust tests with `cargo test --locked --all-targets`.
 Use the pinned Debian environment for the stock lifecycle, real signature archive, and systemd socket activation tests.
 Set `snapshot_dir` to the directory containing the verified archives.
+Set `cbc_fixture` to the pinned upstream CBC fixture. [Bytecode comparison](bytecode.md)
+Set `historical_bytecode_cvd` to the signed version 19 CVD from the upstream reference tests. [Historical fixture](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/unit_tests/input/bytecode_sigs/bytecode.cvd)
 
 ```sh
-BARNACLE_CVD_DIR="$snapshot_dir" cargo test --locked --all-targets -- --include-ignored
+BARNACLE_CVD_DIR="$snapshot_dir" \
+BARNACLE_CBC_FIXTURE="$cbc_fixture" \
+BARNACLE_HISTORICAL_BYTECODE_CVD="$historical_bytecode_cvd" \
+  cargo test --locked --all-targets -- --include-ignored
 ```
 
 The activation test invokes the packaged `systemd-socket-activate` launcher on a private Unix socket.
