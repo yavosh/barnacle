@@ -258,7 +258,6 @@ fn archives_fail_closed_before_activation() {
 #[test]
 fn dynamic_config_is_pinned_to_its_generation() {
     let fixture = Fixture::new();
-    fixture.write("local.hdb", rule(b"stockroom note", "Local"));
     fixture.write("daily.cfg", "ARCHIVE:0x3ffffffd\n");
     let first = Generation::load(&fixture.config).unwrap();
     assert!(!first.objects.scan_zip);

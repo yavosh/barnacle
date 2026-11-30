@@ -377,6 +377,7 @@ impl Generation {
                             | "ndu"
                             | "ldu"
                             | "cat"
+                            | "cfg"
                     )
                 })
                 || !allowlist_paths.is_empty())
