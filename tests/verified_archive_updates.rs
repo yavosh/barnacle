@@ -107,6 +107,30 @@ fn corrupt_daily(source: &Path, output: &Path) -> io::Result<()> {
     Err(io::Error::other("missing daily.cfg"))
 }
 
+fn corrupt_historical_manifest(cld: &Path) -> io::Result<()> {
+    let mut file = File::options().read(true).write(true).open(cld)?;
+    file.seek(SeekFrom::Start(512))?;
+    let mut archive = tar::Archive::new(&mut file);
+    for entry in archive.entries()? {
+        let entry = entry?;
+        if entry.path()?.as_ref() == Path::new("bytecode.info") {
+            let offset = 512 + entry.raw_file_position();
+            let mut info = Vec::new();
+            entry.take(1024).read_to_end(&mut info)?;
+            let dsig = b"\nDSIG:";
+            let index = info
+                .windows(dsig.len())
+                .position(|window| window == dsig)
+                .ok_or_else(|| io::Error::other("missing historical manifest signature"))?
+                + dsig.len();
+            let replacement = if info[index] == b'a' { b'b' } else { b'a' };
+            file.seek(SeekFrom::Start(offset + index as u64))?;
+            return file.write_all(&[replacement]);
+        }
+    }
+    Err(io::Error::other("missing bytecode.info"))
+}
+
 fn scan(socket: &Path, bytes: &[u8]) -> io::Result<String> {
     daemon::unix_request(socket, &daemon::stream_frame(bytes)?)
 }
@@ -122,7 +146,7 @@ fn wait(message: &str, mut ready: impl FnMut() -> io::Result<bool>) -> io::Resul
     Err(io::Error::new(io::ErrorKind::TimedOut, message.to_owned()))
 }
 
-fn compare(executable: &Path) -> io::Result<()> {
+fn compare(executable: &Path, historical: Option<&Path>) -> io::Result<()> {
     let snapshot = std::env::var_os("BARNACLE_CVD_DIR")
         .ok_or_else(|| io::Error::other("set BARNACLE_CVD_DIR to the verified snapshot"))?;
     let snapshot = Path::new(&snapshot).canonicalize()?;
@@ -131,9 +155,9 @@ fn compare(executable: &Path) -> io::Result<()> {
         .tempdir_in("/tmp")?;
     let root = root.path();
     let cvd = root.join("cvd");
-    let clds = root.join("cld");
+    let replacement = root.join("replacement");
     let broken = root.join("broken");
-    for dir in [&cvd, &clds, &broken] {
+    for dir in [&cvd, &replacement, &broken] {
         fs::create_dir(dir)?;
     }
     let pinned = [
@@ -153,8 +177,28 @@ fn compare(executable: &Path) -> io::Result<()> {
         let stem = cvd_name.strip_suffix(".cvd").unwrap();
         let source = cvd.join(cvd_name);
         copy_verified(&snapshot.join(cvd_name), &source, length, digest)?;
+        if let Some(historical) = historical {
+            if stem == "bytecode" {
+                // ClamAV 1.4.3 unit_tests/input/bytecode_sigs/bytecode.cvd, version 19.
+                let older = replacement.join(cvd_name);
+                copy_verified(
+                    historical,
+                    &older,
+                    60_449,
+                    "fb1ae86172fe4a7d4c1952395b8f568112ca7862f013dbdfd211b29aeca1dcfc",
+                )?;
+                let damaged = cvd.join("bytecode.cld");
+                cld(&older, &damaged, false)?;
+                corrupt_historical_manifest(&damaged)?;
+                symlink(damaged, broken.join("bytecode.cld"))?;
+            } else {
+                symlink(&source, replacement.join(cvd_name))?;
+                symlink(&source, broken.join(cvd_name))?;
+            }
+            continue;
+        }
         let name = format!("{stem}.cld");
-        let target = clds.join(&name);
+        let target = replacement.join(&name);
         cld(&source, &target, stem == "bytecode")?;
         if stem == "daily" {
             corrupt_daily(&target, &broken.join(name))?;
@@ -163,18 +207,19 @@ fn compare(executable: &Path) -> io::Result<()> {
         }
     }
     allow(&cvd, BEFORE)?;
-    allow(&clds, AFTER)?;
+    allow(&replacement, AFTER)?;
     allow(&broken, BEFORE)?;
     select(root, &cvd)?;
     let socket = root.join("sock");
     let config = root.join("clamd.conf");
     let log = root.join("service.log");
+    let bytecode = if historical.is_some() { "no" } else { "yes" };
     fs::write(
         &config,
         format!(
             "Foreground yes\nDisableCache yes\nSelfCheck 0\nConcurrentDatabaseReload yes\n\
         DatabaseDirectory {}\nLocalSocket {}\nLogFile {}\n\
-        MaxScanSize 20\nMaxFileSize 64\nAlertExceedsMax yes\n",
+        MaxScanSize 20\nMaxFileSize 64\nAlertExceedsMax yes\nBytecode {bytecode}\n",
             root.join("current").display(),
             socket.display(),
             log.display()
@@ -185,13 +230,14 @@ fn compare(executable: &Path) -> io::Result<()> {
         assert_eq!(daemon::unix_request(&socket, b"zVERSION\0")?, VERSION);
         assert_eq!(scan(&socket, BEFORE)?, "stream: OK\0");
         assert_eq!(scan(&socket, AFTER)?, LIMIT);
-        select(root, &clds)?;
+        select(root, &replacement)?;
         assert_eq!(daemon::unix_request(&socket, b"zRELOAD\0")?, "RELOADING\0");
-        wait("CLD replacement did not become active", || {
-            if fs::read_to_string(&log)?.contains("Database reload failed") {
-                return Err(io::Error::other(
-                    "daemon rejected the verified CLD generation",
-                ));
+        wait("replacement did not become active", || {
+            if let Some(failure) = fs::read_to_string(&log)?
+                .lines()
+                .find(|line| line.contains("Database reload failed"))
+            {
+                return Err(io::Error::other(failure.to_owned()));
             }
             Ok(scan(&socket, AFTER)? == "stream: OK\0")
         })?;
@@ -219,16 +265,38 @@ fn compare(executable: &Path) -> io::Result<()> {
 #[test]
 #[ignore = "requires the verified archives in BARNACLE_CVD_DIR"]
 fn barnacle_verified_archive_updates() -> io::Result<()> {
-    compare(Path::new(env!("CARGO_BIN_EXE_barnacle")))
+    compare(Path::new(env!("CARGO_BIN_EXE_barnacle")), None)
 }
 
-#[test]
-#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1 and BARNACLE_CVD_DIR"]
-fn stock_verified_archive_updates() -> io::Result<()> {
+fn stock_daemon() -> io::Result<&'static Path> {
     let package = Command::new("dpkg-query")
         .args(["-W", "-f=${Version}", "clamav-daemon"])
         .output()?;
     assert!(package.status.success());
     assert_eq!(package.stdout, b"1.4.3+dfsg-1");
-    compare(Path::new("/usr/sbin/clamd"))
+    Ok(Path::new("/usr/sbin/clamd"))
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1 and BARNACLE_CVD_DIR"]
+fn stock_verified_archive_updates() -> io::Result<()> {
+    compare(stock_daemon()?, None)
+}
+
+fn historical_update(executable: &Path) -> io::Result<()> {
+    let historical = std::env::var_os("BARNACLE_HISTORICAL_BYTECODE_CVD")
+        .ok_or_else(|| io::Error::other("set BARNACLE_HISTORICAL_BYTECODE_CVD to bytecode v19"))?;
+    compare(executable, Some(Path::new(&historical)))
+}
+
+#[test]
+#[ignore = "requires BARNACLE_CVD_DIR and BARNACLE_HISTORICAL_BYTECODE_CVD"]
+fn barnacle_historical_bytecode_update() -> io::Result<()> {
+    historical_update(Path::new(env!("CARGO_BIN_EXE_barnacle")))
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_HISTORICAL_BYTECODE_CVD"]
+fn stock_historical_bytecode_update() -> io::Result<()> {
+    historical_update(stock_daemon()?)
 }

@@ -63,27 +63,34 @@ impl Kind {
         match self {
             Self::Main => path.file_stem().is_some_and(|stem| stem == "main"),
             Self::Daily => path.file_stem().is_some_and(|stem| stem == "daily"),
-            Self::Bytecode => path.extension().is_some_and(|ext| ext == "cbc"),
+            Self::Bytecode => {
+                path.extension().is_some_and(|ext| ext == "cbc")
+                    || path.file_name().is_some_and(|name| name == "last.hdb")
+            }
         }
     }
 }
 
-pub(super) struct VerifiedArchive {
+struct Archive {
     file: File,
     gzip: bool,
     cld: bool,
     kind: Kind,
     header: Header,
-    manifest: Manifest,
     name: String,
     sha256: [u8; 32],
+}
+
+pub(super) struct VerifiedArchive {
+    archive: Archive,
+    manifest: Manifest,
 }
 
 pub(super) fn open_archives(
     inputs: &[Source],
     directory: &Path,
 ) -> io::Result<HashMap<usize, VerifiedArchive>> {
-    let mut selected: HashMap<Kind, (usize, VerifiedArchive)> = HashMap::new();
+    let mut selected: HashMap<Kind, (usize, Archive)> = HashMap::new();
     for (index, source) in inputs.iter().enumerate() {
         let is_cld = source
             .path
@@ -96,7 +103,7 @@ pub(super) fn open_archives(
         if !is_cld && !is_cvd {
             continue;
         }
-        let archive = VerifiedArchive::open(source, directory, is_cld).map_err(|err| {
+        let archive = Archive::open(source, directory, is_cld).map_err(|err| {
             io::Error::new(err.kind(), format!("{}: {err}", source.path.display()))
         })?;
         if selected.get(&archive.kind).is_none_or(|(_, old)| {
@@ -105,10 +112,14 @@ pub(super) fn open_archives(
             selected.insert(archive.kind, (index, archive));
         }
     }
-    Ok(selected.into_values().collect())
+    // Select header versions first. A losing CLD never contributes a manifest.
+    selected
+        .into_values()
+        .map(|(index, archive)| archive.verify().map(|archive| (index, archive)))
+        .collect()
 }
 
-impl VerifiedArchive {
+impl Archive {
     fn open(source: &Source, directory: &Path, cld: bool) -> io::Result<Self> {
         let kind = Kind::from_path(&source.path)?;
         if !(HEADER_BYTES as u64 + 2..=MAX_ARCHIVE_BYTES).contains(&source.length) {
@@ -134,7 +145,6 @@ impl VerifiedArchive {
         let mut magic = [0; 2];
         file.read_exact(&mut magic)?;
         let gzip = magic == [0x1f, 0x8b];
-        let manifest = with_archive(&mut file, gzip, |input| read_manifest(input, kind, &header))?;
         let name = source
             .path
             .file_name()
@@ -147,23 +157,37 @@ impl VerifiedArchive {
             cld,
             kind,
             header,
-            manifest,
             name,
             sha256,
         })
     }
 
+    fn verify(mut self) -> io::Result<VerifiedArchive> {
+        let manifest = with_archive(&mut self.file, self.gzip, |input| {
+            read_manifest(input, self.kind, &self.header)
+        })
+        .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", self.name)))?;
+        Ok(VerifiedArchive {
+            archive: self,
+            manifest,
+        })
+    }
+}
+
+impl VerifiedArchive {
     pub(super) fn daily(&self) -> Option<(u32, u64)> {
-        (self.kind == Kind::Daily).then_some((self.header.version, self.header.timestamp))
+        let archive = &self.archive;
+        (archive.kind == Kind::Daily).then_some((archive.header.version, archive.header.timestamp))
     }
 
     pub(super) fn provenance(&self) -> String {
+        let archive = &self.archive;
         format!(
             "{} version={} flevel={} sha256={}",
-            self.name,
-            self.header.version,
-            self.header.functionality,
-            hex(&self.sha256)
+            archive.name,
+            archive.header.version,
+            archive.header.functionality,
+            hex(&archive.sha256)
         )
     }
 
@@ -174,23 +198,23 @@ impl VerifiedArchive {
         bytecode: Option<&mut HashMap<PathBuf, Box<[u8]>>>,
         load_pua: bool,
     ) -> io::Result<()> {
-        if self.header.functionality > PINNED_FLEVEL {
+        let Archive {
+            mut file,
+            gzip,
+            kind,
+            header,
+            name,
+            ..
+        } = self.archive;
+        if header.functionality > PINNED_FLEVEL {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 format!(
                     "{} requires functionality level {}",
-                    self.name, self.header.functionality
+                    name, header.functionality
                 ),
             ));
         }
-        let Self {
-            mut file,
-            gzip,
-            kind,
-            manifest,
-            name,
-            ..
-        } = self;
         let mut extraction = Extraction {
             directory,
             paths,
@@ -198,7 +222,7 @@ impl VerifiedArchive {
             load_pua,
         };
         with_archive(&mut file, gzip, |input| {
-            extraction.read(input, kind, manifest)
+            extraction.read(input, kind, self.manifest)
         })
         .map_err(|err| io::Error::new(err.kind(), format!("{name}: {err}")))
     }
@@ -327,7 +351,7 @@ impl Extraction<'_> {
                 "hdb" | "hsb" | "ndb" | "ldb" | "idb" | "cdb" | "crb" | "ftm" | "pdb" | "wdb"
                 | "mdb" | "msb" | "ign" | "ign2" | "fp" | "sfp" | "cfg" | "hdu" | "hsu" | "mdu"
                 | "msu" | "ndu" | "ldu"
-                    if kind != Kind::Bytecode =>
+                    if kind != Kind::Bytecode || name == "last.hdb" =>
                 {
                     let (written, digest) = copy_member(&mut file, File::create_new(&path)?)?;
                     self.paths.push((path.clone(), true));
@@ -440,7 +464,9 @@ pub(super) fn extract(
     load_pua: bool,
 ) -> io::Result<()> {
     let source = Source::new(path.to_owned(), &std::fs::metadata(path)?);
-    VerifiedArchive::open(&source, directory, false)?.extract(directory, paths, bytecode, load_pua)
+    Archive::open(&source, directory, false)?
+        .verify()?
+        .extract(directory, paths, bytecode, load_pua)
 }
 
 #[cfg(test)]

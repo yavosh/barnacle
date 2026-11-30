@@ -10,9 +10,10 @@ target/release/barnacle serve --foreground --config-file /path/to/clamd.conf
 Barnacle reads external databases from `DatabaseDirectory`. Use `TemporaryDirectory` for the compiled index during startup and reload.
 Keep FreshClam responsible for downloads. Barnacle accepts signed `main`, `daily`, and `bytecode` CVD and CLD archives with supported members and functionality levels.
 For CVD inputs, Barnacle checks the outer signature. For both formats, it authenticates the signed `.info` manifest and checks each database member's SHA-256 and length.
-If CVD and CLD versions coexist, Barnacle selects the newer authenticated version. It selects CLD when versions are equal.
+If CVD and CLD versions coexist, Barnacle selects the newer header version. It selects CLD when versions are equal.
+It authenticates the selected manifest before activation. An older CLD's manifest does not affect selection.
 The daemon logs each loaded archive's version, functionality level, SHA-256, and index format after activation.
-The paired tests exercise an update from a CVD set to the same signed generation in compressed and uncompressed CLD containers. [Update coverage](compatibility-matrix.md#database-coverage)
+Paired tests cover compressed and uncompressed CLDs and switching between two signed bytecode versions. The historical test disables bytecode execution. [Update coverage](compatibility-matrix.md#database-coverage)
 The Linux arm64 executable links to libc and the GCC runtime. It starts its own scanner and listeners.
 
 For offline use, compile a local whole-file signature database and verify the resulting index.
