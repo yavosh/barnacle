@@ -9,6 +9,7 @@ mod zip;
 use md5::{Digest, Md5};
 use sha1::Sha1;
 use sha2::Sha256;
+use std::os::unix::fs::symlink;
 use std::{fs, io, path::Path, process::Command};
 
 const FIRST: &[u8] = b"Quarterly stationery receipt";
@@ -31,9 +32,25 @@ fn compare(
     options: &str,
     cases: &[(&str, &[u8], Option<&str>)],
 ) -> io::Result<()> {
+    compare_databases(executable, miss, inputs, options, cases, None)
+}
+
+fn compare_databases(
+    executable: &Path,
+    miss: &str,
+    inputs: &[(&str, &[u8])],
+    options: &str,
+    cases: &[(&str, &[u8], Option<&str>)],
+    snapshot: Option<&Path>,
+) -> io::Result<()> {
     let root = tempfile::tempdir_in("/tmp")?;
     let db = root.path().join("db");
     fs::create_dir(&db)?;
+    if let Some(snapshot) = snapshot {
+        for name in ["main.cvd", "daily.cvd", "bytecode.cvd"] {
+            symlink(snapshot.join(name), db.join(name))?;
+        }
+    }
     for (name, data) in inputs {
         fs::write(db.join(name), data)?;
     }
@@ -319,6 +336,60 @@ fn compare_limit_order(executable: &Path, miss: &str) -> io::Result<()> {
     )
 }
 
+fn compare_verified_scan_size_limit(executable: &Path) -> io::Result<()> {
+    const ALLOWED: &[u8] = b"Quarterly stationery receipt A";
+    const CONTROL: &[u8] = b"Quarterly stationery receipt B";
+    const SIZE_ALERT: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
+    const OPTIONS: &str = "Bytecode no\nMaxScanSize 20\nMaxFileSize 64\nAlertExceedsMax yes\n";
+    let snapshot = std::env::var_os("BARNACLE_CVD_DIR")
+        .ok_or_else(|| io::Error::other("set BARNACLE_CVD_DIR to the verified snapshot"))?;
+    let snapshot = Path::new(&snapshot).canonicalize()?;
+    let allow = md5_rule(ALLOWED, "Allowlist.VerifiedSize");
+    compare_databases(
+        executable,
+        "OK",
+        &[("local.fp", allow.as_bytes())],
+        OPTIONS,
+        &[
+            (
+                "verified generation honors the local exact allowlist",
+                ALLOWED,
+                None,
+            ),
+            (
+                "same-size unlisted control retains the size alert",
+                CONTROL,
+                Some(SIZE_ALERT),
+            ),
+        ],
+        Some(&snapshot),
+    )?;
+    compare_databases(
+        executable,
+        "OK",
+        &[
+            ("local.fp", allow.as_bytes()),
+            ("local.ign2", b"Allowlist.VerifiedSize\n"),
+        ],
+        OPTIONS,
+        &[(
+            "ignored allowlist rule leaves the size alert",
+            ALLOWED,
+            Some(SIZE_ALERT),
+        )],
+        Some(&snapshot),
+    )
+}
+
+fn verify_stock() -> io::Result<()> {
+    let package = Command::new("dpkg-query")
+        .args(["-W", "-f=${Version}", "clamav-daemon"])
+        .output()?;
+    assert!(package.status.success());
+    assert_eq!(package.stdout, b"1.4.3+dfsg-1");
+    Ok(())
+}
+
 #[test]
 fn barnacle_local_file_allowlists() -> io::Result<()> {
     let executable = Path::new(env!("CARGO_BIN_EXE_barnacle"));
@@ -332,14 +403,23 @@ fn barnacle_local_file_allowlists() -> io::Result<()> {
 #[test]
 #[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1"]
 fn stock_clamd_local_file_allowlists() -> io::Result<()> {
-    let package = Command::new("dpkg-query")
-        .args(["-W", "-f=${Version}", "clamav-daemon"])
-        .output()?;
-    assert!(package.status.success());
-    assert_eq!(package.stdout, b"1.4.3+dfsg-1");
+    verify_stock()?;
     let executable = Path::new("/usr/sbin/clamd");
     compare_scopes(executable, "OK")?;
     compare_normalized(executable, "OK")?;
     compare_catalog_sizes(executable, "OK")?;
     compare_limit_order(executable, "OK")
+}
+
+#[test]
+#[ignore = "requires the verified archives in BARNACLE_CVD_DIR"]
+fn barnacle_verified_allowlist_size_limit() -> io::Result<()> {
+    compare_verified_scan_size_limit(Path::new(env!("CARGO_BIN_EXE_barnacle")))
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1 and BARNACLE_CVD_DIR"]
+fn stock_clamd_verified_allowlist_size_limit() -> io::Result<()> {
+    verify_stock()?;
+    compare_verified_scan_size_limit(Path::new("/usr/sbin/clamd"))
 }
