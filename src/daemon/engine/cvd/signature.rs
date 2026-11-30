@@ -2,7 +2,7 @@
 
 use super::invalid;
 use rsa::{BoxedUint, PublicKey, hazmat, traits::PublicKeyParts};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, io, str::FromStr};
 
 pub(super) const HEADER_BYTES: usize = 512;
@@ -27,6 +27,8 @@ const MANIFEST_MODULUS: &str = concat!(
     "8482151013142393373316337519977244732747977",
 );
 const MANIFEST_EXPONENT: u32 = 100_002_049;
+const MANIFEST_SIGNATURE_BYTES: usize = 256;
+const MANIFEST_DIGEST_BYTES: usize = 32;
 
 #[derive(Debug)]
 pub(super) struct Header {
@@ -161,11 +163,11 @@ impl Manifest {
         let signature = trailer
             .strip_prefix("DSIG:")
             .ok_or_else(|| invalid("ClamAV archive manifest is missing its signature"))?;
-        let signature = decode_signature::<256>(signature)?;
-        let key = public_key(MANIFEST_MODULUS, MANIFEST_EXPONENT, 2048);
-        // RustCrypto requires a salt equal to the 32-byte SHA-256 output.
-        key.pss_verify::<Sha256>(signed.as_bytes(), &signature)
-            .map_err(|_| invalid("invalid ClamAV archive manifest signature"))?;
+        let signature = decode_signature::<MANIFEST_SIGNATURE_BYTES>(signature)?;
+        let digest = Sha256::digest(signed.as_bytes()).into();
+        if !manifest_signature_matches(&digest, &signature) {
+            return Err(invalid("invalid ClamAV archive manifest signature"));
+        }
         Self::parse_signed(signed, outer)
     }
 
@@ -214,6 +216,53 @@ impl Manifest {
         }
         Ok(Self { members })
     }
+}
+
+fn manifest_signature_matches(
+    digest: &[u8; MANIFEST_DIGEST_BYTES],
+    signature: &[u8; MANIFEST_SIGNATURE_BYTES],
+) -> bool {
+    const DB_BYTES: usize = MANIFEST_SIGNATURE_BYTES - MANIFEST_DIGEST_BYTES - 1;
+    let key = public_key(MANIFEST_MODULUS, MANIFEST_EXPONENT, 2048);
+    let Ok(representative) = BoxedUint::from_be_slice(signature, 2048) else {
+        return false;
+    };
+    if representative >= *key.n().as_ref() {
+        return false;
+    }
+    let Ok(recovered) = hazmat::rsa_encrypt(&key, &representative) else {
+        return false;
+    };
+    let mut encoded = recovered.to_be_bytes();
+    let (db, remainder) = encoded.split_at_mut(DB_BYTES);
+    let (expected_hash, trailer) = remainder.split_at(MANIFEST_DIGEST_BYTES);
+    // ClamAV reserves one high bit in the fixed 256-byte PSS encoding,
+    // even with a modulus whose actual bit length is 2047.
+    if db[0] & 0x80 != 0 || trailer != [0xbc] {
+        return false;
+    }
+    for (counter, block) in db.chunks_mut(MANIFEST_DIGEST_BYTES).enumerate() {
+        let mut mgf = Sha256::new();
+        mgf.update(expected_hash);
+        mgf.update((counter as u32).to_be_bytes());
+        for (byte, mask) in block.iter_mut().zip(mgf.finalize()) {
+            *byte ^= mask;
+        }
+    }
+    db[0] &= 0x7f;
+    let (prefix, salt) = db.split_at(DB_BYTES - MANIFEST_DIGEST_BYTES);
+    let [padding @ .., 1] = prefix else {
+        return false;
+    };
+    if padding.iter().any(|&byte| byte != 0) {
+        return false;
+    }
+
+    let mut hash = Sha256::new();
+    hash.update([0; 8]);
+    hash.update(digest);
+    hash.update(salt);
+    hash.finalize().as_slice() == expected_hash
 }
 
 fn public_key(modulus: &str, exponent: u32, width: u32) -> PublicKey {

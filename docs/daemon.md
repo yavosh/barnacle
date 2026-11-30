@@ -14,6 +14,7 @@ If CVD and CLD versions coexist, Barnacle selects the newer header version. It s
 It authenticates the selected manifest before activation. An older CLD's manifest does not affect selection.
 The daemon logs each loaded archive's version, functionality level, SHA-256, and index format after activation.
 Paired tests cover compressed and uncompressed CLDs and switching between two signed bytecode versions. The historical test disables bytecode execution. [Update coverage](compatibility-matrix.md#database-coverage)
+A live reload from daily v28187 to v28197 matched stock version replies and allowlist verdicts for both CVD and CLD inputs.
 The Linux arm64 executable links to libc and the GCC runtime. It starts its own scanner and listeners.
 
 For offline use, compile a local whole-file signature database and verify the resulting index.

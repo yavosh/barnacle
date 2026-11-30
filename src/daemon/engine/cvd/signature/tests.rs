@@ -77,6 +77,34 @@ fn signed_rows_require_unique_flat_names_exact_sizes_and_digests() -> io::Result
 }
 
 #[test]
+fn verifies_fixed_width_signature_from_daily_28197() -> io::Result<()> {
+    // Public DSIG and SHA-256 of the signed daily.info bytes from FreshClam.
+    const SIGNATURE: &str = concat!(
+        "oMkY/I9l5wfu5aKUlhB54jm9rMr485NBY8M5Z5BLo/1OXDp6zOZsdtkElTzfFyKx9n3oIZUS",
+        "qSFmvRM8Go/W4NqjmuyeD0UnL3CVTff/PP5nHTeoRCToRMJXIcTlwz6LHyVKMA1LZH72JjRd",
+        "roxNlW3T9G1znVqUOEyh1b0IRfUB7PE3x0/ZT2dCfvwY+8wqNu405MEsgALtfSLnofLhXuWF",
+        "qZTPIkF91gevLIMekjZlk+FTbBsYf3wzmwnmWVBAPyMQdEMbe9HrLrweYSNWEWhoAvjNnFkj",
+        "eGuugBHM4EU3Q0hxTJxdHk04uwoYLSVsTvMCv1FuW5NIQcQayHdJkb",
+    );
+    let digest =
+        hex_bytes("fa6a7eb85aa97f9bde7bc2786812050670baca85f6020e129714af1a092810c8").unwrap();
+    let signature = decode_signature::<MANIFEST_SIGNATURE_BYTES>(SIGNATURE)?;
+    assert!(manifest_signature_matches(&digest, &signature));
+
+    let mut altered_signature = signature;
+    altered_signature[MANIFEST_SIGNATURE_BYTES - 1] ^= 1;
+    assert!(!manifest_signature_matches(&digest, &altered_signature));
+    let mut altered_digest = digest;
+    altered_digest[0] ^= 1;
+    assert!(!manifest_signature_matches(&altered_digest, &signature));
+    assert!(!manifest_signature_matches(
+        &digest,
+        &[0xff; MANIFEST_SIGNATURE_BYTES]
+    ));
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the verified archives in BARNACLE_CVD_DIR"]
 fn public_signatures_authenticate_the_pinned_archives() -> io::Result<()> {
     let directory = std::env::var_os("BARNACLE_CVD_DIR")
