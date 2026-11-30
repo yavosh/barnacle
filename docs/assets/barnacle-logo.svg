@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="39" height="39" viewBox="0 0 39 39">
+  <title>Barnacle</title>
+  <rect x=".5" y=".5" width="38" height="38" rx="10.5" fill="#d6f47a" stroke="#e5fc9c"/>
+  <circle cx="19.5" cy="19.5" r="9.5" fill="none" stroke="#162016" stroke-width="2"/>
+  <circle cx="19.5" cy="19.5" r="3.5" fill="#162016"/>
+  <circle cx="26" cy="11" r="2" fill="#162016"/>
+</svg>
