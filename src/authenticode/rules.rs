@@ -5,6 +5,8 @@ use std::{io, path::Path};
 #[derive(Default)]
 pub struct CertificateRules {
     pub(super) rules: Vec<Rule>,
+    pub(super) enrolled: Vec<super::trust::Key<Box<[u8]>>>,
+    pub(super) image_order: Vec<usize>,
 }
 
 pub(super) struct Rule {
@@ -146,7 +148,10 @@ impl CertificateRules {
             })?;
         }
         rules.reverse();
-        Ok(Self { rules })
+        Ok(Self {
+            rules,
+            ..Self::default()
+        })
     }
 }
 

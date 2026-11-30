@@ -1,5 +1,6 @@
-//! Borrowed parsers for the embedded Authenticode PKCS #7 profile.
+//! Borrowed parsers for Authenticode images and signed Windows catalogs.
 
+mod catalog;
 mod certificate;
 mod crypto;
 
@@ -29,6 +30,7 @@ const COUNTERSIGNATURE: &[u8] = b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x06";
 const TIMESTAMP_TOKEN: &[u8] = b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x10\x01\x04";
 const SPC_INDIRECT_DATA: &[u8] = b"\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04";
 const SPC_PE_IMAGE_DATA: &[u8] = b"\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x0f";
+const CATALOG_CONTENT: &[u8] = b"\x2b\x06\x01\x04\x01\x82\x37\x0a\x01";
 const NESTED_SIGNATURES: &[u8] = b"\x2b\x06\x01\x04\x01\x82\x37\x02\x04\x01";
 const RFC3161_COUNTERSIGNATURE: &[u8] = b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01";
 
@@ -134,16 +136,25 @@ pub(super) struct Envelope<'a> {
     content: &'a [u8],
     signer_infos: Reader<'a>,
     algorithm: HashAlgorithm,
+    content_type: &'static [u8],
 }
 
 impl<'a> Envelope<'a> {
     pub fn parse(input: &'a [u8], check: &mut Check<'_>) -> io::Result<Option<Self>> {
-        optional(Self::parse_inner(input, check))
+        optional(Self::parse_inner(input, SPC_INDIRECT_DATA, check))
     }
 
-    fn parse_inner(input: &'a [u8], check: &mut Check<'_>) -> Parsed<Self> {
+    pub fn parse_catalog(input: &'a [u8], check: &mut Check<'_>) -> io::Result<Option<Self>> {
+        optional(Self::parse_inner(input, CATALOG_CONTENT, check))
+    }
+
+    fn parse_inner(
+        input: &'a [u8],
+        content_type: &'static [u8],
+        check: &mut Check<'_>,
+    ) -> Parsed<Self> {
         check()?;
-        // WIN_CERTIFICATE can include alignment bytes after the outer sequence.
+        // Stock accepts alignment bytes after the outer sequence.
         let mut envelope = Reader(input).expect(SEQUENCE)?.reader();
         require(envelope.expect(OID)?.bytes == SIGNED_DATA)?;
         let wrapper = envelope.expect(EXPLICIT_ZERO)?;
@@ -156,7 +167,7 @@ impl<'a> Envelope<'a> {
         algorithms.finish()?;
 
         let mut content_info = fields.expect(SEQUENCE)?.reader();
-        require(content_info.expect(OID)?.bytes == SPC_INDIRECT_DATA)?;
+        require(content_info.expect(OID)?.bytes == content_type)?;
         let content = content_info
             .expect(EXPLICIT_ZERO)?
             .reader()
@@ -186,21 +197,29 @@ impl<'a> Envelope<'a> {
             content,
             signer_infos: fields,
             algorithm,
+            content_type,
         })
     }
 
     pub fn signature(&self, check: &mut Check<'_>) -> io::Result<Option<SignedImage<'a>>> {
-        optional(self.parse_signature(check))
+        optional(self.parse_image(check))
     }
 
-    fn parse_signature(&self, check: &mut Check<'_>) -> Parsed<SignedImage<'a>> {
+    pub fn signed(&self, check: &mut Check<'_>) -> io::Result<Option<Signed<'a>>> {
+        optional(self.parse_signed(check))
+    }
+
+    fn parse_signed(&self, check: &mut Check<'_>) -> Parsed<Signed<'a>> {
         check()?;
         let mut infos = Reader(self.signer_infos.0);
         infos.take_if(EXPLICIT_ONE)?;
         let mut fields = infos.only(SET)?.reader().only(SEQUENCE)?.reader();
         let (signer, _) = Signer::parse(
             &mut fields,
-            Purpose::Code(self.algorithm),
+            Purpose::Code {
+                algorithm: self.algorithm,
+                content_type: self.content_type,
+            },
             self.content,
             check,
         )?;
@@ -211,7 +230,11 @@ impl<'a> Envelope<'a> {
             None => None,
         };
         fields.finish()?;
+        Ok(Signed { signer, timestamp })
+    }
 
+    fn parse_image(&self, check: &mut Check<'_>) -> Parsed<SignedImage<'a>> {
+        let signed = self.parse_signed(check)?;
         let mut content = Reader(self.content);
         let mut subject = content.expect(SEQUENCE)?.reader();
         require(subject.expect(OID)?.bytes == SPC_PE_IMAGE_DATA)?;
@@ -220,8 +243,7 @@ impl<'a> Envelope<'a> {
         let file_digest = digest_info.only(OCTET_STRING)?.bytes;
         require(file_digest.len() == file_digest_algorithm.size())?;
         Ok(SignedImage {
-            signer,
-            timestamp,
+            signed,
             file_digest_algorithm,
             file_digest,
         })
@@ -229,10 +251,14 @@ impl<'a> Envelope<'a> {
 }
 
 pub(super) struct SignedImage<'a> {
-    pub signer: Signer<'a>,
-    pub timestamp: Option<Timestamp<'a>>,
+    pub signed: Signed<'a>,
     pub file_digest_algorithm: HashAlgorithm,
     pub file_digest: &'a [u8],
+}
+
+pub(super) struct Signed<'a> {
+    pub signer: Signer<'a>,
+    pub timestamp: Option<Timestamp<'a>>,
 }
 
 pub(super) struct Timestamp<'a> {
@@ -242,7 +268,10 @@ pub(super) struct Timestamp<'a> {
 
 #[derive(Clone, Copy)]
 enum Purpose {
-    Code(HashAlgorithm),
+    Code {
+        algorithm: HashAlgorithm,
+        content_type: &'static [u8],
+    },
     Timestamp,
 }
 
@@ -272,7 +301,10 @@ impl<'a> Signer<'a> {
         let attrs_values = Attributes::parse(attrs.reader(), purpose, check)?;
 
         match purpose {
-            Purpose::Code(expected) => {
+            Purpose::Code {
+                algorithm: expected,
+                ..
+            } => {
                 require(expected == algorithm)?;
                 require(algorithm_oid(fields)? == crypto::RSA_ENCRYPTION)?;
             }
@@ -323,7 +355,7 @@ impl<'a> Attributes<'a> {
                     require(!content_type)?;
                     let value = attr.only(SET)?.reader().only(OID)?.bytes;
                     require(match purpose {
-                        Purpose::Code(_) => value == SPC_INDIRECT_DATA,
+                        Purpose::Code { content_type, .. } => value == content_type,
                         Purpose::Timestamp => matches!(value, PKCS7_DATA | TIMESTAMP_TOKEN),
                     })?;
                     content_type = true;
