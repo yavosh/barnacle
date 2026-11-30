@@ -8,8 +8,13 @@ target/release/barnacle serve --foreground --config-file /path/to/clamd.conf
 ```
 
 Barnacle reads external databases from `DatabaseDirectory`. Use `TemporaryDirectory` for the compiled index during startup and reload.
-Keep FreshClam responsible for downloads. The current loader verifies the three [pinned archives](whole-file-hashes.md#reproduce-the-pinned-generation) before activation.
-A different official generation requires the update support tracked in [#11](https://github.com/yavosh/barnacle/issues/11).
+Keep FreshClam responsible for downloads. Barnacle accepts signed `main`, `daily`, and `bytecode` CVD and CLD archives with supported members and functionality levels.
+For CVD inputs, Barnacle checks the outer signature. For both formats, it authenticates the signed `.info` manifest and checks each database member's SHA-256 and length.
+If CVD and CLD versions coexist, Barnacle selects the newer header version. It selects CLD when versions are equal.
+It authenticates the selected manifest before activation. An older CLD's manifest does not affect selection.
+The daemon logs each loaded archive's version, functionality level, SHA-256, and index format after activation.
+Paired tests cover compressed and uncompressed CLDs and switching between two signed bytecode versions. The historical test disables bytecode execution. [Update coverage](compatibility-matrix.md#database-coverage)
+A live reload from daily v28187 to v28197 matched stock version replies and allowlist verdicts for both CVD and CLD inputs.
 The Linux arm64 executable links to libc and the GCC runtime. It starts its own scanner and listeners.
 
 For offline use, compile a local whole-file signature database and verify the resulting index.
@@ -57,9 +62,14 @@ The test used Depot revision `531704866a5d1881f23a4beb633dcdefb0da6bb9` in an is
 Run the ordinary Rust tests with `cargo test --locked --all-targets`.
 Use the pinned Debian environment for the stock lifecycle, real signature archive, and systemd socket activation tests.
 Set `snapshot_dir` to the directory containing the verified archives.
+Set `cbc_fixture` to the pinned upstream CBC fixture. [Bytecode comparison](bytecode.md)
+Set `historical_bytecode_cvd` to the signed version 19 CVD from the upstream reference tests. [Historical fixture](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/unit_tests/input/bytecode_sigs/bytecode.cvd)
 
 ```sh
-BARNACLE_CVD_DIR="$snapshot_dir" cargo test --locked --all-targets -- --include-ignored
+BARNACLE_CVD_DIR="$snapshot_dir" \
+BARNACLE_CBC_FIXTURE="$cbc_fixture" \
+BARNACLE_HISTORICAL_BYTECODE_CVD="$historical_bytecode_cvd" \
+  cargo test --locked --all-targets -- --include-ignored
 ```
 
 The activation test invokes the packaged `systemd-socket-activate` launcher on a private Unix socket.
