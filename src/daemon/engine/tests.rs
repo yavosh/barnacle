@@ -256,6 +256,51 @@ fn archives_fail_closed_before_activation() {
 }
 
 #[test]
+fn dynamic_config_is_pinned_to_its_generation() {
+    let fixture = Fixture::new();
+    fixture.write("daily.cfg", "ARCHIVE:0x3ffffffd\n");
+    let first = Generation::load(&fixture.config).unwrap();
+    assert!(!first.objects.scan_zip);
+
+    fixture.write("local.cfg", "ARCHIVE:0x3fffffff\nDOCUMENT:0x7fb\n");
+    let second = Generation::reload(&fixture.config).unwrap();
+    assert!(second.objects.scan_zip);
+    assert!(!second.objects.scan_pdf);
+    assert!(!first.objects.scan_zip);
+    assert!(first.objects.scan_pdf);
+
+    fixture.write("local.cfg", "DOCUMENT:malformed\n");
+    assert!(Generation::reload(&fixture.config).is_err());
+    assert!(!second.objects.scan_pdf);
+}
+
+#[test]
+#[ignore = "set BARNACLE_CVD_DIR to the verified FreshClam snapshot"]
+fn verified_daily_retains_dynamic_config() -> io::Result<()> {
+    let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap());
+    let unpacked = tempfile::tempdir()?;
+    let mut paths = Vec::new();
+    cvd::extract(
+        &snapshot.join("daily.cvd"),
+        unpacked.path(),
+        &mut paths,
+        None,
+        false,
+    )?;
+    let config_path = unpacked.path().join("daily.cfg");
+    assert!(
+        paths
+            .iter()
+            .any(|(path, official)| *official && path == &config_path)
+    );
+    let mut config = dconf::DynamicConfig::default();
+    config.load(&config_path)?;
+    let settings = config.validate()?;
+    assert!(settings.zip && settings.pdf);
+    Ok(())
+}
+
+#[test]
 #[ignore = "set BARNACLE_CVD_DIR to the verified FreshClam snapshot"]
 fn verified_archives_load_enabled_pua() {
     let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap());
@@ -272,6 +317,8 @@ fn verified_archives_load_enabled_pua() {
     let generation = Generation::load(&fixture.config).unwrap();
     assert!(generation.body.rule_count() > 101_744);
     assert!(generation.logical.rule_count() > 312_303);
+    assert!(generation.objects.scan_zip);
+    assert!(generation.objects.scan_pdf);
     assert!(matches!(
         generation
             .scan_checked(b"receipt with official PUA enabled".as_slice(), || Ok(()))
