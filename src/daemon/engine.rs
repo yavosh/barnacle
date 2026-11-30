@@ -342,7 +342,7 @@ impl Generation {
                     }
                     continue;
                 }
-                "fp" | "sfp" if !official => {
+                "fp" | "sfp" => {
                     allowlist_paths.push(path.as_path());
                     continue;
                 }
@@ -412,8 +412,7 @@ impl Generation {
         }
         let needs_hashes = (!partial_only && has_hash_rules)
             || config.extended_detection_info
-            || (!partial_only
-                && config.objects.alert_exceeds_max
+            || (config.objects.alert_exceeds_max
                 && config.objects.max_scan_size != 0
                 && (config.objects.max_file_size == 0
                     || config.objects.max_file_size > config.objects.max_scan_size)
@@ -559,8 +558,7 @@ impl Generation {
             return Ok(self.limit_result(Limit::MaxFileSize, None));
         }
         if size > self.scan_limit {
-            if !self.partial_only
-                && self.objects.alert_exceeds_max
+            if self.objects.alert_exceeds_max
                 && hashes
                     .as_ref()
                     .is_some_and(|h| self.allowlist.matches_hashes(h))
@@ -569,8 +567,7 @@ impl Generation {
             }
             return Ok(self.limit_result(Limit::MaxScanSize, hashes));
         }
-        // The pinned engine skips files of five bytes or less. Unimplemented
-        // allowlists and other official matchers can suppress or supersede a hash.
+        // The pinned engine skips files of five bytes or less.
         if size <= 5 {
             return Ok(ScanResult::Skipped);
         }

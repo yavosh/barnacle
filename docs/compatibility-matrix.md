@@ -75,7 +75,10 @@ These counts include one COPYING file per archive. Bytecode contains 85 CBC memb
 The local fixture profile uses harmless custom hashes. The official profile runs with the pinned generation.
 Use each profile's recorded database digests when comparing results.
 
-Local file allowlists use exact or wildcard sizes and share the generation's signature ignores.
+Local and verified file allowlists use exact or wildcard sizes and share the generation's signature ignores.
+The pinned archives contain 996 MD5 and two SHA-256 exact-size records before ignores.
+With the pinned archives loaded, a matching root allowlist hash suppresses the `MaxScanSize` alert.
+A same-size file with a different digest still reports `Heuristics.Limits.Exceeded.MaxScanSize`.
 An allowlisted file still counts toward traversal limits.
 An ordinary miss still reports incomplete coverage.
 Local SHA-1 and SHA-256 allowlist entries with size 2 match the Authenticode digest of a PE image.
@@ -85,7 +88,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | --- | --- | --- |
 | Whole-file hashes, `.hdb .hsb` | main, daily | The offline matcher compares exact sizes, wildcards, miss behavior, duplicates, and competing names with stock. |
 | PUA-only hashes and rules, `.hdu .hsu .mdu .msu .ndu .ldu` | daily | Barnacle loads optional PUA rules when `DetectPUA` is enabled. Paired local tests cover category selection, signature formats, and precedence. [PUA tests](../tests/pua_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
-| Ignore names and file allowlists, `.ign .ign2 .fp .sfp` | daily has all four. Main has `.fp .sfp`. | Local file hashes suppress findings only within the matching file or its descendants. Hash loading applies ignore entries. [File allowlist tests](../tests/allowlist_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
+| Ignore names and file allowlists, `.ign .ign2 .fp .sfp` | daily has all four. Main has `.fp .sfp`. | The verified generation loads file allowlists. Local tests cover suppression within a matching file and its descendants. [File allowlist tests](../tests/allowlist_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Extended patterns, `.ndb` | main, daily | 101,744 active rules compile. Raw object comparisons cover offsets, ranges, and match counts. [Body signature coverage](body-patterns.md) |
 | Logical patterns, `.ldb` | main, daily | Local patterns, counts, and PCRE use scan-object context. Official feed coverage remains open. [#3](https://github.com/yavosh/barnacle/issues/3) |
 | PE section hashes, `.mdb .msb` | main, daily | Local scans check PE32 and PE32+ sections after raw matches and before PE overlay scans and bytecode hooks. The existing `ScanPE` option controls this stage. [Section hash tests](../tests/section_profile.rs) |

@@ -315,6 +315,7 @@ fn verified_archives_load_enabled_pua() {
     fixture.config.bytecode = false;
     fixture.config.detect_pua = true;
     let generation = Generation::load(&fixture.config).unwrap();
+    assert!(!generation.allowlist.is_empty());
     assert!(generation.body.rule_count() > 101_744);
     assert!(generation.logical.rule_count() > 312_303);
     assert!(generation.objects.scan_zip);
@@ -341,6 +342,8 @@ fn verified_archives_coexist_with_local_sources() {
     f.write("local.pdb", "H:example.com\n");
     let oversized = b"warehouse receipt\n".repeat(96);
     f.write("local.fp", rule(&oversized, "Receipt"));
+    let mut unlisted = oversized.clone();
+    unlisted[0] = b'W';
     f.config.objects.max_scan_size = 1024;
     f.config.objects.alert_exceeds_max = true;
     f.write(
@@ -352,9 +355,12 @@ fn verified_archives_coexist_with_local_sources() {
         "MixedLogical;Target:0;0;6c6f63616c206c6f676963616c20736e617073686f742072656365697074\n",
     );
     let mut db = Generation::load(&f.config).unwrap();
-    let limit = db.scan(oversized.as_slice()).unwrap().unwrap();
+    assert!(matches!(
+        db.scan_checked(oversized.as_slice(), || Ok(())).unwrap(),
+        ScanResult::Skipped
+    ));
+    let limit = db.scan(unlisted.as_slice()).unwrap().unwrap();
     assert_eq!(limit.name, Limit::MaxScanSize.signature());
-    assert!(limit.hashes.is_none());
     assert!(db.version().starts_with("ClamAV 1.4.3/28187/"));
     let local = hash_reader(&bytes[..])
         .unwrap()
@@ -457,13 +463,19 @@ fn verified_archives_coexist_with_local_sources() {
     f.config.bytecode = false;
     f.config.extended_detection_info = true;
     let disabled = Generation::load(&f.config).unwrap();
-    let limit = disabled.scan(oversized.as_slice()).unwrap().unwrap();
+    assert!(matches!(
+        disabled
+            .scan_checked(oversized.as_slice(), || Ok(()))
+            .unwrap(),
+        ScanResult::Skipped
+    ));
+    let limit = disabled.scan(unlisted.as_slice()).unwrap().unwrap();
     assert_eq!(limit.name, Limit::MaxScanSize.signature());
     let hashes = limit.hashes.unwrap();
-    assert_eq!(hashes.size, oversized.len() as u64);
+    assert_eq!(hashes.size, unlisted.len() as u64);
     assert_eq!(
         hashes.md5_hex(),
-        hash_reader(oversized.as_slice()).unwrap().md5_hex()
+        hash_reader(unlisted.as_slice()).unwrap().md5_hex()
     );
     assert_eq!(disabled.logical.rule_count(), 312_304);
     assert!(disabled.logical.pdf_hooks().is_none());
