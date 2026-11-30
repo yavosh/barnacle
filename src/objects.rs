@@ -160,6 +160,7 @@ pub struct Options {
     pub heuristic_alerts: bool,
     pub heuristic_scan_precedence: bool,
     pub scan_archive: bool,
+    pub scan_zip: bool,
     pub scan_pe: bool,
     pub check_pe_certificates: bool,
     pub max_embedded_pe: u64,
@@ -198,6 +199,7 @@ impl Default for Options {
             heuristic_alerts: true,
             heuristic_scan_precedence: false,
             scan_archive: true,
+            scan_zip: true,
             scan_pe: true,
             check_pe_certificates: true,
             max_embedded_pe: 40 << 20,
@@ -1711,6 +1713,9 @@ impl ChildSink for Traversal<'_> {
     }
 
     fn embedded_archive(&mut self, kind: &'static str, bytes: &[u8]) -> io::Result<Handling> {
+        if kind == "CL_TYPE_ZIP" && !self.options.scan_zip {
+            return Ok(Handling::Unrecognized);
+        }
         if self.skip_declared_size(bytes.len() as u64) || !self.can_enter_child() {
             return Ok(Handling::Complete);
         }
