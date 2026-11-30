@@ -1,5 +1,6 @@
 //! One immutable database generation, shared by all commands in an active scan.
 mod cvd;
+mod dconf;
 mod raw;
 
 use super::Config;
@@ -157,7 +158,8 @@ fn sources(config: &Config) -> io::Result<Vec<Source>> {
     inputs.sort_by_key(|s| match extension(&s.path).as_str() {
         "ign" | "ign2" => 0,
         _ if s.path.ends_with("daily.cvd") => 1,
-        _ => 2,
+        _ if s.path.ends_with("daily.cfg") => 2,
+        _ => 3,
     });
     Ok(inputs)
 }
@@ -296,7 +298,7 @@ impl Generation {
                 }
                 "hdb" | "hsb" | "ndb" | "ndu" | "ldb" | "ldu" | "ign" | "ign2" | "fp" | "sfp"
                 | "idb" | "mdb" | "msb" | "cdb" | "ftm" | "pdb" | "wdb" | "gdb" | "crb" | "hdu"
-                | "hsu" | "mdu" | "msu" => {
+                | "hsu" | "mdu" | "msu" | "cfg" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
@@ -305,6 +307,7 @@ impl Generation {
                 _ => return Err(invalid(format!("unsupported database: {}", path.display()))),
             }
         }
+        let mut dynamic_config = dconf::DynamicConfig::default();
         let mut body_paths = Vec::new();
         let mut logical_paths = Vec::new();
         let mut hash_paths = Vec::new();
@@ -321,6 +324,10 @@ impl Generation {
                 "ldb" | "ldu" | "cbc" => &mut logical_paths,
                 "mdb" | "msb" | "mdu" | "msu" => &mut section_paths,
                 "cdb" => &mut metadata_paths,
+                "cfg" => {
+                    dynamic_config.load(path)?;
+                    continue;
+                }
                 "crb" => {
                     certificate_paths.push(path.as_path());
                     continue;
@@ -347,6 +354,7 @@ impl Generation {
             };
             group.push((path.as_path(), *official));
         }
+        let settings = dynamic_config.validate()?;
         let (mut feed, ignores) = if hash_paths.is_empty()
             && (has_local_bytecode
                 || !body_paths.is_empty()
@@ -472,6 +480,8 @@ impl Generation {
             .min()
             .unwrap_or(u64::MAX);
         let mut objects = config.objects.clone();
+        objects.scan_zip &= settings.zip;
+        objects.scan_pdf &= settings.pdf;
         objects.scan_normalized_script =
             body.needs_normalized_script() || logical.needs_normalized_script();
         objects.map_normalized_script =

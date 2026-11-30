@@ -147,9 +147,13 @@ impl FileType {
         if super::autoit::recognized(bytes) {
             return Ok(Self::generic(bytes, "CL_TYPE_AUTOIT", Parser::AutoIt));
         }
-        if let Some(mut name) = archive::file_type(bytes) {
+        if let Some(name) = archive::file_type(bytes) {
             if name == "CL_TYPE_ZIP" {
-                name = office::classify(bytes, sink)?;
+                return Ok(Self::generic(
+                    bytes,
+                    office::classify(bytes, sink)?,
+                    Parser::Zip,
+                ));
             }
             return Ok(Self::generic(bytes, name, Parser::Archive));
         }
@@ -339,7 +343,9 @@ impl Parser {
                 archive::extract_as(kind, bytes, sink)
             }
             Self::Tar { posix } if options.scan_archive => archive::tar(bytes, posix, sink),
-            Self::Zip if options.scan_archive => archive::zip_extract(bytes, sink),
+            Self::Zip if options.scan_archive && options.scan_zip => {
+                archive::zip_extract(bytes, sink)
+            }
             Self::UniversalMachO => super::macho::extract(bytes, sink),
             Self::Elf { has_layout: false } if options.scan_elf => Ok(Handling::Incomplete),
             Self::HfsPlus if options.scan_archive => super::hfs::extract(bytes, sink),

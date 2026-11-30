@@ -95,7 +95,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | PE icons, `.idb` | daily | Local icon-group rules use PE resources and preserve rule precedence. [PE icon comparisons](../tests/logical_pe_icons.rs) |
 | URL rules, `.pdb .wdb` | daily | The verified archive supplies 263 monitored hosts, 89 host-pair allow rules, and 96 regex allow rules. Paired mail fixtures cover URL extraction, scan options, and detection order. [Mail URL comparisons](../tests/phishing_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | File type magic, `.ftm` | daily | Barnacle loads 187 fixed file rules, 67 pattern rules, and two partition rules from the verified daily archive. Paired tests cover selected destinations and decoded children. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
-| Dynamic settings, `.cfg` | daily | Check feature selection. [#9](https://github.com/yavosh/barnacle/issues/9) · [#10](https://github.com/yavosh/barnacle/issues/10) |
+| Dynamic settings, `.cfg` | daily | The pinned archive keeps stock module defaults at functionality level 213. Barnacle supports overrides for ZIP and PDF parsing. [Module settings](#dynamic-module-settings) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
 | Generation metadata, `.info` | main, daily, bytecode | Validate signed archives before activation. Exercise CVD and CLD update behavior. [#11](https://github.com/yavosh/barnacle/issues/11) |
 
@@ -147,6 +147,15 @@ Initial matching uses the first 1,024 file bytes. Raw matching also calculates r
 A raw type-ignore match ends generic AC matching for that window. Target-specific and whole-file matching follow their own stages.
 Unsupported destination types return a database load error.
 [File Type Magic format](https://docs.clamav.net/manual/Signatures/FileTypeMagic.html)
+
+### Dynamic module settings
+
+Barnacle loads `daily.cfg` from the verified archive and applies eligible local `.cfg` records in database load order.
+All 21 records in the pinned `daily.cvd` expire before functionality level 213, so the engine keeps its defaults.
+The ZIP and PDF switches combine with `ScanArchive` and `ScanPDF`. Disabling a parser still permits raw signatures to match the outer file.
+Barnacle rejects other effective module changes. A failed reload keeps the preceding generation and its settings.
+
+[Dynamic configuration tests](../tests/dynamic_config_profile.rs) · [Stock module inventory](compatibility/engine-modules.txt) · [ClamAV 1.4.3 configuration loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/dconf.c)
 
 ## Object handling coverage
 

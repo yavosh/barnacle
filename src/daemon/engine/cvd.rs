@@ -83,7 +83,7 @@ pub(super) fn extract(
         let supported = match path.extension().and_then(|s| s.to_str()) {
             Some(
                 "hdb" | "hsb" | "ndb" | "ldb" | "idb" | "cdb" | "crb" | "ftm" | "pdb" | "wdb"
-                | "mdb" | "msb" | "ign" | "ign2" | "fp" | "sfp",
+                | "mdb" | "msb" | "ign" | "ign2" | "fp" | "sfp" | "cfg",
             ) => true,
             Some("hdu" | "hsu" | "mdu" | "msu" | "ndu" | "ldu") => load_pua,
             _ => false,
