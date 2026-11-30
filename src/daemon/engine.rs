@@ -157,9 +157,10 @@ fn sources(config: &Config) -> io::Result<Vec<Source>> {
     // clamd retains readdir order among databases with the same load priority.
     inputs.sort_by_key(|s| match extension(&s.path).as_str() {
         "ign" | "ign2" => 0,
-        _ if s.path.ends_with("daily.cvd") => 1,
-        _ if s.path.ends_with("daily.cfg") => 2,
-        _ => 3,
+        _ if s.path.ends_with("daily.cld") => 1,
+        _ if s.path.ends_with("daily.cvd") => 2,
+        _ if s.path.ends_with("daily.cfg") => 3,
+        _ => 4,
     });
     Ok(inputs)
 }
@@ -188,6 +189,7 @@ pub(super) struct Generation {
     logical: LogicalIndex,
     temporary_directory: PathBuf,
     version: String,
+    archive_provenance: Vec<String>,
     scan_limit: u64,
     objects: Options,
     disable_cache: bool,
@@ -197,8 +199,9 @@ pub(super) struct Generation {
     has_hash_rules: bool,
 }
 
-fn daily_version() -> io::Result<String> {
-    let stamp: libc::time_t = cvd::DAILY_TIMESTAMP as _;
+fn daily_version(version: u32, timestamp: u64) -> io::Result<String> {
+    let stamp =
+        libc::time_t::try_from(timestamp).map_err(|_| invalid("invalid daily database time"))?;
     let mut local = std::mem::MaybeUninit::uninit();
     let mut output = [0 as libc::c_char; 64];
     // SAFETY: the two writable buffers belong to this call. localtime_r initializes
@@ -215,7 +218,7 @@ fn daily_version() -> io::Result<String> {
             return Err(invalid("cannot format daily database time"));
         }
         Ok(format!(
-            "ClamAV 1.4.3/28187/{}",
+            "ClamAV 1.4.3/{version}/{}",
             CStr::from_ptr(output.as_ptr()).to_string_lossy()
         ))
     }
@@ -234,35 +237,31 @@ impl Generation {
     fn load_sources(config: &Config, load_certificates: bool) -> io::Result<Self> {
         let pua = config.pua_policy()?;
         let inputs = sources(config)?;
-        let has_cvd = inputs.iter().any(|s| extension(&s.path) == "cvd");
-        if has_cvd
-            && !cvd::PINNED
-                .iter()
-                .all(|(name, _, _)| inputs.iter().any(|s| s.path.ends_with(name)))
-        {
-            return Err(invalid(
-                "expected verified daily.cvd, main.cvd and bytecode.cvd together",
-            ));
-        }
+        let temp = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&config.temporary_directory)?;
+        let mut archives = cvd::open_archives(&inputs, temp.path())?;
+        let has_archive = !archives.is_empty();
+        let daily = archives.values().find_map(cvd::VerifiedArchive::daily);
         if let Some(days) = config.fail_if_cvd_older_than {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(io::Error::other)?
                 .as_secs();
-            if !has_cvd || now.saturating_sub(cvd::DAILY_TIMESTAMP) > days.saturating_mul(86_400) {
+            if daily.is_none_or(|(_, timestamp)| {
+                now.saturating_sub(timestamp) > days.saturating_mul(86_400)
+            }) {
                 return Err(invalid("database exceeds FailIfCvdOlderThan"));
             }
         }
-        let temp = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(&config.temporary_directory)?;
         let local_dir = temp.path().join("local");
         fs::create_dir(&local_dir)?;
         let mut paths = Vec::new();
         let mut catalogs = Vec::new();
         let mut signed_bytecode = HashMap::new();
         let mut has_local_bytecode = false;
-        for source in &inputs {
+        let mut archive_provenance = Vec::with_capacity(archives.len());
+        for (position, source) in inputs.iter().enumerate() {
             let path = &source.path;
             let ext = extension(path);
             match ext.as_str() {
@@ -272,13 +271,18 @@ impl Generation {
                         catalogs.push(source);
                     }
                 }
-                "cvd" => cvd::extract(
-                    path,
-                    temp.path(),
-                    &mut paths,
-                    config.bytecode.then_some(&mut signed_bytecode),
-                    pua.enabled(),
-                )?,
+                "cvd" | "cld" => {
+                    if let Some(archive) = archives.remove(&position) {
+                        let provenance = archive.provenance();
+                        archive.extract(
+                            temp.path(),
+                            &mut paths,
+                            config.bytecode.then_some(&mut signed_bytecode),
+                            pua.enabled(),
+                        )?;
+                        archive_provenance.push(provenance);
+                    }
+                }
                 "hdu" | "hsu" | "mdu" | "msu" | "ndu" | "ldu" if !pua.enabled() => continue,
                 "cbc" => {
                     has_local_bytecode = true;
@@ -356,7 +360,8 @@ impl Generation {
         }
         let settings = dynamic_config.validate()?;
         let (mut feed, ignores) = if hash_paths.is_empty()
-            && (has_local_bytecode
+            && (has_archive
+                || has_local_bytecode
                 || !body_paths.is_empty()
                 || !logical_paths.is_empty()
                 || !icon_paths.is_empty()
@@ -386,7 +391,7 @@ impl Generation {
         } else {
             Feed::load_sources_with_ignores_and_pua(&hash_paths, PINNED_FLEVEL, &pua)?
         };
-        let partial_only = has_cvd || feed.inventory.iter().any(|i| i.outside_matcher > 0);
+        let partial_only = has_archive || feed.inventory.iter().any(|i| i.outside_matcher > 0);
         let has_hash_rules = !feed.rules.is_empty();
         let mut file_magic = (!magic_paths.is_empty())
             .then(|| objects::FileMagic::load(&magic_paths, PINNED_FLEVEL))
@@ -505,16 +510,21 @@ impl Generation {
             partial_only,
             needs_hashes,
             has_hash_rules,
-            version: if has_cvd {
-                daily_version()?
+            version: if let Some((version, timestamp)) = daily {
+                daily_version(version, timestamp)?
             } else {
                 "ClamAV 1.4.3".into()
             },
+            archive_provenance,
         })
     }
 
     pub(super) fn version(&self) -> &str {
         &self.version
+    }
+
+    pub(super) fn archive_provenance(&self) -> &[String] {
+        &self.archive_provenance
     }
 
     pub(super) fn changed(&self, config: &Config) -> io::Result<bool> {

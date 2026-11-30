@@ -10,7 +10,7 @@ publish = false
 md-5 = { version = "0.11", features = ["oid"] }
 sha1 = { version = "0.11", features = ["oid"] }
 sha2 = { version = "0.11", features = ["oid"] }
-rsa = { version = "=0.10.0", default-features = false, features = ["pkcs1v15"] }
+rsa = { version = "=0.10.0", default-features = false, features = ["pkcs1v15", "hazmat"] }
 memmap2 = "0.9"
 memchr = "2"
 tempfile = "3"

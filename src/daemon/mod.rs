@@ -197,8 +197,11 @@ impl State {
 
     fn reload_database(&self) {
         let outcome = if self.config.concurrent_reload {
-            Generation::reload(&self.config)
-                .map(|next| *self.generation.write().unwrap() = Arc::new(next))
+            Generation::reload(&self.config).map(|next| {
+                let next = Arc::new(next);
+                *self.generation.write().unwrap() = next.clone();
+                next
+            })
         } else {
             // Block new scan snapshots and let in-flight scans release their old version.
             // Keep the validated old version available in case loading the replacement fails.
@@ -212,13 +215,26 @@ impl State {
             if self.stopping() {
                 return;
             }
-            Generation::reload(&self.config).map(|next| *current = Arc::new(next))
+            Generation::reload(&self.config).map(|next| {
+                let next = Arc::new(next);
+                *current = next.clone();
+                next
+            })
         };
         match outcome {
-            Ok(()) => self.log("Database reloaded"),
+            Ok(next) => {
+                self.log("Database reloaded");
+                self.log_archive_provenance(&next);
+            }
             Err(e) => self.log(&format!(
                 "Database reload failed; keeping current generation: {e}"
             )),
+        }
+    }
+
+    fn log_archive_provenance(&self, generation: &Generation) {
+        for archive in generation.archive_provenance() {
+            self.log(&format!("Verified archive {archive} index=BNHASH01"));
         }
     }
 
@@ -516,5 +532,6 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         log: Mutex::new(log),
         wake,
     });
+    state.log_archive_provenance(&state.generation.read().unwrap());
     serve(&state, &listeners, receiver)
 }

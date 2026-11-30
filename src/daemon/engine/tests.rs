@@ -248,7 +248,7 @@ fn archives_fail_closed_before_activation() {
             .err()
             .unwrap()
             .to_string()
-            .contains("SHA-256")
+            .contains("archive size outside the supported range")
     );
     let local = Fixture::new();
     local.write("daily.cld", b"unverified replacement");
