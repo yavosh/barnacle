@@ -8,10 +8,11 @@ use std::os::unix::{ffi::OsStrExt, fs::FileExt, net::UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use barnacle::objects::Snapshot;
 use rustix::net::{self, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
 
 use super::State;
-use super::engine::{Detection, ScanResult};
+use super::engine::{Detection, ScanResult, root_read_limit};
 
 mod jobs;
 mod order;
@@ -209,8 +210,12 @@ impl Reply<'_> {
     }
 
     fn scan(&self, generation: &super::Generation, input: impl Read) -> io::Result<ScanResult> {
+        generation.scan_checked(input, self.check_scan())
+    }
+
+    fn check_scan(&self) -> impl FnMut() -> io::Result<()> {
         let mut checked: Option<Instant> = None;
-        generation.scan_checked(input, || {
+        move || {
             if self.state.stopping() {
                 return Err(io::ErrorKind::ConnectionAborted.into());
             }
@@ -219,7 +224,7 @@ impl Reply<'_> {
                 checked = Some(Instant::now());
             }
             Ok(())
-        })
+        }
     }
 
     fn result(&self, label: &OsStr, result: io::Result<ScanResult>) -> io::Result<bool> {
@@ -347,8 +352,21 @@ impl Read for Chunks<'_> {
 }
 
 impl Chunks<'_> {
+    fn stage(&mut self, object: &mut Snapshot, limit: u64) -> io::Result<u64> {
+        let mut input = self.take(limit);
+        let mut buffer = [0; 32 * 1024];
+        loop {
+            match input.read(&mut buffer) {
+                Ok(0) => return Ok(limit - input.limit()),
+                Ok(n) => object.write_all(&buffer[..n])?,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     fn finish(&mut self, reply: Reply<'_>) -> io::Result<bool> {
-        // The scanner can reach its own file limit before the last network chunk.
+        // Staging can reach the file limit before the last network chunk.
         if !self.complete && !self.overflow {
             let _ = io::copy(self, &mut io::sink());
         }
@@ -375,35 +393,29 @@ fn instream<'a>(reply: Reply<'a>, jobs: Option<&Jobs<'a, '_>>) -> io::Result<boo
         complete: false,
         overflow: false,
     };
-    let generation = state.snapshot();
-    if let Some(jobs) = jobs {
-        // Consume frames in order. A bounded pipe lets an available worker hash
-        // bytes as they arrive, without buffering a whole upload or writing a file.
-        let (input, mut output) = io::pipe()?;
-        let (valid, finalized) = std::sync::mpsc::channel();
-        let engine = generation.clone();
-        let declined = jobs.try_submit(move || {
-            let result = reply.scan(&engine, input);
-            if finalized.recv().is_ok() {
-                reply.stream_result(result)?;
-            }
-            Ok(())
-        })?;
-        if declined.is_none() {
-            let _ = io::copy(&mut data, &mut output);
-            drop(output);
-            if !data.finish(reply)? {
-                return Ok(false);
-            }
-            let _ = valid.send(());
-            return Ok(true);
-        }
-    }
-    let result = reply.scan(&generation, &mut data);
+    let mut object = Snapshot::new(&state.config.temporary_directory);
+    let limit = root_read_limit(state.config.objects.max_file_size);
+    let staged = data.stage(&mut object, limit);
     if !data.finish(reply)? {
         return Ok(false);
     }
-    reply.stream_result(result)?;
+    let size = match staged {
+        Ok(size) => size,
+        Err(error) => {
+            reply.stream_result(Err(error))?;
+            return Ok(true);
+        }
+    };
+    let generation = state.snapshot();
+    let scan = move || {
+        reply.stream_result(generation.scan_upload(object, size, reply.check_scan()))?;
+        Ok(())
+    };
+    if let Some(jobs) = jobs {
+        jobs.submit(scan)?;
+    } else {
+        scan()?;
+    }
     Ok(true)
 }
 

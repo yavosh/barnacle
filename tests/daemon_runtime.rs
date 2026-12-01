@@ -1,5 +1,7 @@
 #[path = "../examples/compat_oracle/daemon.rs"]
 mod client;
+#[path = "common/zip.rs"]
+mod zip;
 
 use std::fs;
 use std::io;
@@ -126,17 +128,15 @@ struct ActiveScanFixture {
     socket: std::path::PathBuf,
     rule: std::path::PathBuf,
     pidfile: std::path::PathBuf,
-    log: std::path::PathBuf,
 }
 
 impl ActiveScanFixture {
-    fn start() -> io::Result<Self> {
+    fn start(executable: &Path, concurrent_reload: bool) -> io::Result<Self> {
         let directory = tempfile::tempdir_in("/tmp")?;
         let root = directory.path();
         let socket = root.join("socket");
         let config = root.join("config");
         let pidfile = root.join("pid");
-        let log = root.join("log");
         let db = root.join("db");
         fs::create_dir(&db)?;
         let rule = db.join("test.hdb");
@@ -144,69 +144,56 @@ impl ActiveScanFixture {
         fs::write(
             &config,
             format!(
-                "Foreground yes\nLocalSocket {}\nDatabaseDirectory {}\nTemporaryDirectory {}\nPidFile {}\nLogFile {}\nConcurrentDatabaseReload no\nSelfCheck 0\nReadTimeout 120\n",
+                "Foreground yes\nLocalSocket {}\nDatabaseDirectory {}\nTemporaryDirectory {}\nPidFile {}\nConcurrentDatabaseReload {}\nSelfCheck 0\nReadTimeout 120\nIdleTimeout 1\nDisableCache yes\n",
                 socket.display(),
                 db.display(),
                 root.display(),
                 pidfile.display(),
-                log.display()
+                if concurrent_reload { "yes" } else { "no" },
             ),
         )?;
-        let daemon = Daemon::start(Path::new(env!("CARGO_BIN_EXE_barnacle")), &config, &socket)?;
+        let daemon = Daemon::start(executable, &config, &socket)?;
         Ok(Self {
             _daemon: daemon,
             _directory: directory,
             socket,
             rule,
             pidfile,
-            log,
         })
     }
 
-    fn upload(&self, session: bool) -> io::Result<std::os::unix::net::UnixStream> {
+    fn upload(&self, session: bool, frame: &[u8]) -> io::Result<std::os::unix::net::UnixStream> {
         use std::io::{Read, Write};
         let mut stream = std::os::unix::net::UnixStream::connect(&self.socket)?;
-        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+        socket2::SockRef::from(&stream).set_send_buffer_size(4096)?;
         if session {
-            socket2::SockRef::from(&stream).set_send_buffer_size(4096)?;
-            stream.write_all(b"zIDSESSION\0zPING\0zINSTREAM\0")?;
-            // Exceed the send buffer before opening the next connection. This makes
-            // the session start its scan worker while capacity is available.
-            let chunk = [0_u8; 16384];
-            stream.write_all(&((chunk.len() * 8 + 1) as u32).to_be_bytes())?;
-            for _ in 0..8 {
-                stream.write_all(&chunk)?;
-            }
+            stream.write_all(b"zIDSESSION\0zPING\0")?;
             let mut pong = [0; 8];
             stream.read_exact(&mut pong)?;
             assert_eq!(&pong, b"1: PONG\0");
-        } else {
-            stream.write_all(b"zINSTREAM\0\0\0\0\x06abc")?;
         }
+        stream.write_all(frame)?;
         Ok(stream)
-    }
-
-    fn wait_for_uploads(&self, count: usize, scoped: bool) {
-        until(|| {
-            unix_request(&self.socket, b"zSTATS\0").is_ok_and(|s| {
-                s.matches("\tINSTREAM ").count() == count && (!scoped || s.contains("\tSCAN "))
-            })
-        });
     }
 }
 
 #[test]
-fn signal_shutdown_interrupts_uploads_and_session_workers() -> io::Result<()> {
+fn signal_shutdown_interrupts_pending_uploads() -> io::Result<()> {
     use std::io::Read;
     use std::os::unix::net::UnixStream;
     for signal in [Signal::SIGTERM, Signal::SIGINT] {
-        let service = ActiveScanFixture::start()?;
-        let session = service.upload(true)?;
-        let upload = service.upload(false)?;
+        let service = ActiveScanFixture::start(Path::new(env!("CARGO_BIN_EXE_barnacle")), false)?;
+        let partial = b"zINSTREAM\0\0\0\0\x06abc";
+        let session = service.upload(true, partial)?;
+        let upload = service.upload(false, partial)?;
         let idle = UnixStream::connect(&service.socket)?;
         idle.set_read_timeout(Some(Duration::from_secs(3)))?;
-        service.wait_for_uploads(2, true);
+        until(|| {
+            unix_request(&service.socket, b"zSTATS\0")
+                .is_ok_and(|s| s.matches("\tINSTREAM ").count() == 2)
+        });
         let pid = fs::read_to_string(&service.pidfile)?
             .trim()
             .parse()
@@ -226,36 +213,62 @@ fn signal_shutdown_interrupts_uploads_and_session_workers() -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn nonconcurrent_reload_waits_for_inflight_scan_and_blocks_new_snapshots() -> io::Result<()> {
-    use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
-    let service = ActiveScanFixture::start()?;
-    let mut old = service.upload(false)?;
-    service.wait_for_uploads(1, false);
-    fs::write(&service.rule, "e80b5017098950fc58aad83c8c14978e:6:Second\n")?;
-    assert_eq!(unix_request(&service.socket, b"zRELOAD\0")?, "RELOADING\0");
-    until(|| {
-        fs::read_to_string(&service.log)
-            .is_ok_and(|s| s.contains("Waiting for active scans before database reload"))
-    });
-    let mut next = UnixStream::connect(&service.socket)?;
-    next.write_all(&stream_frame(b"abcdef")?)?;
-    service.wait_for_uploads(2, false);
-    next.set_read_timeout(Some(Duration::from_millis(100)))?;
-    let mut byte = [0];
-    let error = next.read(&mut byte).unwrap_err();
-    assert!(matches!(
-        error.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-    ));
-    old.write_all(b"def\0\0\0\0")?;
-    let mut reply = String::new();
-    old.read_to_string(&mut reply)?;
-    assert_eq!(reply, "stream: First.UNOFFICIAL FOUND\0");
-    next.set_read_timeout(Some(Duration::from_secs(3)))?;
-    reply.clear();
-    next.read_to_string(&mut reply)?;
-    assert_eq!(reply, "stream: Second.UNOFFICIAL FOUND\0");
+fn reload_during_upload(executable: &Path) -> io::Result<()> {
+    let updated = b"Office supplies receipt.";
+    let inner = zip::zip(
+        &[("new.txt", updated), ("old.txt", b"abcdef")],
+        true,
+        false,
+        false,
+    )?;
+    // Both clients send past the spool threshold before reaching the matching archive member.
+    let padding = b"Office calendar\n".repeat(8192);
+    let outer = zip::zip(
+        &[("calendar.txt", &padding), ("receipts.zip", &inner)],
+        false,
+        false,
+        false,
+    )?;
+    assert!(outer.len() > 64 * 1024);
+    let frame = stream_frame(&outer)?;
+    let (upload, terminator) = frame.split_at(frame.len() - 4);
+    let digest = barnacle::hash_reader(&updated[..])?.md5_hex();
+    let second = "stream: Second.UNOFFICIAL FOUND\0";
+    for concurrent in [false, true] {
+        let service = ActiveScanFixture::start(executable, concurrent)?;
+        assert_eq!(
+            unix_request(&service.socket, &frame)?,
+            "stream: First.UNOFFICIAL FOUND\0"
+        );
+        let plain = service.upload(false, upload)?;
+        let session = service.upload(true, upload)?;
+        fs::write(
+            &service.rule,
+            format!("{digest}:{}:Second\n", updated.len()),
+        )?;
+        assert_eq!(unix_request(&service.socket, b"zRELOAD\0")?, "RELOADING\0");
+        until(|| unix_request(&service.socket, &frame).is_ok_and(|s| s == second));
+        assert_eq!(client::exchange(plain, terminator)?, second);
+        assert_eq!(
+            client::exchange(session, b"\0\0\0\0zEND\0")?,
+            format!("2: {second}")
+        );
+    }
     Ok(())
+}
+
+#[test]
+fn completed_upload_uses_the_reloaded_generation() -> io::Result<()> {
+    reload_during_upload(Path::new(env!("CARGO_BIN_EXE_barnacle")))
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1"]
+fn stock_completed_upload_uses_the_reloaded_generation() -> io::Result<()> {
+    let package = std::process::Command::new("dpkg-query")
+        .args(["-W", "-f=${Version}", "clamav-daemon"])
+        .output()?;
+    assert!(package.status.success());
+    assert_eq!(package.stdout, b"1.4.3+dfsg-1");
+    reload_during_upload(Path::new("/usr/sbin/clamd"))
 }
