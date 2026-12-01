@@ -14,7 +14,7 @@ If CVD and CLD versions coexist, Barnacle selects the newer header version. It s
 It authenticates the selected manifest before activation. An older CLD's manifest does not affect selection.
 The daemon logs each loaded archive's version, functionality level, SHA-256, and index format after activation.
 Paired tests cover compressed and uncompressed CLDs and switching between two signed bytecode versions. The historical test disables bytecode execution. [Update coverage](compatibility-matrix.md#database-coverage)
-A live reload from daily v28187 to v28197 matched stock version replies and allowlist verdicts for both CVD and CLD inputs.
+A live reload from daily v28187 to v28197 matched stock version replies and allowlist verdicts for both CVD and CLD inputs. [Reload verification](benchmarks/database-reload.md)
 The Linux arm64 executable links to libc and the GCC runtime. It starts its own scanner and listeners.
 
 For offline use, compile a local whole-file signature database and verify the resulting index.
@@ -33,13 +33,16 @@ The existing socket unit supplies the listener. The service account needs databa
 For a private foreground instance, specify a separate configuration, socket, and runtime directory.
 
 `PING` reports readiness after the initial generation validates. Each scan pins its generation.
+For `INSTREAM`, the daemon selects the generation after accepting the final upload frame.
 An unsuccessful reload leaves the previous generation active. Use `RELOAD` or SIGUSR2 to request a reload.
 Use SIGHUP to reopen logs and SIGTERM to stop the service.
 
 ## Scan results
 
 Barnacle can report a confirmed local whole-file or body signature with its stock name.
-For local body scans, each worker buffers up to 64 KiB before spilling the object to a private temporary file.
+The daemon stages `INSTREAM` uploads and body-scan snapshots in memory up to 64 KiB. Larger inputs use private temporary files.
+Each upload retains up to `StreamMaxLength` or one byte beyond `MaxFileSize`, whichever is smaller.
+A zero `MaxFileSize` leaves `StreamMaxLength` as the storage limit.
 With the full official generation, additional matchers can affect the winning name. The daemon reports incomplete coverage for these scans.
 See the [body signature inventory and comparison](body-patterns.md).
 Set `ExtendedDetectionInfo yes` to include the file's MD5 and byte count in detection logs.

@@ -82,6 +82,14 @@ pub fn hash_reader(mut input: impl Read) -> io::Result<FileHashes> {
 }
 
 impl FileHashes {
+    /// Hash bytes with all three algorithms, checking for cancellation between chunks.
+    pub fn from_bytes_checked(
+        bytes: &[u8],
+        check: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<Self> {
+        Self::selected(bytes, [true; 3], check)
+    }
+
     fn selected(
         bytes: &[u8],
         eligible: [bool; 3],

@@ -15,13 +15,13 @@ Each profile tests the same fixtures against the stock daemon and Barnacle. [Dae
 | `PING`, `VERSION`, `VERSIONCOMMANDS` | The Rust oracle compares exact replies, database versions, and the advertised command order. |
 | NUL, newline, and legacy frames | Check termination, fragmented commands, and disconnects using Unix sockets. |
 | Unix and TCP | Compare loopback TCP and Unix stream submissions. Depot submits the same uploads over both transports. |
-| `INSTREAM` | Compare raw frames and unmodified clamdscan. Exceeding the stream limit returns the stock size error. Unmatched content returns an explicit error. |
+| `INSTREAM` | Compare raw frames and unmodified clamdscan. Exceeding the stream limit returns the stock size error. The final upload frame selects the generation for plain and session uploads. Unmatched content returns an explicit error. [Paired reload tests](../tests/daemon_runtime.rs) |
 | `FILDES` | Run clamdscan with `--fdpass`. Rust socket tests verify descriptor ownership on success and rejection. |
 | `SCAN`, `CONTSCAN`, `MULTISCAN`, `ALLMATCHSCAN` | Compare local detections and directory results. The all-match request returns an error while enumeration is incomplete. |
 | `IDSESSION`, `END` | Check pipelined requests, numbered replies, session termination, and commands rejected inside a session. |
 | `STATS`, `DETSTATS`, `DETSTATSCLEAR` | Check the stats frame and its terminator. The two legacy commands close the connection without a payload. |
 | `SHUTDOWN`, `QUIT`, signals | Exercise both aliases, SIGHUP, SIGTERM, PID files, private socket cleanup, and a background launch. |
-| `RELOAD`, SIGUSR2, timed self-check | Replace local rules during service operation. Invalid updates retain the last validated index. Other official generations require [#11](https://github.com/yavosh/barnacle/issues/11). |
+| `RELOAD`, SIGUSR2, timed self-check | Replace verified archives and local rules during service operation. Invalid updates retain the last validated generation. [Reload verification](benchmarks/database-reload.md) |
 | Service startup | Exercise the packaged foreground flag and an inherited Unix listener with the real systemd socket launcher. |
 | Timeouts and cancellation | Compare command read deadlines with stock. Disconnect a partial upload and verify a new client can connect. |
 
@@ -100,7 +100,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | File type magic, `.ftm` | daily | Barnacle loads 187 fixed file rules, 67 pattern rules, and two partition rules from the verified daily archive. Paired tests cover selected destinations and decoded children. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Dynamic settings, `.cfg` | daily | The pinned archive keeps stock module defaults at functionality level 213. Barnacle supports overrides for ZIP and PDF parsing. [Module settings](#dynamic-module-settings) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
-| Generation metadata, `.info` | main, daily, bytecode | Authenticate CVD and CLD archives before activation. Paired tests cover startup, rollback, and reload between signed bytecode versions 339 and 19 with bytecode disabled in the historical profile. Later main and daily versions and live-update resource peaks need qualification. [Update tests](../tests/verified_archive_updates.rs) · [#11](https://github.com/yavosh/barnacle/issues/11) |
+| Generation metadata, `.info` | main, daily, bytecode | Authenticate CVD and CLD archives before activation. Paired tests cover startup, rollback, and reload between signed bytecode versions 339 and 19 with bytecode disabled in the historical profile. Paired reloads also cover daily v28187 to v28197 as a CVD and a FreshClam-generated CLD. [Reload verification](benchmarks/database-reload.md) [Update tests](../tests/verified_archive_updates.rs) · [#11](https://github.com/yavosh/barnacle/issues/11) |
 
 The pinned loader also recognizes `.db .sdb .imp .zmd .rmd .gdb .ioc .pwdb .cud` and build-dependent `.yar .yara`.
 The frozen official archives contain none of these members. Track local-format qualification under [#10](https://github.com/yavosh/barnacle/issues/10).

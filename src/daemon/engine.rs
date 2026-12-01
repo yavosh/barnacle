@@ -544,15 +544,8 @@ impl Generation {
         reader: impl Read,
         mut alive: impl FnMut() -> io::Result<()>,
     ) -> io::Result<ScanResult> {
-        // clamd receives the upload before starting the engine's scan timer.
-        let root_limit = self.objects.max_file_size;
-        let read_limit = if root_limit == 0 {
-            u64::MAX
-        } else {
-            root_limit.saturating_add(1)
-        };
         let mut input = ScanInput {
-            reader: reader.take(read_limit),
+            reader: reader.take(root_read_limit(self.objects.max_file_size)),
             object: (!self.partial_only).then(|| Snapshot::new(&self.temporary_directory)),
             capture_left: self.scan_limit,
             check: &mut alive,
@@ -563,8 +556,42 @@ impl Generation {
         } else {
             (io::copy(&mut input, &mut io::sink())?, None)
         };
-        (input.check)()?;
-        if root_limit != 0 && size > root_limit {
+        let object = input.object;
+        self.scan_prepared(size, hashes, alive, |visit| {
+            object
+                .expect("active matcher owns an object snapshot")
+                .with_bytes(visit)
+        })
+    }
+
+    pub(super) fn scan_upload(
+        &self,
+        object: Snapshot,
+        size: u64,
+        mut alive: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<ScanResult> {
+        if self.needs_hashes && !self.exceeds_file_size(size) {
+            return object.with_bytes(|bytes| {
+                let hashes = FileHashes::from_bytes_checked(bytes, &mut alive)?;
+                self.scan_prepared(size, Some(hashes), alive, |visit| visit(bytes))
+            });
+        }
+        self.scan_prepared(size, None, alive, |visit| object.with_bytes(visit))
+    }
+
+    fn exceeds_file_size(&self, size: u64) -> bool {
+        self.objects.max_file_size != 0 && size > self.objects.max_file_size
+    }
+
+    fn scan_prepared(
+        &self,
+        size: u64,
+        hashes: Option<FileHashes>,
+        mut alive: impl FnMut() -> io::Result<()>,
+        with_bytes: impl FnOnce(&mut dyn FnMut(&[u8]) -> io::Result<Verdict>) -> io::Result<Verdict>,
+    ) -> io::Result<ScanResult> {
+        alive()?;
+        if self.exceeds_file_size(size) {
             return Ok(self.limit_result(Limit::MaxFileSize, None));
         }
         if size > self.scan_limit {
@@ -584,14 +611,11 @@ impl Generation {
         if self.partial_only || size > i32::MAX as u64 {
             return Ok(ScanResult::Incomplete);
         }
-        let object = input
-            .object
-            .expect("active matcher owns an object snapshot");
         let deadline = (!self.scan_time.is_zero())
             .then(|| Instant::now().checked_add(self.scan_time))
             .flatten();
         let mut expired = false;
-        let verdict = object.with_bytes(|bytes| {
+        let verdict = with_bytes(&mut |bytes| {
             objects::scan_with_file_magic(
                 bytes,
                 &self.objects,
@@ -683,7 +707,7 @@ impl Generation {
                         .map_or(Verdict::Miss, |name| Verdict::Found(name.to_owned())))
                 },
                 || {
-                    (input.check)()?;
+                    alive()?;
                     if deadline.is_some_and(|when| Instant::now() >= when) {
                         expired = true;
                         return Err(io::ErrorKind::TimedOut.into());
@@ -716,6 +740,14 @@ impl Generation {
         } else {
             ScanResult::Skipped
         }
+    }
+}
+
+pub(super) fn root_read_limit(max_file_size: u64) -> u64 {
+    if max_file_size == 0 {
+        u64::MAX
+    } else {
+        max_file_size.saturating_add(1)
     }
 }
 
