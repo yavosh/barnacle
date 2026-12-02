@@ -15,7 +15,7 @@ Use stock `clamd` for production scan verdicts while the gaps below remain. [Bod
 | Area | Remaining work | Tracking |
 | --- | --- | --- |
 | Official signature databases | Barnacle loads file type, mail URL, PE certificate, and optional PUA rules from verified archives. Official-feed scans still report incomplete coverage. Additional URL formats remain open. | [Auxiliary signatures and precedence](https://github.com/yavosh/barnacle/issues/10) |
-| Logical signatures, bytecode, and heuristics | Verify the remaining logical rules, bytecode hooks, and heuristic outcomes against the pinned ClamAV feed. | [Logical signatures](https://github.com/yavosh/barnacle/issues/3) · [Bytecode and heuristics](https://github.com/yavosh/barnacle/issues/4) |
+| Bytecode and heuristics | Verify remaining bytecode hooks and heuristic outcomes against the pinned ClamAV feed. | [Bytecode and heuristics](https://github.com/yavosh/barnacle/issues/4) |
 | Executable unpacking | Test more UPX releases and compiler outputs. Match stock handling of unusual UPX streams and add the remaining PE unpackers. | [UPX releases](https://github.com/yavosh/barnacle/issues/24) · [Compiler coverage](https://github.com/yavosh/barnacle/issues/25) · [Other unpackers](https://github.com/yavosh/barnacle/issues/26) · [UPX stream handling](https://github.com/yavosh/barnacle/issues/27) |
 | Production qualification | Test existing clients and Depot upload flows. Measure full-daemon memory, throughput, and p95 latency against stock. | [Release qualification](https://github.com/yavosh/barnacle/issues/12) · [Release criteria](docs/clamd-roadmap.md#release-criteria) |
 
