@@ -72,6 +72,25 @@ Malformed records and empty databases fail to load.
 Paired daemon tests cover harmless literal and bounded-gap patterns, ignores, disabled rows, mixed-format winners, and these scan options.
 [Legacy content tests](../tests/legacy_body_profile.rs)
 
+### Self-protection signatures
+
+Local `.sdb` files use the extended body signature format.
+At least one active SDB rule selects the early raw scan for the database generation.
+The same body, hash, and logical matchers run before file type parsers, even for HTML.
+The early scan uses the classified object type without embedded raw type recognition.
+The remaining enabled parsers and child scans still run after a miss.
+The ordinary late raw scan does not repeat. The final binary pass remains separate.
+An SDB file with only ignored or ineligible records leaves the usual scan order unchanged.
+Paired controls cover stored ZIP precedence, compressed ZIP child scans, ordinary HTML, and file allowlists.
+Both engines also agree on active and ineligible SDB controls with daily v28187 and v28197 attached.
+Production official-feed scans remain incomplete. The comparison uses the existing test-only matcher.
+
+```sh
+BARNACLE_CVD_DIR="$snapshot_dir" BARNACLE_LATER_DAILY_CVD="$later_daily" cargo test --release --locked --bin barnacle stock_self_protection_across_generations -- --ignored
+```
+Unclassified maps retain conservative raw admission. Other format and bytecode-hook interactions remain unqualified.
+[Self-protection tests](../tests/self_protection_profile.rs)
+
 ## Local logical signatures
 
 Local `.ldb` rules can combine extended patterns with Boolean expressions, occurrence counts, and distinct subsignature counts.

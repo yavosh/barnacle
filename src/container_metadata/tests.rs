@@ -180,6 +180,7 @@ fn zip_metadata_checks_cancellation_between_rule_batches() -> io::Result<()> {
             &Options::default(),
             tmp.path(),
             ScanRules {
+                early_raw: false,
                 pdf_hooks: None,
                 pe_hooks: None,
                 section_hashes: None,

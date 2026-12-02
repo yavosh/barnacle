@@ -188,6 +188,7 @@ pub(super) struct Generation {
     certificates: Option<barnacle::CertificateRules>,
     body: BodyIndex,
     logical: LogicalIndex,
+    early_raw: bool,
     temporary_directory: PathBuf,
     version: String,
     archive_provenance: Vec<String>,
@@ -301,9 +302,9 @@ impl Generation {
                     source.copy_to(&output)?;
                     paths.push((output, false));
                 }
-                "hdb" | "hsb" | "db" | "ndb" | "ndu" | "ldb" | "ldu" | "ign" | "ign2" | "fp"
-                | "sfp" | "idb" | "mdb" | "msb" | "cdb" | "zmd" | "rmd" | "ftm" | "pdb" | "wdb"
-                | "gdb" | "crb" | "hdu" | "hsu" | "mdu" | "msu" | "cfg" => {
+                "hdb" | "hsb" | "db" | "ndb" | "ndu" | "sdb" | "ldb" | "ldu" | "ign" | "ign2"
+                | "fp" | "sfp" | "idb" | "mdb" | "msb" | "cdb" | "zmd" | "rmd" | "ftm" | "pdb"
+                | "wdb" | "gdb" | "crb" | "hdu" | "hsu" | "mdu" | "msu" | "cfg" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
@@ -325,7 +326,7 @@ impl Generation {
         let mut icon_paths = Vec::new();
         for (path, official) in &paths {
             let group = match extension(path).as_str() {
-                "db" | "ndb" | "ndu" => &mut body_paths,
+                "db" | "ndb" | "ndu" | "sdb" => &mut body_paths,
                 "ldb" | "ldu" | "cbc" => &mut logical_paths,
                 "mdb" | "msb" | "mdu" | "msu" => &mut section_paths,
                 "cdb" | "zmd" | "rmd" => &mut metadata_paths,
@@ -451,6 +452,13 @@ impl Generation {
             &pua,
             open_snapshot,
         )?;
+        let early_raw = body.inventory.iter().any(|source| {
+            source.active != 0
+                && source
+                    .path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("sdb"))
+        });
         let logical = LogicalIndex::load_with_bytecode_and_pua(
             &logical_paths,
             PINNED_FLEVEL,
@@ -503,6 +511,7 @@ impl Generation {
             certificates,
             body,
             logical,
+            early_raw,
             temporary_directory: config.temporary_directory.clone(),
             scan_limit,
             objects,
@@ -622,6 +631,7 @@ impl Generation {
                 &self.objects,
                 &self.temporary_directory,
                 objects::ScanRules {
+                    early_raw: self.early_raw,
                     pdf_hooks: self.logical.pdf_hooks(),
                     pe_hooks: self.logical.pe_hooks(),
                     section_hashes: self.section_hashes.as_ref(),

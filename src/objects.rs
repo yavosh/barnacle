@@ -453,6 +453,7 @@ type Matcher<'a> =
 
 struct Traversal<'a> {
     options: &'a Options,
+    early_raw: bool,
     temporary_directory: &'a Path,
     section_hashes: Option<&'a Index>,
     certificates: Option<&'a crate::CertificateRules>,
@@ -539,6 +540,7 @@ pub fn scan_with_hooks(
         options,
         temporary_directory,
         ScanRules {
+            early_raw: false,
             pdf_hooks,
             pe_hooks,
             section_hashes: None,
@@ -555,6 +557,8 @@ pub fn scan_with_hooks(
 
 /// Rules and hooks from one database generation.
 pub struct ScanRules<'a> {
+    /// Active self-protection rules move the raw scan before file type parsers.
+    pub early_raw: bool,
     pub pdf_hooks: Option<PdfHooks<'a>>,
     pub pe_hooks: Option<PeHooks<'a>>,
     pub section_hashes: Option<&'a Index>,
@@ -598,6 +602,7 @@ pub fn scan_with_file_magic(
 ) -> io::Result<Verdict> {
     let mut walk = Traversal {
         options,
+        early_raw: rules.early_raw,
         temporary_directory,
         section_hashes: rules.section_hashes,
         certificates: rules.certificates,
@@ -772,12 +777,47 @@ impl Traversal<'_> {
             size: bytes.len(),
             name: name.map(Into::into),
         });
+        let result = self.scan_classified(bytes, kind, &file_type, custom_file);
+        self.parents.pop();
+        self.pe_hook_hits = parent_hook_hits;
+        result
+    }
+
+    fn scan_classified(
+        &mut self,
+        bytes: &[u8],
+        kind: InputKind,
+        file_type: &classify::FileType,
+        custom_file: bool,
+    ) -> io::Result<()> {
+        let normalized = matches!(kind, InputKind::Normalized(_));
+        let mut recheck_without_digest = false;
+        if self.early_raw {
+            if self.stopped.is_some() {
+                return Ok(());
+            }
+            // Stock's early scanraw uses the classified type and disables raw type recognition.
+            recheck_without_digest = self.match_layer(
+                bytes,
+                &file_type.context,
+                normalized,
+                !matches!(
+                    file_type.parser,
+                    classify::Parser::Text | classify::Parser::None
+                ) || (custom_file && file_type.parser == classify::Parser::Text),
+                !normalized,
+                None,
+            )?;
+            if self.stopped.is_some() {
+                return Ok(());
+            }
+        }
         let handling = file_type.before_raw(bytes, self.options, self)?;
         if handling == Handling::Incomplete {
             self.stopped = Some(Verdict::Incomplete);
         }
-        let mut recheck_without_digest = false;
-        let recognize = kind == InputKind::File
+        let recognize = !self.early_raw
+            && kind == InputKind::File
             && (!matches!(file_type.parser, classify::Parser::Html { .. })
                 || !self.options.scan_html)
             && embedded::enabled(file_type.name);
@@ -785,15 +825,15 @@ impl Traversal<'_> {
             && recognize
             && let Some(magic) = self.file_magic
         {
-            magic.raw_scan(bytes, &file_type, self.options.max_files)?
+            magic.raw_scan(bytes, file_type, self.options.max_files)?
         } else {
             None
         };
-        if self.stopped.is_none()
+        if !self.early_raw
+            && self.stopped.is_none()
             && (!matches!(file_type.parser, classify::Parser::Html { .. })
                 || !self.options.scan_html)
         {
-            let normalized = matches!(kind, InputKind::Normalized(_));
             recheck_without_digest = self.match_layer(
                 bytes,
                 &file_type.context,
@@ -806,11 +846,11 @@ impl Traversal<'_> {
         }
         if self.stopped.is_none() {
             let types = type_scan.map(|scan| scan.finish(self.check)).transpose()?;
-            if self.after_raw(bytes, &file_type, recognize, types)? == Handling::Incomplete {
+            if self.after_raw(bytes, file_type, recognize, types)? == Handling::Incomplete {
                 self.stopped = Some(Verdict::Incomplete);
             }
             // Stock's final binary pass checks the same map with no reference digest.
-            if (custom_file || recheck_without_digest)
+            if (self.early_raw || custom_file || recheck_without_digest)
                 && matches!(
                     file_type.name,
                     "CL_TYPE_BINARY_DATA" | "CL_TYPE_PYTHON_COMPILED"
@@ -821,8 +861,6 @@ impl Traversal<'_> {
                 self.match_layer(bytes, &context, false, true, false, None)?;
             }
         }
-        self.parents.pop();
-        self.pe_hook_hits = parent_hook_hits;
         Ok(())
     }
 
