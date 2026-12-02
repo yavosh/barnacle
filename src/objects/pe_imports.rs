@@ -39,12 +39,25 @@ fn library_name(bytes: &[u8]) -> io::Result<&[u8]> {
     let library = name(bytes)?;
     if let Some(dot) = library.iter().position(|&byte| byte == b'.') {
         let stem = &library[..dot];
-        if identifier(stem)
-            && [b".dll", b".ocx", b".sys"]
+        let known_suffix = |suffix: &[u8]| {
+            [b".dll", b".ocx", b".sys"]
                 .into_iter()
-                .any(|ext| library[dot..].eq_ignore_ascii_case(ext))
-        {
+                .any(|ext| suffix.eq_ignore_ascii_case(ext))
+        };
+        if identifier(stem) && known_suffix(&library[dot..]) {
             return Ok(stem);
+        }
+        // Stock retains the full name of an ordinary dotted vendor DLL when
+        // the first dot does not introduce one of its recognized suffixes.
+        if library[dot..]
+            .get(..4)
+            .is_none_or(|prefix| !known_suffix(prefix))
+            && let Some(end) = library.iter().rposition(|&byte| byte == b'.')
+            && end > dot
+            && library[end..].eq_ignore_ascii_case(b".dll")
+            && library[..end].split(|&byte| byte == b'.').all(identifier)
+        {
+            return Ok(library);
         }
     } else if identifier(library) {
         return Ok(library);

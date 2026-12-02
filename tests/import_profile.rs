@@ -228,3 +228,85 @@ fn stock_import_hashes() -> io::Result<()> {
     assert_eq!(package.stdout, b"1.4.3+dfsg-1");
     compare(Path::new("/usr/sbin/clamd"), "OK")
 }
+
+fn compare_dotted_import_libraries(executable: &Path, miss: &str) -> io::Result<()> {
+    // Ordinary vendor-prefixed local library names in an inert receipt fixture.
+    let receipt = imported_pe(
+        &[
+            ("Office.Receipts.DLL", &["ReceiptTotal", "ReceiptCount"]),
+            ("KERNEL32.dll", &["GetACP"]),
+        ],
+        false,
+    );
+    let lowercase = imported_pe(
+        &[
+            ("office.receipts.dll", &["receipttotal", "receiptcount"]),
+            ("kernel32.dll", &["getacp"]),
+        ],
+        false,
+    );
+    let stationery = imported_pe(&[("Office.Stationery.dll", &["ReceiptPageCount"])], false);
+    let control = imported_pe(&[("Office.Stationery.dll", &["ReceiptNumber"])], false);
+    let canonical =
+        b"office.receipts.dll.receipttotal,office.receipts.dll.receiptcount,kernel32.getacp";
+    let stationery_name = b"office.stationery.dll.receiptpagecount";
+    let rules = format!(
+        "{}:{}:Import.VendorReceipt\n{}:*:Import.VendorStationery\n",
+        hex(&Md5::digest(canonical)),
+        canonical.len(),
+        hex(&Sha256::digest(stationery_name))
+    );
+    let nested = zip::zip(&[("receipt.exe", &receipt)], true, false, false)?;
+    let root = tempfile::tempdir_in("/tmp")?;
+    let (config, socket) = fixture(root.path(), &rules, &[], "")?;
+    let _daemon = Daemon::start(executable, &config, &socket)?;
+    for (label, bytes, name) in [
+        (
+            "dotted and ordinary libraries",
+            receipt.as_slice(),
+            Some("Import.VendorReceipt"),
+        ),
+        (
+            "ordinary case normalization",
+            &lowercase,
+            Some("Import.VendorReceipt"),
+        ),
+        (
+            "dotted library wildcard hash",
+            &stationery,
+            Some("Import.VendorStationery"),
+        ),
+        ("different ordinary named import", &control, None),
+        ("ordinary ZIP member", &nested, Some("Import.VendorReceipt")),
+    ] {
+        let expected = name.map_or_else(
+            || miss.to_owned(),
+            |name| format!("{name}.UNOFFICIAL FOUND"),
+        );
+        assert_eq!(
+            unix_request(&socket, &stream_frame(bytes)?)?,
+            format!("stream: {expected}\0"),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn barnacle_dotted_import_libraries() -> io::Result<()> {
+    compare_dotted_import_libraries(
+        Path::new(env!("CARGO_BIN_EXE_barnacle")),
+        "Incomplete scan: unsupported detection coverage. ERROR",
+    )
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1"]
+fn stock_dotted_import_libraries() -> io::Result<()> {
+    let package = Command::new("dpkg-query")
+        .args(["-W", "-f=${Version}", "clamav-daemon"])
+        .output()?;
+    assert!(package.status.success());
+    assert_eq!(package.stdout, b"1.4.3+dfsg-1");
+    compare_dotted_import_libraries(Path::new("/usr/sbin/clamd"), "OK")
+}
