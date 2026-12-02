@@ -163,7 +163,12 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let mut terms = 0;
-                self.expression(&strings, 0, &mut terms)?
+                let mut referenced = 0u64;
+                let expression = self.expression(&strings, 0, &mut terms, &mut referenced)?;
+                if referenced.count_ones() as usize != strings.len() {
+                    return Err(invalid("unreferenced YARA string"));
+                }
+                expression
             }
         };
         self.expect("}")?;
@@ -184,11 +189,12 @@ impl<'a> Parser<'a> {
         strings: &[(&str, &str)],
         depth: usize,
         terms: &mut usize,
+        referenced: &mut u64,
     ) -> io::Result<String> {
-        let mut groups = vec![self.conjunction(strings, depth, terms)?];
+        let mut groups = vec![self.conjunction(strings, depth, terms, referenced)?];
         while self.peek()? == Some("or") {
             self.expect("or")?;
-            groups.push(self.conjunction(strings, depth, terms)?);
+            groups.push(self.conjunction(strings, depth, terms, referenced)?);
         }
         Ok(group(groups, "|"))
     }
@@ -198,11 +204,12 @@ impl<'a> Parser<'a> {
         strings: &[(&str, &str)],
         depth: usize,
         terms: &mut usize,
+        referenced: &mut u64,
     ) -> io::Result<String> {
-        let mut group_items = vec![self.atom(strings, depth, terms)?];
+        let mut group_items = vec![self.atom(strings, depth, terms, referenced)?];
         while self.peek()? == Some("and") {
             self.expect("and")?;
-            group_items.push(self.atom(strings, depth, terms)?);
+            group_items.push(self.atom(strings, depth, terms, referenced)?);
         }
         Ok(group(group_items, "&"))
     }
@@ -212,6 +219,7 @@ impl<'a> Parser<'a> {
         strings: &[(&str, &str)],
         depth: usize,
         terms: &mut usize,
+        referenced: &mut u64,
     ) -> io::Result<String> {
         if depth >= MAX_DEPTH || *terms >= MAX_TERMS {
             return Err(invalid("YARA condition exceeds limits"));
@@ -219,16 +227,17 @@ impl<'a> Parser<'a> {
         *terms += 1;
         let token = self.take()?;
         if token == "(" {
-            let expression = self.expression(strings, depth + 1, terms)?;
+            let expression = self.expression(strings, depth + 1, terms, referenced)?;
             self.expect(")")?;
             return Ok(expression);
         }
         let id = token.strip_prefix('$').ok_or_else(unsupported)?;
-        strings
+        let slot = strings
             .iter()
             .position(|&(name, _)| name == id)
-            .map(|slot| slot.to_string())
-            .ok_or_else(|| invalid("unknown YARA string identifier"))
+            .ok_or_else(|| invalid("unknown YARA string identifier"))?;
+        *referenced |= 1u64 << slot;
+        Ok(slot.to_string())
     }
 }
 

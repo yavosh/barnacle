@@ -169,3 +169,21 @@ fn yara_unqualified_conditions_and_duplicate_names_reject_loading() -> io::Resul
     assert!(error.to_string().contains("other.yar"));
     Ok(())
 }
+
+#[test]
+fn yara_named_conditions_reject_unused_declarations() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("receipt.yara");
+    std::fs::write(
+        &path,
+        r#"rule Receipt { strings: $paper = "Receipt for paper" $pens = "Receipt for pens" condition: $pens }"#,
+    )?;
+    let error = LogicalIndex::load_with(&[(&path, false)], 213, &IgnoreSet::default(), |p| {
+        File::open(p)
+    })
+    .err()
+    .expect("unused YARA string");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("unreferenced YARA string"));
+    Ok(())
+}
