@@ -224,6 +224,23 @@ fn disabled_phishing_ndb_names_skip_validation() {
 }
 
 #[test]
+fn active_sdb_records_select_early_raw_per_generation() {
+    let f = Fixture::new();
+    f.write("receipt.ndb", "Receipt:0:*:526563656970742e\n");
+    f.write("receipt.sdb", "SelfReceipt:0:*:50617065722e:214\n");
+    let future = Generation::load(&f.config).unwrap();
+    assert!(!future.early_raw);
+    f.write("receipt.sdb", "SelfReceipt:0:*:50617065722e:213\n");
+    let active = Generation::reload(&f.config).unwrap();
+    assert!(active.early_raw);
+    assert!(!future.early_raw);
+    f.write("receipt.ign2", "SelfReceipt\n");
+    let ignored = Generation::reload(&f.config).unwrap();
+    assert!(!ignored.early_raw);
+    assert!(active.early_raw);
+}
+
+#[test]
 fn official_only_skips_external_file_types() {
     let mut f = Fixture::new();
     f.write("daily.cvd", "archive selection only");
@@ -857,6 +874,50 @@ fn stock_legacy_metadata_across_generations() -> io::Result<()> {
             "DisableCache yes\nBytecode yes\nBytecodeUnsigned no\nHeuristicScanPrecedence no\n",
             cases,
         )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+fn stock_self_protection_across_generations() -> io::Result<()> {
+    const RAW: &str = "Profile.SdbRaw.UNOFFICIAL";
+    const METADATA: &str = "Profile.SdbMetadata.UNOFFICIAL";
+    let later =
+        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let receipt = b"ordinary self protection stationery receipt";
+    let archive = zip::zip(&[("receipt.txt", receipt)], false, false, false)?;
+    let child = zip::zip(&[("notes.txt", receipt)], true, false, false)?;
+    let marker: String = receipt.iter().map(|b| format!("{b:02x}")).collect();
+    for (daily, version) in [
+        (None, PINNED_VERSION),
+        (Some(later.as_path()), LATER_VERSION),
+    ] {
+        for early in [false, true] {
+            let mut f = verified_fixture_with_daily(daily)?;
+            let level = if early { 213 } else { 214 };
+            f.write(
+                "receipt.sdb",
+                format!("Profile.SdbControl:0:*:53656c662072656365697074206e6f7465:{level}\n"),
+            );
+            f.write("receipt.ndb", format!("Profile.SdbRaw:0:*:{marker}\n"));
+            f.write(
+                "receipt.cdb",
+                "Profile.SdbMetadata:CL_TYPE_ZIP:*:^receipt[.]txt$:*:*:*:*:*:*\n",
+            );
+            f.config.disable_cache = true;
+            let cases: &[(&[u8], Option<&str>)] = &[
+                (&archive, Some(if early { RAW } else { METADATA })),
+                (&child, Some(RAW)),
+                (receipt, Some(RAW)),
+            ];
+            compare_verified_controls(
+                &f,
+                version,
+                "DisableCache yes\nBytecode yes\nBytecodeUnsigned no\nHeuristicScanPrecedence no\n",
+                cases,
+            )?;
+        }
     }
     Ok(())
 }

@@ -22,6 +22,7 @@ fn scan_xz(
     };
     let mut walk = Traversal {
         options: &options,
+        early_raw: false,
         temporary_directory: directory.path(),
         section_hashes: None,
         certificates: None,
