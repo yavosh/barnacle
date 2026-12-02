@@ -1,6 +1,7 @@
 //! Mail URL domain signatures and allowed link pairs.
 
 mod domains;
+mod hashes;
 mod url;
 
 use crate::{container_metadata::pattern, feed::read_database, objects::Options};
@@ -20,6 +21,7 @@ pub struct PhishingRules {
     hosts: HashSet<Vec<u8>>,
     expressions: Vec<Regex>,
     monitored_pairs: Vec<Regex>,
+    hashes: hashes::HashRules,
 }
 
 fn unsupported(message: &str) -> io::Error {
@@ -78,6 +80,9 @@ impl PhishingRules {
                             .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
                 };
                 match (ext.as_str(), kind) {
+                    ("pdb" | "gdb", "S" | "S0" | "S1" | "S2") => {
+                        rules.hashes.add(kind, value)?;
+                    }
                     ("pdb", "H") if valid_host(value) => {
                         rules.domains.insert(value.as_bytes().to_vec());
                     }
@@ -111,6 +116,10 @@ impl PhishingRules {
 
     pub(crate) fn has_domains(&self) -> bool {
         !self.domains.is_empty() || !self.monitored_pairs.is_empty()
+    }
+
+    pub(crate) fn has_hashes(&self) -> bool {
+        !self.hashes.is_empty()
     }
 
     fn suffix(set: &HashSet<Vec<u8>>, key: &[u8]) -> bool {
@@ -173,6 +182,9 @@ impl PhishingRules {
         check: &mut dyn FnMut() -> io::Result<()>,
     ) -> io::Result<Option<&'static str>> {
         check()?;
+        if let Some(name) = self.hashes.find(real, check)? {
+            return Ok(Some(name));
+        }
         let Some(url::Pair {
             real,
             displayed,

@@ -104,6 +104,68 @@ fn unsupported_active_rule_is_located_after_level_filter() -> io::Result<()> {
 }
 
 #[test]
+fn malformed_and_conflicting_url_hashes_report_line_numbers() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("receipt.pdb");
+    let digest = "ab".repeat(32);
+    fs::write(&db, format!("S1:F:{digest}\nS2:F:ab\n"))?;
+    let error = PhishingRules::load(&[&db], 213).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("receipt.pdb:2:"));
+
+    fs::write(&db, format!("S1:F:{digest}\nS2:F:{digest}\n"))?;
+    let error = PhishingRules::load(&[&db], 213).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert!(error.to_string().contains("receipt.pdb:2:"));
+    fs::write(&db, "S1:P:abcd\n")?;
+    let error = PhishingRules::load(&[&db], 213).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("receipt.pdb:1:"));
+    Ok(())
+}
+
+#[test]
+fn url_hash_checks_report_unverified_inputs_and_cancellation() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("receipt.pdb");
+    fs::write(&db, format!("S1:F:{}\n", "ab".repeat(32)))?;
+    let rules = PhishingRules::load(&[&db], 213)?;
+    let input = format!("https://example.org/{}", "a".repeat(1024));
+    let error = rules
+        .check_link(
+            input.as_bytes(),
+            b"Receipt",
+            LinkKind::Anchor,
+            &Options::default(),
+            &mut || Ok(()),
+        )
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert!(!error.to_string().contains("example.org"));
+    let mut checks = 0;
+    let error = rules
+        .check_link(
+            b"https://example.org/receipt",
+            b"Receipt",
+            LinkKind::Anchor,
+            &Options::default(),
+            &mut || {
+                checks += 1;
+                if checks == 2 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(())
+            },
+        )
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(checks, 2);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the pinned daily.cvd in BARNACLE_CVD_DIR"]
 fn pinned_mail_url_members_load() -> io::Result<()> {
     use sha2::{Digest, Sha256};

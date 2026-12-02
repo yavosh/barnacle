@@ -96,13 +96,13 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | PE certificates, `.crb` | main, daily | Barnacle loads 22 revocations and eight trust rules from the verified archives. Paired tests cover RSA signatures, certificate chains, revocation, legacy timestamps, tampering, and embedded PE scan scope. [Certificate tests](../tests/authenticode_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Signed Windows catalogs, `.cat` | none | Local catalogs can add PE and CAB digests. Paired tests cover trust, member order, tampering, and `DisableCertCheck`. [Catalog tests](../tests/catalog_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | PE icons, `.idb` | daily | Local icon-group rules use PE resources and preserve rule precedence. [PE icon comparisons](../tests/logical_pe_icons.rs) |
-| URL rules, `.pdb .wdb` | daily | The verified archive supplies 263 monitored hosts, 89 host-pair allow rules, and 96 regex allow rules. Paired mail fixtures cover URL extraction, scan options, and detection order. [Mail URL comparisons](../tests/phishing_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
+| URL rules, `.pdb .wdb .gdb` | daily has `.pdb .wdb`. `.gdb` is local. | The verified archive supplies 263 monitored hosts, 89 host-pair allow rules, and 96 regex allow rules. Paired mail fixtures also cover local SHA-256 URL hash rules. [Mail URL comparisons](../tests/phishing_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | File type magic, `.ftm` | daily | Barnacle loads 187 fixed file rules, 67 pattern rules, and two partition rules from the verified daily archive. Paired tests cover selected destinations and decoded children. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Dynamic settings, `.cfg` | daily | The pinned archive keeps stock module defaults at functionality level 213. Barnacle supports overrides for ZIP and PDF parsing. [Module settings](#dynamic-module-settings) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
 | Generation metadata, `.info` | main, daily, bytecode | Authenticate CVD and CLD archives before activation. Paired tests cover startup, rollback, and reload between signed bytecode versions 339 and 19 with bytecode disabled in the historical profile. Paired reloads also cover daily v28187 to v28197 as a CVD and a FreshClam-generated CLD. [Reload verification](benchmarks/database-reload.md) [Update tests](../tests/verified_archive_updates.rs) · [#11](https://github.com/yavosh/barnacle/issues/11) |
 
-The pinned loader also recognizes `.db .sdb .imp .zmd .rmd .gdb .ioc .pwdb .cud` and build-dependent `.yar .yara`.
+The pinned loader also recognizes `.db .sdb .imp .zmd .rmd .ioc .pwdb .cud` and build-dependent `.yar .yara`.
 The frozen official archives contain none of these members. Track local-format qualification under [#10](https://github.com/yavosh/barnacle/issues/10).
 [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c) · [Signature formats](https://docs.clamav.net/manual/Signatures.html)
 
@@ -137,8 +137,23 @@ With `DisableCertCheck yes`, startup can import CAB digests. A reload skips the 
 Mail URL checks inspect decoded mail bodies up to 100 KiB. `ScanMail` and `PhishingScanURLs` control this stage.
 The URL allowlist runs before monitored-host checks.
 `HeuristicScanPrecedence` selects the first URL alert. The default profile gives strong signatures precedence over URL alerts.
-For distinct deferred URL alerts, stock can report either name. Barnacle reports the last alert it encounters.
-Local URL hash signatures still require qualification.
+For distinct deferred monitored-domain and SSL alerts, stock can report either name. Barnacle reports the last alert it encounters.
+Local `.gdb` and `.pdb` SHA-256 rules check ordinary HTTP and HTTPS links before displayed-domain checks.
+Paired tests cover the three blocked verdict names, local allowances, duplicates, relative links, directory and subdomain hashes, and simple queries.
+They also check strong-signature precedence and immediate heuristic precedence.
+The pinned engine loads four-byte prefix records but does not use them to report findings.
+Conflicting hash rules that lack qualified precedence fail to load with a located error.
+Barnacle reports an incomplete scan when URL hash checks need unverified URL handling.
+A separate comparison attaches main v63, bytecode v339, and either daily v28187 or daily v28197.
+It verifies all archive digests and both stock version replies. [Verified archive digests](benchmarks/database-reload.md)
+Both profiles match the local URL hash, the strong receipt rule, and the local hash allowance.
+The test-only matcher reports incomplete for no-finding controls. Stock reports OK.
+The production full scan gate remains unchanged.
+
+```sh
+BARNACLE_CVD_DIR="$snapshot_dir" BARNACLE_LATER_DAILY_CVD="$later_daily" cargo test --release --locked --bin barnacle stock_url_hashes_across_generations -- --ignored
+```
+
 [Phishing signature formats](https://docs.clamav.net/manual/Signatures/PhishSigs.html)
 
 Local `.ftm` files and the pinned `daily.cvd` support fixed-offset modes 0 and 4 for supported file and partition types.

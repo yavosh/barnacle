@@ -159,8 +159,9 @@ fn sources(config: &Config) -> io::Result<Vec<Source>> {
         "ign" | "ign2" => 0,
         _ if s.path.ends_with("daily.cld") => 1,
         _ if s.path.ends_with("daily.cvd") => 2,
-        _ if s.path.ends_with("daily.cfg") => 3,
-        _ => 4,
+        _ if s.path.ends_with("local.gdb") => 3,
+        _ if s.path.ends_with("daily.cfg") => 4,
+        _ => 5,
     });
     Ok(inputs)
 }
