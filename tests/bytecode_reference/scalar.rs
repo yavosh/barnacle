@@ -264,6 +264,10 @@ pub struct PdfProbe {
 }
 
 pub fn pdf_hook(probe: PdfProbe) -> String {
+    pdf_hook_named(probe, NAME)
+}
+
+pub fn pdf_hook_named(probe: PdfProbe, name: &str) -> String {
     const DCONF_LEVEL: u64 = 67;
     const PDF_FLAGS: u64 = 78;
     const PDF_LOOKUP: u64 = 80;
@@ -308,7 +312,10 @@ pub fn pdf_hook(probe: PdfProbe) -> String {
             immediate(0xcea5e, 4)
         )]
     } else {
-        vec![report(0), ret()]
+        vec![
+            call(0, SET_NAME, &[pointer(2), immediate(name.len() as u64, 4)]),
+            ret(),
+        ]
     };
     program(
         258,
@@ -317,7 +324,7 @@ pub fn pdf_hook(probe: PdfProbe) -> String {
             callable(&[32, 65, 32]),
             callable(&[32]),
             callable(&[32, 32]),
-            array(NAME.len() + 1, 8),
+            array(name.len() + 1, 8),
         ],
         &[
             (SET_NAME, 69, "setvirusname"),
@@ -329,7 +336,7 @@ pub fn pdf_hook(probe: PdfProbe) -> String {
             (PDF_OFFSET, 71, "pdf_get_offset"),
             (PDF_PHASE, 70, "pdf_get_phase"),
         ],
-        name_globals(0, 3, 72),
+        named_globals(0, 3, 72, name),
         &[Function {
             args: 0,
             slots: &[32, 1, 1],
@@ -348,13 +355,17 @@ pub fn pdf_hook(probe: PdfProbe) -> String {
 }
 
 fn name_globals(max_host: u64, globals_count: u64, name_type: u64) -> String {
+    named_globals(max_host, globals_count, name_type, NAME)
+}
+
+fn named_globals(max_host: u64, globals_count: u64, name_type: u64, name: &str) -> String {
     let mut row = format!(
         "G{}{}{}@`",
         number(max_host),
         number(globals_count),
         number(0)
     );
-    let contents = [NAME.as_bytes(), &[0]].concat();
+    let contents = [name.as_bytes(), &[0]].concat();
     global_array(&mut row, name_type, &contents);
     global_pointer(&mut row, 65, 1, 0);
     row

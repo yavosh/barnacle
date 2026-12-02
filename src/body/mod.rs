@@ -20,6 +20,7 @@ mod pattern;
 mod pcre;
 mod search;
 mod target;
+pub(crate) use logic_expression::valid_simple_logic;
 pub use logical::{HandlerType, LogicalIndex, LogicalMatches, LogicalObject};
 pub(crate) use logical::{LogicalCursor, known_file_type};
 pub use logical_pcre::PcreLimits;

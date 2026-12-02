@@ -226,7 +226,10 @@ Post-extraction calls retain the parent object table while reading extracted byt
 
 Local unconditional PDF hooks run at all four phases under the daemon's bytecode policy.
 The stock comparison checks prefixed offsets, object sizes, child precedence, and `BREAK`.
-Conditional PDF hooks can use a single literal trigger on the generic or PDF target.
+Conditional PDF hooks can use plain hex literals on the generic or PDF target.
+They support a single literal or a presence-only AND/OR expression using up to 64 literals.
+The logical matcher validates the expression syntax and literal indices.
+Paired receipt controls verify two- and three-literal compounds, explicit grouping, and hook load order.
 Raw logical matching enables the hook for its owning map before PDF parsing.
 Nested scans have separate eligibility state. The owner's eligibility persists across its PDF phases.
 Paired ordinary receipt PDFs cover PRE, PARSED, POSTDUMP, and the absent END phase for a flag-free document.

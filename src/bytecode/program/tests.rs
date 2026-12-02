@@ -149,6 +149,12 @@ fn pdf_hook_qualifies_literal_trigger_and_preserves_return_status() -> io::Resul
                 .is_pdf_hook()
         );
         module[1] = "ReceiptPdfHook;Target:0;0&1;72656365697074;7061706572".into();
+        assert!(
+            Program::compile(module.join("\n").as_bytes(), 213)?
+                .unwrap()
+                .is_pdf_hook()
+        );
+        module[1] = "ReceiptPdfHook;Target:0;0&1=2;72656365697074;7061706572".into();
         assert_eq!(
             Program::compile(module.join("\n").as_bytes(), 213)
                 .unwrap_err()
