@@ -641,6 +641,175 @@ fn stock_bytecode_disasm_records() -> io::Result<()> {
     compare_disasm_records(Path::new("/usr/sbin/clamd"), STOCK_MISS)
 }
 
+fn compare_x87_disasm_records(executable: &Path, miss: &str) -> io::Result<()> {
+    let mut cases = Vec::new();
+    let mut add = |instruction: &[u8], operation: u16, flags: [u8; 3], args: [[u8; 10]; 2]| {
+        let mut receipt = b"receipt".to_vec();
+        receipt.extend((75 + instruction.len() as u32).to_le_bytes());
+        let mut record = [0; 64];
+        record[..2].copy_from_slice(&operation.to_le_bytes());
+        record[2..5].copy_from_slice(&flags);
+        record[5..15].copy_from_slice(&args[0]);
+        record[15..25].copy_from_slice(&args[1]);
+        receipt.extend(record);
+        receipt.extend(instruction);
+        cases.push((receipt, true));
+    };
+    let noarg = [0; 10];
+    let st = |index: u8| {
+        let mut record = [0; 10];
+        record[..2].copy_from_slice(&[3, 46 + index]);
+        record
+    };
+    let mem = |size, index, base, scale, displacement: u32| {
+        let mut record = [0; 10];
+        record[..5].copy_from_slice(&[4, size, index, base, scale]);
+        record[6..].copy_from_slice(&displacement.to_le_bytes());
+        record
+    };
+
+    // Ordinary floating-point constants and unary numerical operations.
+    for (operand, operation) in [
+        (0xe8, 244), // FLD1
+        (0xeb, 251), // FLDPI
+        (0xe0, 207), // FCHS
+        (0xe1, 202), // FABS
+        (0xfa, 265), // FSQRT
+        (0xfc, 260), // FRNDINT
+        (0xfe, 263), // FSIN
+        (0xff, 222), // FCOS
+    ] {
+        add(&[0xd9, operand], operation, [0; 3], [noarg; 2]);
+    }
+    add(&[0x66, 0xd9, 0xe8], 244, [1, 0, 0], [noarg; 2]);
+    // Stock records an ST0/ST6 pair for this constant despite its implicit operands.
+    add(&[0xd9, 0xee], 252, [0; 3], [st(0), st(6)]); // FLDZ
+    add(&[0xd9, 0xc2], 243, [0; 3], [st(0), st(2)]); // FLD
+    add(&[0xd9, 0xcb], 283, [0; 3], [st(0), st(3)]); // FXCH
+    add(&[0xdd, 0xd2], 267, [0; 3], [st(2), noarg]); // FST
+    add(&[0xdd, 0xdb], 270, [0; 3], [st(3), noarg]); // FSTP
+
+    // Register-stack and memory arithmetic use the same IDs in these D8/DC forms.
+    for (extension, operation) in [203, 253, 217, 220, 272, 274, 224, 226]
+        .into_iter()
+        .enumerate()
+    {
+        let extension = (extension as u8) << 3;
+        add(&[0xd8, 0xc2 | extension], operation, [0; 3], [st(0), st(2)]);
+        add(
+            &[0xd8, extension | 1],
+            operation,
+            [0; 3],
+            [mem(2, 1, 54, 1, 0), noarg],
+        );
+        add(
+            &[0xdc, extension | 1],
+            operation,
+            [0; 3],
+            [mem(4, 1, 54, 1, 0), noarg],
+        );
+    }
+    for (extension, reverse, pop) in [
+        (0, 203, 204),
+        (1, 253, 254),
+        (4, 274, 275),
+        (5, 272, 273),
+        (6, 226, 227),
+        (7, 224, 225),
+    ] {
+        add(
+            &[0xdc, 0xc3 | (extension << 3)],
+            reverse,
+            [0; 3],
+            [st(3), st(0)],
+        );
+        add(
+            &[0xde, 0xc3 | (extension << 3)],
+            pop,
+            [0; 3],
+            [st(3), st(0)],
+        );
+    }
+    add(&[0xde, 0xd9], 221, [0; 3], [noarg; 2]); // FCOMPP
+
+    // Ordinary float load/store records with base, displaced and indexed operands.
+    for (opcode, size) in [(0xd9, 2), (0xdd, 4)] {
+        for (extension, operation) in [(0, 243), (2, 267), (3, 270)] {
+            add(
+                &[opcode, 0x40 | (extension << 3), 8],
+                operation,
+                [0; 3],
+                [mem(size, 0, 54, 1, 8), noarg],
+            );
+        }
+    }
+    // In a stack local's short displacement, stock stores the raw displacement byte.
+    add(
+        &[0xd9, 0x5d, 0xf8],
+        270,
+        [0; 3],
+        [mem(2, 5, 54, 1, 248), noarg],
+    );
+    add(
+        &[0xdd, 0x44, 0x88, 0x10],
+        243,
+        [0; 3],
+        [mem(4, 1, 0, 4, 16), noarg],
+    );
+    add(
+        &[0x67, 0xd9, 0x40, 8],
+        243,
+        [0, 1, 0],
+        [mem(2, 11, 14, 1, 8), noarg],
+    );
+    add(
+        &[0x67, 0xdd, 0x80, 16, 0],
+        243,
+        [0, 1, 0],
+        [mem(4, 11, 14, 1, 16), noarg],
+    );
+    add(
+        &[0x67, 0xd9, 0x06, 32, 0],
+        243,
+        [0, 1, 0],
+        [mem(2, 54, 0, 0, 32), noarg],
+    );
+
+    // Truncation of ordinary instruction data retains the API's failure record.
+    let mut failure = [0xa5; 64];
+    failure[35..].fill(0);
+    for instruction in [&[0xd9][..], &[0xdd, 0x44][..]] {
+        let mut receipt = b"receipt".to_vec();
+        receipt.extend(u32::MAX.to_le_bytes());
+        receipt.extend(failure);
+        receipt.extend(instruction);
+        cases.push((receipt, true));
+    }
+    let cases = cases
+        .iter()
+        .map(|(data, found)| (data.as_slice(), *found))
+        .collect::<Vec<_>>();
+    run_program(
+        executable,
+        &scalar::disasm_record(),
+        "BytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n",
+        &cases,
+        miss,
+    )
+}
+
+#[test]
+fn barnacle_x87_disasm_records() -> io::Result<()> {
+    compare_x87_disasm_records(Path::new(env!("CARGO_BIN_EXE_barnacle")), PARTIAL_MISS)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd"]
+fn stock_x87_disasm_records() -> io::Result<()> {
+    verify_stock()?;
+    compare_x87_disasm_records(Path::new("/usr/sbin/clamd"), STOCK_MISS)
+}
+
 fn compare_frame_pointer_integers(executable: &Path, miss: &str) -> io::Result<()> {
     run_program(
         executable,

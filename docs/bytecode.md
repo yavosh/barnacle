@@ -122,7 +122,11 @@ Paired daemon tests also cover `POPAD`, `POP`, `PUSHF`, `POPF`, sign-extension i
 Stock increments the opcode ID for word-sized forms of operand-less instructions such as `POPAD`.
 The tests verify operand-size and address-size prefixes, both `ENTER` immediates, and register and memory `POP` operands.
 Paired daemon tests cover invalid instructions, EOF, and which result bytes change on failure.
-Unmodeled encodings return an explicit unsupported error. These include x87, indirect calls and jumps, and several two-byte groups.
+Paired x87 tests cover selected floating-point constants, unary operations, stack arithmetic, and floating memory load/store records.
+These tests compare operand metadata and next offsets. The decoder does not execute the instructions.
+Stock's x87 records use their own stack register IDs and preserve raw short displacement bytes.
+Unmodeled encodings return an explicit unsupported error.
+These include remaining x87 forms, indirect calls and jumps, and several two-byte groups.
 Programs that use first offsets currently require indexed pattern subsignatures.
 An ASCII-target bytecode rule forces a normalized file map for script scanning.
 An unmapped script scan matches normalized text. Its bytecode reads the owning file map.

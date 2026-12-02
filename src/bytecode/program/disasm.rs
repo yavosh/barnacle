@@ -11,6 +11,8 @@ type Result<T> = std::result::Result<T, Error>;
 
 const NO_REGISTER: u8 = 54;
 const ARITHMETIC: [u16; 8] = [5, 119, 6, 147, 7, 181, 195, 43]; // ADD, OR, ADC, SBB, AND, SUB, XOR, CMP
+// FADD, FMUL, FCOM, FCOMP, FSUB, FSUBR, FDIV, FDIVR.
+const FLOAT_ARITHMETIC: [u16; 8] = [203, 253, 217, 220, 272, 274, 224, 226];
 
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -102,6 +104,84 @@ impl Reader<'_> {
         operand[6..].copy_from_slice(&displacement.to_le_bytes());
         Ok((extension, operand))
     }
+}
+
+fn float_stack(index: u8) -> Operand {
+    let mut operand = [0; 10];
+    operand[..2].copy_from_slice(&[3, 46 + index]);
+    operand
+}
+
+fn x87(
+    input: &mut Reader<'_>,
+    opcode: u8,
+    address16: bool,
+    args: &mut [Operand; 3],
+) -> Result<u16> {
+    let descriptor = *input.bytes.get(input.used).ok_or(Error::Invalid)?;
+    let extension = ((descriptor >> 3) & 7) as usize;
+    if descriptor >= 0xc0 {
+        input.byte()?;
+        let st0 = float_stack(0);
+        let stn = float_stack(descriptor & 7);
+        let noarg = [0; 10];
+        let (operation, operands) = match (opcode, descriptor) {
+            (0xd8, _) => (FLOAT_ARITHMETIC[extension], [st0, stn]),
+            (0xd9, 0xc0..=0xc7) => (243, [st0, stn]), // FLD
+            (0xd9, 0xc8..=0xcf) => (283, [st0, stn]), // FXCH
+            (0xd9, 0xe0) => (207, [noarg; 2]),        // FCHS
+            (0xd9, 0xe1) => (202, [noarg; 2]),        // FABS
+            (0xd9, 0xe8) => (244, [noarg; 2]),        // FLD1
+            (0xd9, 0xeb) => (251, [noarg; 2]),        // FLDPI
+            // Stock's FLDZ record lists ST0 and ST6.
+            (0xd9, 0xee) => (252, [st0, stn]),
+            (0xd9, 0xfa) => (265, [noarg; 2]), // FSQRT
+            (0xd9, 0xfc) => (260, [noarg; 2]), // FRNDINT
+            (0xd9, 0xfe) => (263, [noarg; 2]), // FSIN
+            (0xd9, 0xff) => (222, [noarg; 2]), // FCOS
+            (0xdc, 0xc0..=0xcf | 0xe0..=0xff) => {
+                // The destination is ST(n) in these register forms.
+                let ops = [203, 253, 0, 0, 274, 272, 226, 224];
+                (ops[extension], [stn, st0])
+            }
+            (0xdd, 0xd0..=0xd7) => (267, [stn, noarg]), // FST
+            (0xdd, 0xd8..=0xdf) => (270, [stn, noarg]), // FSTP
+            (0xde, 0xd9) => (221, [noarg; 2]),          // FCOMPP
+            (0xde, 0xc0..=0xcf | 0xe0..=0xff) => {
+                // Arithmetic with pop: FADDP, FMULP, FSUBRP, FSUBP, FDIVRP, FDIVP.
+                let ops = [204, 254, 0, 0, 275, 273, 227, 225];
+                (ops[extension], [stn, st0])
+            }
+            _ => return Err(Error::Unsupported),
+        };
+        args[..2].copy_from_slice(&operands);
+        return Ok(operation);
+    }
+
+    let (operation, size) = match (opcode, extension) {
+        (0xd8 | 0xdc, _) => (
+            FLOAT_ARITHMETIC[extension],
+            if opcode == 0xd8 { 2 } else { 4 },
+        ),
+        (0xd9 | 0xdd, 0 | 2 | 3) => {
+            let operation = match extension {
+                0 => 243, // FLD
+                2 => 267, // FST
+                _ => 270, // FSTP
+            };
+            (operation, if opcode == 0xd9 { 2 } else { 4 })
+        }
+        _ => return Err(Error::Unsupported),
+    };
+    let (_, mut operand) = input.modrm(size, address16)?;
+    // Stock's x87 decoder preserves short displacement bytes without sign extension.
+    if descriptor >> 6 == 1 {
+        operand[7..].fill(0);
+    } else if address16 {
+        operand[8..].fill(0);
+    }
+    args[0] = operand;
+    Ok(operation)
 }
 
 fn register(index: u8, size: u8) -> Operand {
@@ -336,6 +416,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(usize, [u8; 64])> {
             54 // ENTER
         }
         0xc9 => 94,
+        0xd8 | 0xd9 | 0xdc | 0xdd | 0xde => x87(&mut input, opcode, address16, &mut args)?,
         0xe8 | 0xe9 | 0xeb => {
             args[0] = input.immediate(if opcode == 0xeb { 0 } else { wide }, true)?;
             if opcode == 0xe8 { 17 } else { 86 }
@@ -393,7 +474,8 @@ mod tests {
 
     #[test]
     fn distinguishes_unimplemented_encodings_from_short_input() {
-        assert_eq!(decode(&[0xd9, 0xe8]), Err(Error::Unsupported)); // FLD1
+        assert_eq!(decode(&[0xd9, 0xd0]), Err(Error::Unsupported)); // FNOP (unqualified)
+        assert_eq!(decode(&[0xd9]), Err(Error::Invalid)); // Short x87 encoding.
         assert_eq!(decode(&[0xb9, 1]), Err(Error::Invalid)); // Short MOV immediate.
     }
 }
