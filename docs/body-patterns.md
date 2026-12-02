@@ -61,6 +61,17 @@ BARNACLE_CVD_DIR="$snapshot_dir" cargo test --release --locked --all-targets -- 
 The matcher uses the ClamAV body pattern and extended offset formats.
 [Body signature format](https://docs.clamav.net/manual/Signatures/BodySignatureFormat.html) · [Extended signatures](https://docs.clamav.net/manual/Signatures/ExtendedSignatures.html)
 
+## Legacy content signatures
+
+Local `.db` files use `name=pattern` records with generic targets and unrestricted offsets.
+They share the extended body matcher and retain stock load order alongside `.ndb` records.
+The loader skips comments and disabled `name==pattern` rows. Disabled rows do not count toward the inventory.
+Ignore rules match the name or the MD5 digest of the original database row.
+`PhishingSignatures` filters extended database names but not legacy `.db` names.
+Malformed records and empty databases fail to load.
+Paired daemon tests cover harmless literal and bounded-gap patterns, ignores, disabled rows, mixed-format winners, and these scan options.
+[Legacy content tests](../tests/legacy_body_profile.rs)
+
 ## Local logical signatures
 
 Local `.ldb` rules can combine extended patterns with Boolean expressions, occurrence counts, and distinct subsignature counts.

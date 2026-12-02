@@ -36,7 +36,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-/// Counts refer to records. One active record may use several features.
+/// Counts omit comments and disabled legacy records. One active record may use several features.
 #[derive(Default, Debug)]
 pub struct BodyInventory {
     pub path: PathBuf,
@@ -79,7 +79,7 @@ impl BodyIndex {
         self.search.window_overlaps()
     }
 
-    /// Compile .ndb sources in stock load order. The boolean identifies official signatures.
+    /// Compile body sources in stock load order. The boolean identifies official signatures.
     pub fn load_sources(
         paths: &[(&Path, bool)],
         flevel: u32,
@@ -128,6 +128,10 @@ impl BodyIndex {
         // Stock balances its static matcher prefixes separately for generic and PE roots.
         let mut occupied = [HashSet::new(), HashSet::new()];
         for &(path, official) in paths {
+            let legacy = path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("db"));
+            let flevel = (!legacy).then_some(flevel);
             let pua = path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("ndu"))
@@ -164,7 +168,8 @@ impl BodyIndex {
                 }
                 let line = line.trim_end_matches(['\r', '\n']);
                 if line.starts_with('#')
-                    || (!phishing_signatures
+                    || (!legacy
+                        && !phishing_signatures
                         && (line.starts_with("HTML.Phishing")
                             || line.starts_with("Email.Phishing")))
                 {
@@ -314,28 +319,39 @@ fn level(value: &str) -> io::Result<u32> {
 fn parse_record(
     line: &str,
     official: bool,
-    flevel: u32,
+    flevel: Option<u32>,
     ignored: &IgnoreSet,
     pua: Option<&PuaPolicy>,
     stats: &mut BodyInventory,
     occupied: &mut [HashSet<u16>; 2],
 ) -> io::Result<Option<Rule>> {
-    let mut fields = line.split(':');
-    let name = fields.next().unwrap_or_default();
-    let target = fields
-        .next()
-        .ok_or_else(|| invalid("missing body target"))?;
-    let offset_text = fields
-        .next()
-        .ok_or_else(|| invalid("missing body offset"))?;
-    let text = fields
-        .next()
-        .ok_or_else(|| invalid("missing body pattern"))?;
-    let min = fields.next();
-    let max = fields.next();
-    if fields.next().is_some() {
-        return Err(invalid("extra body database fields"));
-    }
+    let (name, target, offset_text, text, min, max) = if flevel.is_none() {
+        let (name, text) = line
+            .split_once('=')
+            .ok_or_else(|| invalid("missing legacy body pattern separator"))?;
+        if text.starts_with('=') {
+            return Ok(None);
+        }
+        (name, "0", "*", text, None, None)
+    } else {
+        let mut fields = line.split(':');
+        let name = fields.next().unwrap_or_default();
+        let target = fields
+            .next()
+            .ok_or_else(|| invalid("missing body target"))?;
+        let offset_text = fields
+            .next()
+            .ok_or_else(|| invalid("missing body offset"))?;
+        let text = fields
+            .next()
+            .ok_or_else(|| invalid("missing body pattern"))?;
+        let min = fields.next();
+        let max = fields.next();
+        if fields.next().is_some() {
+            return Err(invalid("extra body database fields"));
+        }
+        (name, target, offset_text, text, min, max)
+    };
     stats.records += 1;
     if pua.is_some_and(|policy| !policy.allows(name)) {
         stats.skipped_pua += 1;
@@ -345,8 +361,9 @@ fn parse_record(
         stats.skipped_ignored += 1;
         return Ok(None);
     }
-    if min.map(level).transpose()?.is_some_and(|v| v > flevel)
-        || max.map(level).transpose()?.is_some_and(|v| v < flevel)
+    if let Some(flevel) = flevel
+        && (min.map(level).transpose()?.is_some_and(|v| v > flevel)
+            || max.map(level).transpose()?.is_some_and(|v| v < flevel))
     {
         stats.skipped_flevel += 1;
         return Ok(None);
