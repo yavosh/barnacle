@@ -26,6 +26,7 @@ mod ole;
 mod onenote;
 mod partition;
 mod pdf;
+mod pe_imports;
 mod polipos;
 mod riff;
 mod rtf;
@@ -124,6 +125,7 @@ trait ChildSink {
         context: PdfHookContext<'_>,
     ) -> io::Result<HookControl>;
     fn run_pe_all_hooks(&mut self, bytes: &[u8]) -> io::Result<HookControl>;
+    fn match_pe_imports(&mut self, bytes: &[u8]) -> io::Result<bool>;
     fn run_pe_unpackers(&mut self, bytes: &[u8]) -> io::Result<bool>;
 
     fn check(&mut self) -> io::Result<()>;
@@ -456,6 +458,7 @@ struct Traversal<'a> {
     early_raw: bool,
     temporary_directory: &'a Path,
     section_hashes: Option<&'a Index>,
+    import_hashes: Option<&'a Index>,
     certificates: Option<&'a crate::CertificateRules>,
     allowlist: Option<&'a FileAllowlist>,
     metadata: Option<&'a crate::ContainerMetadata>,
@@ -544,6 +547,7 @@ pub fn scan_with_hooks(
             pdf_hooks,
             pe_hooks,
             section_hashes: None,
+            import_hashes: None,
             certificates: None,
             metadata: None,
             phishing: None,
@@ -562,6 +566,7 @@ pub struct ScanRules<'a> {
     pub pdf_hooks: Option<PdfHooks<'a>>,
     pub pe_hooks: Option<PeHooks<'a>>,
     pub section_hashes: Option<&'a Index>,
+    pub import_hashes: Option<&'a Index>,
     pub certificates: Option<&'a crate::CertificateRules>,
     pub metadata: Option<&'a crate::ContainerMetadata>,
     /// URL rules for links collected from mail at this layer.
@@ -605,6 +610,7 @@ pub fn scan_with_file_magic(
         early_raw: rules.early_raw,
         temporary_directory,
         section_hashes: rules.section_hashes,
+        import_hashes: rules.import_hashes,
         certificates: rules.certificates,
         metadata: rules.metadata,
         phishing: rules.phishing,
@@ -1569,6 +1575,30 @@ impl ChildSink for Traversal<'_> {
             }
         }
         Ok(control)
+    }
+
+    fn match_pe_imports(&mut self, bytes: &[u8]) -> io::Result<bool> {
+        let Some(index) = self.import_hashes.filter(|_| !self.allowed) else {
+            return Ok(false);
+        };
+        let names = match pe_imports::canonical(bytes, self.check) {
+            Ok(Some(names)) => names,
+            Ok(None) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                self.stopped = Some(Verdict::Incomplete);
+                return Ok(true);
+            }
+            Err(error) => return Err(error),
+        };
+        let defer = !self.options.heuristic_scan_precedence;
+        let deferred = &mut self.deferred_heuristic;
+        if let Some(name) =
+            index.match_bytes_with(&names, self.check, |name| !defer_pua(defer, deferred, name))?
+        {
+            self.stopped = Some(Verdict::Found(name));
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn run_pe_unpackers(&mut self, bytes: &[u8]) -> io::Result<bool> {

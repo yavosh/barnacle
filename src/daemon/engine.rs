@@ -181,6 +181,7 @@ pub(super) struct Generation {
     sources: Vec<Source>,
     index: Index,
     section_hashes: Option<Index>,
+    import_hashes: Option<Index>,
     allowlist: FileAllowlist,
     metadata: ContainerMetadata,
     file_magic: Option<objects::FileMagic>,
@@ -303,8 +304,8 @@ impl Generation {
                     paths.push((output, false));
                 }
                 "hdb" | "hsb" | "db" | "ndb" | "ndu" | "sdb" | "ldb" | "ldu" | "ign" | "ign2"
-                | "fp" | "sfp" | "idb" | "mdb" | "msb" | "cdb" | "zmd" | "rmd" | "ftm" | "pdb"
-                | "wdb" | "gdb" | "crb" | "hdu" | "hsu" | "mdu" | "msu" | "cfg" => {
+                | "fp" | "sfp" | "idb" | "mdb" | "msb" | "imp" | "cdb" | "zmd" | "rmd" | "ftm"
+                | "pdb" | "wdb" | "gdb" | "crb" | "hdu" | "hsu" | "mdu" | "msu" | "cfg" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
@@ -318,6 +319,7 @@ impl Generation {
         let mut logical_paths = Vec::new();
         let mut hash_paths = Vec::new();
         let mut section_paths = Vec::new();
+        let mut import_paths = Vec::new();
         let mut allowlist_paths = Vec::new();
         let mut metadata_paths = Vec::new();
         let mut magic_paths = Vec::new();
@@ -329,6 +331,7 @@ impl Generation {
                 "db" | "ndb" | "ndu" | "sdb" => &mut body_paths,
                 "ldb" | "ldu" | "cbc" => &mut logical_paths,
                 "mdb" | "msb" | "mdu" | "msu" => &mut section_paths,
+                "imp" => &mut import_paths,
                 "cdb" | "zmd" | "rmd" => &mut metadata_paths,
                 "cfg" => {
                     dynamic_config.load(path)?;
@@ -368,6 +371,7 @@ impl Generation {
                 || !logical_paths.is_empty()
                 || !icon_paths.is_empty()
                 || !section_paths.is_empty()
+                || !import_paths.is_empty()
                 || !metadata_paths.is_empty()
                 || !certificate_paths.is_empty()
                 || !magic_paths.is_empty()
@@ -438,6 +442,15 @@ impl Generation {
             drop(sections);
             Some(Index::open_memory(&table)?)
         };
+        let mut imports = Feed::load_import_sources(&import_paths, PINNED_FLEVEL, &ignores)?;
+        let import_hashes = if settings.imports && !imports.rules.is_empty() {
+            let table = temp.path().join("imports.bhi");
+            index::build(&table, &mut imports.rules)?;
+            Some(Index::open_memory(&table)?)
+        } else {
+            None
+        };
+        drop(imports);
         // Unlink each private rule source after opening it so its pages can be released.
         let open_snapshot = |path: &Path| {
             let file = File::open(path)?;
@@ -504,6 +517,7 @@ impl Generation {
             sources: inputs,
             index,
             section_hashes,
+            import_hashes,
             allowlist,
             metadata,
             file_magic,
@@ -635,6 +649,7 @@ impl Generation {
                     pdf_hooks: self.logical.pdf_hooks(),
                     pe_hooks: self.logical.pe_hooks(),
                     section_hashes: self.section_hashes.as_ref(),
+                    import_hashes: self.import_hashes.as_ref(),
                     metadata: Some(&self.metadata),
                     phishing: self.phishing.as_ref(),
                     certificates: self.certificates.as_ref(),

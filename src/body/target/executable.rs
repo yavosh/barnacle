@@ -79,6 +79,8 @@ pub(crate) struct PeMetadata {
     pub(crate) base_of_data: Option<u32>,
     pub(crate) resource_rva: u32,
     pub(crate) resource_size: u32,
+    pub(crate) import_rva: u32,
+    pub(crate) import_size: u32,
     headers: PeHeaders,
     file_size: usize,
 }
@@ -130,6 +132,25 @@ impl PeMetadata {
                 }
                 raw.checked_add(delta)
             })
+    }
+
+    /// Borrow the remainder of the mapped header or section containing this RVA.
+    pub(crate) fn raw_tail<'a>(&self, bytes: &'a [u8], rva: u32) -> Option<&'a [u8]> {
+        let start = self.raw_offset(rva)? as usize;
+        let end = if (rva as usize) < self.headers.size {
+            self.headers.size.min(self.file_size)
+        } else {
+            self.sections
+                .iter()
+                .rev()
+                .find_map(|&[base, _, raw, size, ..]| {
+                    if rva.checked_sub(base)? >= size {
+                        return None;
+                    }
+                    raw.checked_add(size)
+                })? as usize
+        };
+        bytes.get(start..end)
     }
 }
 
@@ -196,7 +217,16 @@ fn read_pe_metadata(bytes: &[u8], retained_limit: Option<usize>) -> Option<PeMet
     } else {
         112
     };
-    let (resource_rva, resource_size) = if Endian::Little.u32(optional, standard - 4)? > 2 {
+    let directories = Endian::Little.u32(optional, standard - 4)?;
+    let (import_rva, import_size) = if directories > 1 {
+        (
+            Endian::Little.u32(optional, standard + 8)? as u32,
+            Endian::Little.u32(optional, standard + 12)? as u32,
+        )
+    } else {
+        (0, 0)
+    };
+    let (resource_rva, resource_size) = if directories > 2 {
         (
             Endian::Little.u32(optional, standard + 16)? as u32,
             Endian::Little.u32(optional, standard + 20)? as u32,
@@ -209,6 +239,8 @@ fn read_pe_metadata(bytes: &[u8], retained_limit: Option<usize>) -> Option<PeMet
         base_of_data,
         resource_rva,
         resource_size,
+        import_rva,
+        import_size,
         entry: u32::try_from(executable.entry).ok()?,
         headers,
         file_size: bytes.len(),

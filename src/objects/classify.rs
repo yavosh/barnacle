@@ -438,6 +438,9 @@ impl FileType {
                     HookControl::Break => return Ok(Handling::Complete),
                     HookControl::Continue => (),
                 }
+                if sink.match_pe_imports(bytes)? {
+                    return Ok(Handling::Stopped);
+                }
                 if options.heuristic_alerts {
                     let dll = u16::from_le_bytes([header[22], header[23]]) & 0x2000 != 0;
                     let parite = || {

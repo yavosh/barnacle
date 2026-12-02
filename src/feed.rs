@@ -175,6 +175,7 @@ pub(crate) fn decimal(field: &str, label: &str) -> io::Result<u32> {
 enum HashScope {
     File,
     Section,
+    Import,
 }
 
 fn parse_rule(
@@ -189,7 +190,9 @@ fn parse_rule(
     let mut fields = line.split(':');
     let first = fields.next().unwrap_or("");
     let (hex, size) = match scope {
-        HashScope::File => (first, fields.next().ok_or_else(|| invalid("missing size"))?),
+        HashScope::File | HashScope::Import => {
+            (first, fields.next().ok_or_else(|| invalid("missing size"))?)
+        }
         HashScope::Section => (
             fields.next().ok_or_else(|| invalid("missing digest"))?,
             first,
@@ -214,7 +217,7 @@ fn parse_rule(
         return Ok(None);
     }
     let size = match size {
-        "*" if min >= 73 => None,
+        "*" if min >= 73 || matches!(scope, HashScope::Import) => None,
         "*" => {
             return Err(invalid(
                 "wildcard size requires minimum functionality level 73",
@@ -288,6 +291,42 @@ impl Feed {
         pua: &PuaPolicy,
     ) -> io::Result<Self> {
         Self::section_sources(paths, flevel, ignores, Some(pua))
+    }
+
+    /// Load PE import-table hashes using the generation's ignore entries.
+    pub fn load_import_sources(
+        paths: &[(&Path, bool)],
+        flevel: u32,
+        ignores: &IgnoreSet,
+    ) -> io::Result<Self> {
+        let mut rules = Vec::new();
+        let mut inventory = Vec::with_capacity(paths.len());
+        for &(path, official) in paths {
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("imp"))
+            {
+                return Err(invalid(format!(
+                    "{}: unsupported PE import database family",
+                    path.display()
+                )));
+            }
+            inventory.push(read_database(path, true, |line, stats| {
+                if let Some(rule) = parse_rule(
+                    line,
+                    HashScope::Import,
+                    official,
+                    flevel,
+                    ignores,
+                    &PuaPolicy::All,
+                    stats,
+                )? {
+                    rules.push(rule);
+                }
+                Ok(())
+            })?);
+        }
+        Ok(Self::from_eligible((rules, inventory)))
     }
 
     fn section_sources(

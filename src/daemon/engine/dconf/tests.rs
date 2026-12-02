@@ -17,7 +17,8 @@ fn final_masks_and_inclusive_level_bounds() -> io::Result<()> {
         config.validate()?,
         Settings {
             zip: true,
-            pdf: true
+            pdf: true,
+            imports: true,
         }
     );
     config.load(&local)?;
@@ -25,20 +26,22 @@ fn final_masks_and_inclusive_level_bounds() -> io::Result<()> {
         config.validate()?,
         Settings {
             zip: false,
-            pdf: false
+            pdf: false,
+            imports: true,
         }
     );
     let official = dir.path().join("official.cfg");
     fs::write(
         &official,
-        b"DOCUMENT:0x7ff:213:\r\r\nARCHIVE:0x3fffffff:213:212\n",
+        b"DOCUMENT:0x7ff:213:\r\r\nARCHIVE:0x3fffffff:213:212\nPE:0x7ff7f\n",
     )?;
     config.load(&official)?;
     assert_eq!(
         config.validate()?,
         Settings {
             zip: false,
-            pdf: true
+            pdf: true,
+            imports: false,
         }
     );
     Ok(())

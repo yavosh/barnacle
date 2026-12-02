@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 const ZIP: u32 = 0x2;
 const PDF: u32 = 0x4;
+const IMP: u32 = 0x80000;
 // Module, stock default mask, and bits this implementation can change.
 const MODULES: [(&str, u32, u32); 11] = [
-    ("PE", 0x000f_ff7f, 0),
+    ("PE", 0x000f_ff7f, IMP),
     ("ELF", 1, 0),
     ("MACHO", 1, 0),
     ("ARCHIVE", 0x3fff_ffff, ZIP),
@@ -37,6 +38,7 @@ pub(super) struct DynamicConfig {
 pub(super) struct Settings {
     pub(super) zip: bool,
     pub(super) pdf: bool,
+    pub(super) imports: bool,
 }
 
 impl DynamicConfig {
@@ -109,6 +111,7 @@ impl DynamicConfig {
         let mut settings = Settings {
             zip: true,
             pdf: true,
+            imports: true,
         };
         for (&(name, default, supported), assignment) in MODULES.iter().zip(&self.overrides) {
             let Some(row) = assignment else { continue };
@@ -124,6 +127,7 @@ impl DynamicConfig {
                 ));
             }
             match name {
+                "PE" => settings.imports = row.mask & IMP != 0,
                 "ARCHIVE" => settings.zip = row.mask & ZIP != 0,
                 "DOCUMENT" => settings.pdf = row.mask & PDF != 0,
                 _ => {}
