@@ -122,12 +122,13 @@ fn compare_url_hashes(profile: Profile<'_>) -> io::Result<()> {
     );
     let other = format!(
         "S1:F:{invoice}\nS1:F:{invoice}\nS2:F:{newsletter}\nS1:F:{help}\nS1:P:{prefix}\n\
-         S1:F:{directory}\nS2:F:{suffix}\nS1:F:{index}\n",
+         S1:F:{directory}\nS2:F:{exact}\nS2:F:{suffix}\nS1:F:{index}\n",
         invoice = digest(invoice),
         newsletter = digest(newsletter),
         help = digest(help),
         prefix = &digest(calendar)[..8],
         directory = digest("example.net/library/"),
+        exact = digest("example.net/library/receipt"),
         suffix = digest("example.org/resources"),
         index = digest(index),
     );
@@ -159,7 +160,11 @@ fn compare_url_hashes(profile: Profile<'_>) -> io::Result<()> {
             ("explicit local allowance", &help_mail, &[profile.miss]),
             ("standalone prefix record", &calendar_mail, &[profile.miss]),
             ("unmatched URL", &unmatched, &[profile.miss]),
-            ("directory URL hash", &directory_mail, &[HASH1]),
+            (
+                "competing directory and exact URL hashes",
+                &directory_mail,
+                &[HASH1],
+            ),
             ("subdomain URL hash", &suffix_mail, &[HASH2]),
             ("default URL hash with query", &report_mail, &[HASH0]),
             ("query-free URL hash", &index_mail, &[HASH1]),

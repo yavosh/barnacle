@@ -140,13 +140,13 @@ The URL allowlist runs before monitored-host checks.
 For distinct deferred monitored-domain and SSL alerts, stock can report either name. Barnacle reports the last alert it encounters.
 Local `.gdb` and `.pdb` SHA-256 rules check ordinary HTTP and HTTPS links before displayed-domain checks.
 Paired tests cover the three blocked verdict names, local allowances, duplicates, relative links, directory and subdomain hashes, and simple queries.
-They also check strong-signature precedence and immediate heuristic precedence.
+They also check competing hash candidates, strong-signature precedence, and immediate heuristic precedence.
 The pinned engine loads four-byte prefix records but does not use them to report findings.
 Conflicting hash rules that lack qualified precedence fail to load with a located error.
 Barnacle reports an incomplete scan when URL hash checks need unverified URL handling.
 A separate comparison attaches main v63, bytecode v339, and either daily v28187 or daily v28197.
 It verifies all archive digests and both stock version replies. [Verified archive digests](benchmarks/database-reload.md)
-Both profiles match the local URL hash, the strong receipt rule, and the local hash allowance.
+Both profiles agree on the blocked URL, strong receipt rule, and allowed URL controls.
 The test-only matcher reports incomplete for no-finding controls. Stock reports OK.
 The production full scan gate remains unchanged.
 
