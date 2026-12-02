@@ -87,6 +87,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | Family and extensions | Archives containing these members | Coverage and next test |
 | --- | --- | --- |
 | Whole-file hashes, `.hdb .hsb` | main, daily | The offline matcher compares exact sizes, wildcards, miss behavior, duplicates, and competing names with stock. |
+| OpenIOC file hashes, `.ioc` | none | Ordinary local XML documents supply size-independent MD5, SHA-1, and SHA-256 hashes. Paired tests cover stock names, nested ZIP members, ignores, allowlists, and competing matches. [OpenIOC tests](../tests/openioc_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | PUA-only hashes and rules, `.hdu .hsu .mdu .msu .ndu .ldu` | daily | Barnacle loads optional PUA rules when `DetectPUA` is enabled. Paired local tests cover category selection, signature formats, and precedence. [PUA tests](../tests/pua_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Ignore names and file allowlists, `.ign .ign2 .fp .sfp` | daily has all four. Main has `.fp .sfp`. | The verified generation loads file allowlists. Local tests cover suppression within a matching file and its descendants. [File allowlist tests](../tests/allowlist_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Extended patterns, `.ndb` | main, daily | 101,744 active rules compile. Raw object comparisons cover offsets, ranges, and match counts. [Body signature coverage](body-patterns.md) |
@@ -106,7 +107,16 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
 | Generation metadata, `.info` | main, daily, bytecode | Authenticate CVD and CLD archives before activation. Paired tests cover startup, rollback, and reload between signed bytecode versions 339 and 19 with bytecode disabled in the historical profile. Paired reloads also cover daily v28187 to v28197 as a CVD and a FreshClam-generated CLD. [Reload verification](benchmarks/database-reload.md) [Update tests](../tests/verified_archive_updates.rs) · [#11](https://github.com/yavosh/barnacle/issues/11) |
 
-The pinned loader also recognizes `.ioc .pwdb .cud` and build-dependent `.yar .yara`.
+OpenIOC support extracts hash text from ordinary UTF-8 documents with nested AND and OR indicators.
+It uses recognized FileItem hash contexts or MD5, SHA-1, and SHA-256 content types.
+Stock extracts these hashes independently, not as Boolean IOC expressions.
+It does not apply signature ignore entries to these hashes.
+Other non-hash items do not produce file signatures.
+Barnacle bounds local documents at 16 MiB and 64 XML levels.
+It rejects unqualified XML forms, invalid active digests, and archive IOC members.
+It never fetches external XML references.
+
+The pinned loader also recognizes `.pwdb .cud` and build-dependent `.yar .yara`.
 The frozen official archives contain none of these members. Track local-format qualification under [#10](https://github.com/yavosh/barnacle/issues/10).
 [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c) · [Signature formats](https://docs.clamav.net/manual/Signatures.html)
 

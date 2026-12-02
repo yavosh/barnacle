@@ -303,9 +303,9 @@ impl Generation {
                     source.copy_to(&output)?;
                     paths.push((output, false));
                 }
-                "hdb" | "hsb" | "db" | "ndb" | "ndu" | "sdb" | "ldb" | "ldu" | "ign" | "ign2"
-                | "fp" | "sfp" | "idb" | "mdb" | "msb" | "imp" | "cdb" | "zmd" | "rmd" | "ftm"
-                | "pdb" | "wdb" | "gdb" | "crb" | "hdu" | "hsu" | "mdu" | "msu" | "cfg" => {
+                "hdb" | "hsb" | "ioc" | "db" | "ndb" | "ndu" | "sdb" | "ldb" | "ldu" | "ign"
+                | "ign2" | "fp" | "sfp" | "idb" | "mdb" | "msb" | "imp" | "cdb" | "zmd" | "rmd"
+                | "ftm" | "pdb" | "wdb" | "gdb" | "crb" | "hdu" | "hsu" | "mdu" | "msu" | "cfg" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;

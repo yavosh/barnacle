@@ -204,3 +204,39 @@ fn pua_hashes_apply_size_then_category_then_ignore_and_digest() -> io::Result<()
     assert_eq!(all.rules[0].name, "Ordinary");
     Ok(())
 }
+
+#[test]
+fn openioc_loads_wildcards_and_preserves_digest_spelling() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("stationery receipt.IOC");
+    let digest = hex(&Md5::digest(b"receipt")).to_ascii_uppercase();
+    let xml = format!(
+        "<ioc><definition><Indicator operator=\"OR\"><IndicatorItem condition=\"is\"><Context document=\"FileItem\" search=\"FileItem/Md5sum\"/><Content type=\"md5\">{digest}</Content></IndicatorItem></Indicator></definition></ioc>"
+    );
+    fs::write(&path, &xml)?;
+    let feed = Feed::load_sources(&[(&path, false)], PINNED_FLEVEL)?;
+    assert_eq!(feed.inventory[0].records, 1);
+    assert_eq!(feed.inventory[0].eligible, [[0, 1], [0, 0], [0, 0]]);
+    assert_eq!(
+        feed.inventory[0].sha256,
+        hex(&Sha256::digest(xml.as_bytes()))
+    );
+    assert_eq!(feed.rules.len(), 1);
+    assert_eq!(feed.rules[0].size, None);
+    assert_eq!(
+        feed.rules[0].name,
+        format!("stationery_receipt.IOC.{digest}.UNOFFICIAL")
+    );
+    for invalid in [
+        "<ioc><definition>",
+        "<ioc><definition><Indicator><IndicatorItem><Context document=\"FileItem\" search=\"FileItem/Md5sum\"/><Content>not a hash</Content></IndicatorItem></Indicator></definition></ioc>",
+    ] {
+        fs::write(&path, invalid)?;
+        let error = Feed::load_sources(&[(&path, false)], PINNED_FLEVEL)
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("stationery receipt.IOC"));
+    }
+    Ok(())
+}

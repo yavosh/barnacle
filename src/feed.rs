@@ -1,5 +1,6 @@
 use crate::{Algorithm, Rule};
 mod allowlist;
+mod openioc;
 mod pua;
 pub use allowlist::FileAllowlist;
 use md5::{Digest, Md5};
@@ -72,6 +73,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Family {
     Positive,
+    OpenIoc,
     Pua,
     Ignore,
     Allowlist,
@@ -81,6 +83,7 @@ fn family(path: &Path) -> io::Result<Family> {
     let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
     match ext.to_ascii_lowercase().as_str() {
         "hdb" | "hsb" => Ok(Family::Positive),
+        "ioc" => Ok(Family::OpenIoc),
         "hdu" | "hsu" => Ok(Family::Pua),
         "ign" | "ign2" => Ok(Family::Ignore),
         "fp" | "sfp" => Ok(Family::Allowlist),
@@ -436,6 +439,10 @@ impl Feed {
         let mut rules = Vec::new();
         let mut inventory = Vec::new();
         for (family, path, official) in inputs {
+            if family == Family::OpenIoc {
+                inventory.push(openioc::load(path, official, &mut rules)?);
+                continue;
+            }
             let policy = if family == Family::Pua {
                 pua
             } else {
@@ -448,6 +455,7 @@ impl Feed {
                 path,
                 require_nonempty,
                 |line, stats| match family {
+                    Family::OpenIoc => unreachable!("XML database handled above"),
                     Family::Ignore => {
                         stats.ignore_entries += 1;
                         ignores.add(line)

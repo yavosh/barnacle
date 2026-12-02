@@ -961,3 +961,55 @@ fn stock_import_hashes_across_generations() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+fn stock_openioc_hashes_across_generations() -> io::Result<()> {
+    const WHOLE: &str = "Profile.IocWhole.UNOFFICIAL";
+    let later =
+        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let receipt = b"Ordinary warehouse stationery purchase receipt";
+    let exact = b"Ordinary library stationery purchase receipt";
+    let other = b"Ordinary stationery order form";
+    let digest = |bytes: &[u8]| -> String {
+        Md5::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let expected = format!("receipt.ioc.{}.UNOFFICIAL", digest(receipt));
+    let item = |bytes: &[u8]| {
+        format!(
+            "<IndicatorItem condition=\"is\"><Context document=\"FileItem\" search=\"FileItem/Md5sum\"/><Content type=\"md5\">{}</Content></IndicatorItem>",
+            digest(bytes)
+        )
+    };
+    let ioc = format!(
+        "<ioc><definition><Indicator operator=\"OR\">{}{}</Indicator></definition></ioc>",
+        item(receipt),
+        item(exact)
+    );
+    let archive = zip::zip(&[("receipt.txt", receipt)], true, false, false)?;
+    for (daily, version) in [
+        (None, PINNED_VERSION),
+        (Some(later.as_path()), LATER_VERSION),
+    ] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.write("receipt.ioc", &ioc);
+        f.write("receipt.hdb", rule(exact, "Profile.IocWhole"));
+        f.config.disable_cache = true;
+        let cases: &[(&[u8], Option<&str>)] = &[
+            (receipt, Some(&expected)),
+            (&archive, Some(&expected)),
+            (exact, Some(WHOLE)),
+            (other, None),
+        ];
+        compare_verified_controls(
+            &f,
+            version,
+            "DisableCache yes\nBytecode yes\nBytecodeUnsigned no\nHeuristicScanPrecedence no\n",
+            cases,
+        )?;
+    }
+    Ok(())
+}
