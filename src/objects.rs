@@ -1407,6 +1407,7 @@ impl ChildSink for Traversal<'_> {
         !self.allowed
             && self.phishing.is_some_and(|rules| {
                 rules.has_domains()
+                    || rules.has_hashes()
                     || self.options.alert_phishing_ssl
                     || self.options.alert_phishing_cloak
             })

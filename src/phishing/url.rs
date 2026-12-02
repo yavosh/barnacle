@@ -2,7 +2,7 @@ use super::{domains::tld, unsupported};
 use std::io;
 
 // Return the recognized prefix. Bare displayed domains may have trailing label text.
-fn recognized(url: &[u8], display: bool) -> Option<usize> {
+pub(super) fn recognized(url: &[u8], display: bool) -> Option<usize> {
     let url_start = url.iter().position(|&b| b != b' ')?;
     let text = &url[url_start..];
     let known_scheme = [b"http:".as_slice(), b"https:", b"ftp:", b"mailto:"]

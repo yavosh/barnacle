@@ -337,32 +337,35 @@ fn verified_archives_load_enabled_pua() {
 const MIXED_BYTES: &[u8] = b"local mixed generation";
 const MIXED_LOGICAL: &[u8] = b"local logical snapshot receipt";
 
+fn link_verified_archive(f: &Fixture, path: &Path, name: &str, length: u64, expected: &str) {
+    let mut file = File::open(path).unwrap().take(length + 1);
+    let mut digest = Sha256::new();
+    let mut total = 0;
+    let mut block = [0; 64 * 1024];
+    loop {
+        let count = file.read(&mut block).unwrap();
+        if count == 0 {
+            break;
+        }
+        digest.update(&block[..count]);
+        total += count as u64;
+    }
+    let actual: String = digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(total, length, "{name}");
+    assert_eq!(actual, expected, "{name}");
+    std::os::unix::fs::symlink(path, f.config.database_directory.join(name)).unwrap();
+}
+
 fn verified_fixture() -> Fixture {
     let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap());
     let snapshot = snapshot.canonicalize().unwrap();
     let f = Fixture::new();
     for (name, length, expected) in cvd::PINNED {
-        let path = snapshot.join(name);
-        let mut file = File::open(&path).unwrap().take(length + 1);
-        let mut digest = Sha256::new();
-        let mut total = 0;
-        let mut block = [0; 64 * 1024];
-        loop {
-            let count = file.read(&mut block).unwrap();
-            if count == 0 {
-                break;
-            }
-            digest.update(&block[..count]);
-            total += count as u64;
-        }
-        let actual: String = digest
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        assert_eq!(total, length, "{name}");
-        assert_eq!(actual, expected, "{name}");
-        std::os::unix::fs::symlink(path, f.config.database_directory.join(name)).unwrap();
+        link_verified_archive(&f, &snapshot.join(name), name, length, expected);
     }
     f
 }
@@ -571,7 +574,13 @@ fn verified_archives_coexist_with_local_sources() {
     assert!(Generation::load(&f.config).is_err());
 }
 
-fn start_verified_stock(f: &Fixture, options: &str) -> io::Result<(stock::Daemon, PathBuf)> {
+const PINNED_VERSION: &str = "ClamAV 1.4.3/28187/Wed Nov 18 06:28:39 2026";
+
+fn start_verified_stock(
+    f: &Fixture,
+    options: &str,
+    version: &str,
+) -> io::Result<(stock::Daemon, PathBuf)> {
     let package = std::process::Command::new("dpkg-query")
         .args(["-W", "-f=${Version}", "clamav-daemon"])
         .output()?;
@@ -591,7 +600,7 @@ fn start_verified_stock(f: &Fixture, options: &str) -> io::Result<(stock::Daemon
     let daemon = stock::Daemon::start(Path::new("/usr/sbin/clamd"), &config, &socket)?;
     assert_eq!(
         stock::unix_request(&socket, b"zVERSION\0")?,
-        "ClamAV 1.4.3/28187/Wed Nov 18 06:28:39 2026\0"
+        format!("{version}\0")
     );
     Ok((daemon, socket))
 }
@@ -606,6 +615,7 @@ fn stock_verified_archive_logical_controls() -> io::Result<()> {
             "MaxScanSize {}\nAlertExceedsMax yes\nBytecode yes\nDisableCache no\n",
             f.config.objects.max_scan_size
         ),
+        PINNED_VERSION,
     )?;
     for (case, (payload, expected)) in mixed_logical_cases().into_iter().enumerate() {
         let reply = stock::unix_request(&socket, &stock::stream_frame(&payload)?)?;
@@ -664,7 +674,7 @@ fn stock_verified_archive_heuristic_precedence() -> io::Result<()> {
             ("receipt", receipt.as_slice(), Some(RECEIPT)),
         ];
         {
-            let (_daemon, socket) = start_verified_stock(&f, &options)?;
+            let (_daemon, socket) = start_verified_stock(&f, &options, PINNED_VERSION)?;
             for (label, payload, expected) in cases {
                 let expected = expected.map_or_else(
                     || "stream: OK\0".to_owned(),
@@ -695,6 +705,97 @@ fn stock_verified_archive_heuristic_precedence() -> io::Result<()> {
                 ScanResult::Skipped => panic!("heuristic control {label} skipped"),
             };
             assert_eq!(actual.as_deref(), expected, "Barnacle {label}: {options}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+fn stock_url_hashes_across_generations() -> io::Result<()> {
+    const HASH: &str = "Heuristics.Phishing.URL.Blocked";
+    const BODY: &str = "Profile.Receipt.UNOFFICIAL";
+    let later =
+        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let digest = |value: &[u8]| -> String {
+        Sha256::digest(value)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let mail = |path: &str, body: &str| {
+        format!(
+            "From: sender@example.net\nTo: reader@example.org\nSubject: Receipt\nMIME-Version: 1.0\nContent-Type: text/html\n\n<html><a href=\"https://example.net/{path}\">Receipt</a>{body}</html>\n"
+        )
+    };
+    let positive = mail("invoice", "");
+    let competing = mail("invoice", "Stock receipt marker");
+    let allowed = mail("help", "");
+    let negative = mail("calendar", "");
+    let invoice_hash = digest(b"example.net/invoice");
+    let help_hash = digest(b"example.net/help");
+    for (updated, version) in [
+        (false, PINNED_VERSION),
+        (true, "ClamAV 1.4.3/28197/Mon Nov 30 06:27:54 2026"),
+    ] {
+        let mut f = verified_fixture();
+        if updated {
+            fs::remove_file(f.config.database_directory.join("daily.cvd"))?;
+            link_verified_archive(
+                &f,
+                &later,
+                "daily.cvd",
+                23_445_922,
+                "10cace362f256252e103cf9f32ad2733fb6bdd8aaaa5ea3ae8d9a341c8a771a8",
+            );
+        }
+        f.write(
+            "receipt.pdb",
+            format!("S1:F:{invoice_hash}\nS1:F:{help_hash}\n"),
+        );
+        f.write("local.gdb", format!("S:W:{help_hash}\n"));
+        f.write(
+            "receipt.ndb",
+            "Profile.Receipt:0:*:53746f636b2072656365697074206d61726b6572\n",
+        );
+        f.config.disable_cache = true;
+        let options = "DisableCache yes\nBytecode yes\nBytecodeUnsigned no\nHeuristicScanPrecedence no\nPhishingScanURLs yes\n";
+        let cases = [
+            (&positive, Some(HASH)),
+            (&competing, Some(BODY)),
+            (&allowed, None),
+            (&negative, None),
+        ];
+        {
+            let (_daemon, socket) = start_verified_stock(&f, options, version)?;
+            for (payload, expected) in cases {
+                let expected = expected.map_or_else(
+                    || "stream: OK\0".to_owned(),
+                    |name| format!("stream: {name} FOUND\0"),
+                );
+                assert_eq!(
+                    stock::unix_request(&socket, &stock::stream_frame(payload.as_bytes())?)?,
+                    expected,
+                    "stock {version}"
+                );
+            }
+        }
+        let mut db = Generation::load(&f.config)?;
+        assert_eq!(db.version(), version);
+        assert!(matches!(
+            db.scan_checked(positive.as_bytes(), || Ok(()))?,
+            ScanResult::Incomplete
+        ));
+        // Qualify the loaded matcher without enabling production scans of the official feed.
+        db.partial_only = false;
+        db.needs_hashes = db.has_hash_rules;
+        for (payload, expected) in cases {
+            let actual = match db.scan_checked(payload.as_bytes(), || Ok(()))? {
+                ScanResult::Found(hit) => Some(hit.name),
+                ScanResult::Incomplete => None,
+                ScanResult::Skipped => panic!("URL hash control skipped"),
+            };
+            assert_eq!(actual.as_deref(), expected, "Barnacle {version}");
         }
     }
     Ok(())

@@ -3,6 +3,7 @@
 mod daemon;
 
 use daemon::{Daemon, stream_frame, unix_request};
+use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path, process::Command};
 
 const HOSTS: &str = concat!(
@@ -34,12 +35,25 @@ impl Profile<'_> {
         options: &str,
         cases: &[(&str, &str, &[&str])],
     ) -> io::Result<()> {
+        let mut rules = vec![("receipt.pdb", HOSTS)];
+        if let Some(allow) = allow {
+            rules.push(("receipt.wdb", allow));
+        }
+        self.scan_rules(&rules, body_rule, options, cases)
+    }
+
+    fn scan_rules(
+        self,
+        rules: &[(&str, &str)],
+        body_rule: &str,
+        options: &str,
+        cases: &[(&str, &str, &[&str])],
+    ) -> io::Result<()> {
         let temp = tempfile::tempdir_in("/tmp")?;
         let db = temp.path().join("db");
         fs::create_dir(&db)?;
-        fs::write(db.join("receipt.pdb"), HOSTS)?;
-        if let Some(allow) = allow {
-            fs::write(db.join("receipt.wdb"), allow)?;
+        for (name, contents) in rules {
+            fs::write(db.join(name), contents)?;
         }
         fs::write(
             db.join("receipt.ndb"),
@@ -73,6 +87,111 @@ impl Profile<'_> {
 
 fn message(media: &str, html: &str) -> String {
     format!("{MAIL_HEADERS}Content-Type: {media}\n\n<html>{html}</html>\n")
+}
+
+fn compare_url_hashes(profile: Profile<'_>) -> io::Result<()> {
+    const HASH0: &str = "Heuristics.Safebrowsing.Suspected-malware_safebrowsing.clamav.net FOUND";
+    const HASH1: &str = "Heuristics.Phishing.URL.Blocked FOUND";
+    const HASH2: &str = "Heuristics.Safebrowsing.Suspected-phishing_safebrowsing.clamav.net FOUND";
+
+    let digest = |path: &str| -> String {
+        Sha256::digest(path.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let link = |path: &str, displayed: &str| {
+        message(
+            "text/html",
+            &format!(r#"<a href="https://{path}">{displayed}</a>"#),
+        )
+    };
+
+    let archive = "example.net/archive";
+    let invoice = "example.com/invoice";
+    let newsletter = "example.org/newsletter";
+    let help = "example.com/help";
+    let calendar = "example.net/calendar";
+    let report = "example.net/report?page=1";
+    let index = "example.com/index";
+    let local = format!(
+        "S0:F:{}\nS:W:{}\nS:F:{}\n",
+        digest(archive),
+        digest(help),
+        digest(report),
+    );
+    let other = format!(
+        "S1:F:{invoice}\nS1:F:{invoice}\nS2:F:{newsletter}\nS1:F:{help}\nS1:P:{prefix}\n\
+         S1:F:{directory}\nS2:F:{exact}\nS2:F:{suffix}\nS1:F:{index}\n",
+        invoice = digest(invoice),
+        newsletter = digest(newsletter),
+        help = digest(help),
+        prefix = &digest(calendar)[..8],
+        directory = digest("example.net/library/"),
+        exact = digest("example.net/library/receipt"),
+        suffix = digest("example.org/resources"),
+        index = digest(index),
+    );
+    let rules = [
+        ("receipt.pdb", other.as_str()),
+        ("local.gdb", local.as_str()),
+    ];
+
+    let archive_mail = link(archive, "Archive");
+    let invoice_mail = link(invoice, "https://example.com/invoice");
+    let newsletter_mail = link(newsletter, "Newsletter");
+    let help_mail = link(help, "Help");
+    let calendar_mail = link(calendar, "Calendar");
+    let unmatched = link("example.org/about", "About");
+    let directory_mail = link("example.net/library/receipt", "Receipt");
+    let suffix_mail = link("catalog.example.org/resources", "Resources");
+    let report_mail = link(report, "Report");
+    let index_mail = link(index, "Index");
+    let index_query_mail = link("example.com/index?id=2", "Index");
+    let relative_mail = message("text/html", r#"<a href="documents/receipt">Receipt</a>"#);
+    profile.scan_rules(
+        &rules,
+        "",
+        "",
+        &[
+            ("URL hash 0 in GDB", &archive_mail, &[HASH0]),
+            ("duplicate URL hash 1 in PDB", &invoice_mail, &[HASH1]),
+            ("URL hash 2 in PDB", &newsletter_mail, &[HASH2]),
+            ("explicit local allowance", &help_mail, &[profile.miss]),
+            ("standalone prefix record", &calendar_mail, &[profile.miss]),
+            ("unmatched URL", &unmatched, &[profile.miss]),
+            (
+                "competing directory and exact URL hashes",
+                &directory_mail,
+                &[HASH1],
+            ),
+            ("subdomain URL hash", &suffix_mail, &[HASH2]),
+            ("default URL hash with query", &report_mail, &[HASH0]),
+            ("query-free URL hash", &index_mail, &[HASH1]),
+            ("ordinary URL with query", &index_query_mail, &[HASH1]),
+            ("relative link", &relative_mail, &[profile.miss]),
+        ],
+    )?;
+    profile.scan_rules(
+        &rules,
+        "",
+        "PhishingScanURLs no\n",
+        &[("URL hash checks disabled", &invoice_mail, &[profile.miss])],
+    )?;
+    let competing = link(invoice, "Stock receipt marker");
+    let body_rule = "Receipt.Content:0:*:53746f636b2072656365697074206d61726b6572\n";
+    profile.scan_rules(
+        &rules,
+        body_rule,
+        "",
+        &[("strong signature beats hash heuristic", &competing, &[RAW])],
+    )?;
+    profile.scan_rules(
+        &rules,
+        body_rule,
+        "HeuristicScanPrecedence yes\n",
+        &[("immediate hash heuristic", &competing, &[HASH1])],
+    )
 }
 
 fn compare(profile: Profile<'_>) -> io::Result<()> {
@@ -313,6 +432,30 @@ fn stock_clamd_mail_url_rules() -> io::Result<()> {
     assert!(package.status.success());
     assert_eq!(package.stdout, b"1.4.3+dfsg-1");
     compare(Profile {
+        executable: Path::new("/usr/sbin/clamd"),
+        miss: "OK",
+        stock: true,
+    })
+}
+
+#[test]
+fn barnacle_mail_url_hashes() -> io::Result<()> {
+    compare_url_hashes(Profile {
+        executable: Path::new(env!("CARGO_BIN_EXE_barnacle")),
+        miss: INCOMPLETE,
+        stock: false,
+    })
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1"]
+fn stock_clamd_mail_url_hashes() -> io::Result<()> {
+    let package = Command::new("dpkg-query")
+        .args(["-W", "-f=${Version}", "clamav-daemon"])
+        .output()?;
+    assert!(package.status.success());
+    assert_eq!(package.stdout, b"1.4.3+dfsg-1");
+    compare_url_hashes(Profile {
         executable: Path::new("/usr/sbin/clamd"),
         miss: "OK",
         stock: true,
