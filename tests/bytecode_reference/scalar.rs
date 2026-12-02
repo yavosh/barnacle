@@ -1269,6 +1269,77 @@ pub fn disasm_record() -> String {
     )
 }
 
+/// Convert pointers to an ordinary receipt buffer within the live entry frame.
+pub fn frame_pointer_integers() -> String {
+    let cast = |dest, source| op(64, dest, 50, &[number(source)]);
+    let eq = |dest, lhs, rhs| op(1, dest, 21, &[number(64), number(lhs), rhs]);
+    image(
+        RECEIPT_TRIGGER,
+        &[
+            callable(&[32, 32, 32]),
+            callable(&[32, 65, 32]),
+            array(NAME.len() + 1, 8),
+            array(8, 8),
+            fixed(5, 1) + &number(72),
+        ],
+        &[
+            (READ, 70, "read"),
+            (SEEK, 69, "seek"),
+            (SET_NAME, 70, "setvirusname"),
+        ],
+        name_globals(0, 3, 71),
+        &[
+            32,
+            ADDRESSABLE | 72,
+            65,
+            65,
+            64,
+            64,
+            64,
+            64,
+            32,
+            8,
+            1,
+            1,
+            32,
+        ],
+        &[
+            vec![
+                call(0, SEEK, &[immediate(7, 4), immediate(0, 4)]),
+                op(65, 2, 36, &[number(73), number(1), immediate(0, 4)]),
+                call(8, READ, &[number(2), immediate(4, 4)]),
+                op(65, 3, 35, &[number(65), number(2), immediate(2, 4)]),
+                cast(4, 2),
+                cast(5, 3),
+                op(64, 6, 2, &[number(5), number(4)]),
+                // The first frame has synthetic ID -1; the array follows one i32 local.
+                eq(10, 4, immediate(0xffff_ffff_0000_0004, 8)),
+                eq(11, 5, immediate(0xffff_ffff_0000_0006, 8)),
+                op(1, 10, 11, &[number(10), number(11)]),
+                eq(11, 6, immediate(2, 8)),
+                op(1, 10, 11, &[number(10), number(11)]),
+                cast(7, 3),
+                eq(11, 5, number(7)),
+                op(1, 10, 11, &[number(10), number(11)]),
+                op(1, 11, 21, &[number(32), number(8), immediate(4, 4)]),
+                op(1, 10, 11, &[number(10), number(11)]),
+                // Read through the original live pointer, not an integer-derived address.
+                op(8, 9, 39, &[number(3)]),
+                op(
+                    1,
+                    11,
+                    21,
+                    &[number(8), number(9), immediate(u64::from(b'N'), 1)],
+                ),
+                op(1, 10, 11, &[number(10), number(11)]),
+                branch(10, 1, 2),
+            ],
+            vec![report(12), ret()],
+            vec![ret()],
+        ],
+    )
+}
+
 pub fn heap_pointer_integers() -> String {
     let cast = |dest, src| op(64, dest, 50, &[number(src)]);
     let eq = |dest, lhs, rhs| op(1, dest, 21, &[number(64), number(lhs), rhs]);

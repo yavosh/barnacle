@@ -641,6 +641,28 @@ fn stock_bytecode_disasm_records() -> io::Result<()> {
     compare_disasm_records(Path::new("/usr/sbin/clamd"), STOCK_MISS)
 }
 
+fn compare_frame_pointer_integers(executable: &Path, miss: &str) -> io::Result<()> {
+    run_program(
+        executable,
+        &scalar::frame_pointer_integers(),
+        "BytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n",
+        &[(b"receiptPENS", true), (b"receiptPETS", false)],
+        miss,
+    )
+}
+
+#[test]
+fn barnacle_frame_pointer_integers() -> io::Result<()> {
+    compare_frame_pointer_integers(Path::new(env!("CARGO_BIN_EXE_barnacle")), PARTIAL_MISS)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd"]
+fn stock_frame_pointer_integers() -> io::Result<()> {
+    verify_stock()?;
+    compare_frame_pointer_integers(Path::new("/usr/sbin/clamd"), STOCK_MISS)
+}
+
 fn compare_memory_and_pe_queries(executable: &Path, miss: &str) -> io::Result<()> {
     let options = "BytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n";
     for source_at_zero in [true, false] {
