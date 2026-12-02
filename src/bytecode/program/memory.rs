@@ -22,11 +22,14 @@ impl Slot {
         let (size, alignment) = match (width, user_type(types, ty)) {
             (Some(w), _) => (w.bytes(), w.bytes()),
             (_, Some(Type::Bytes(n))) if addressable => (*n, 1),
-            // The pinned interpreter does not compute general structure alignment.
+            // Preserve the qualified host disassembly record.
             (_, Some(Type::Struct { .. }))
                 if addressable && start == 0 && super::host::disasm_record_type(ty, types) =>
             {
                 (64, 1)
+            }
+            (_, Some(Type::Struct { fields, .. })) if addressable => {
+                (scalar_record_size(fields)?, 8)
             }
             (_, _)
                 if ty == super::BYTE_POINTER
@@ -59,6 +62,17 @@ impl Slot {
     fn object(&self) -> Range<usize> {
         self.start..self.end()
     }
+}
+
+// Stock aligns both structure kinds to eight in the frame, but sums the
+// primitive field widths without inserting padding between them.
+fn scalar_record_size(fields: &[u64]) -> io::Result<usize> {
+    if !(1..=64).contains(&fields.len()) || fields.iter().any(|&ty| !matches!(ty, 8 | 16 | 32 | 64))
+    {
+        return Err(unsupported("flat scalar record layout"));
+    }
+    // At most 64 fields of eight bytes each.
+    Ok(fields.iter().map(|&ty| ty as usize / 8).sum())
 }
 
 pub(super) fn pointer_element(types: &[Type], ty: u64) -> Option<u64> {
@@ -745,6 +759,31 @@ pub(super) fn gep(
     let ty = field(line.number())?;
     let element = pointer_element(types, ty).ok_or_else(|| unsupported("GEP base type"))?;
     let base = Address::decode(line, slots, globals, true)?;
+    if opcode == 36
+        && let Some(Type::Struct { fields, .. }) = user_type(types, element)
+    {
+        let Address::Object(local) = &base else {
+            return Err(unsupported("indirect scalar record field address"));
+        };
+        if slots[*local].ty != element {
+            return Err(invalid("CBC scalar record GEPZ base type mismatch"));
+        }
+        scalar_record_size(fields)?;
+        let Value::Constant(index) = line.scalar(slots, Width::WORD)? else {
+            return Err(unsupported("nonconstant scalar record field index"));
+        };
+        let index =
+            usize::try_from(index).map_err(|_| invalid("invalid CBC record field index"))?;
+        let field = fields
+            .get(index)
+            .ok_or_else(|| invalid("invalid CBC record field index"))?;
+        if pointer_element(types, output_type) != Some(*field) {
+            return Err(invalid("CBC scalar record GEPZ field type mismatch"));
+        }
+        let offset: usize = fields[..index].iter().map(|&ty| ty as usize / 8).sum();
+        // A symbolic pointer into the original record retains its storage bounds.
+        return Ok(MemoryOp::Gep(base, Value::Constant(offset as u64), 1));
+    }
     let stride = if opcode == 36 {
         if pointer_element(types, output_type) != Some(8)
             || !matches!(user_type(types, element), Some(Type::Bytes(_)))

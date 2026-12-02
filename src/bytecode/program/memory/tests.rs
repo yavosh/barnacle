@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn flat_scalar_records_use_stock_frame_layout() -> io::Result<()> {
+    for packed in [false, true] {
+        let types = [Type::Struct {
+            packed,
+            fields: vec![8, 16, 32, 64],
+        }];
+        let word = Slot::new(32, false, 0, &types)?;
+        let record = Slot::new(69, true, word.end(), &types)?;
+        let pointer = Slot::new(65, false, record.end(), &types)?;
+        assert_eq!(record.object(), 8..23);
+        assert_eq!(pointer.object(), 24..32);
+        assert_eq!(scalar_record_size(&[8, 16, 32, 64])?, 15);
+    }
+    Ok(())
+}
+
+#[test]
 fn entry_frame_pointer_integer_requires_original_registration() -> io::Result<()> {
     let types = [Type::Bytes(4)];
     let slots = [
