@@ -3,6 +3,8 @@ use barnacle::body::ObjectContext;
 use md5::{Digest, Md5};
 use sha2::Sha256;
 
+#[path = "../../../tests/common/cud.rs"]
+mod cud_fixture;
 #[path = "../../../tests/common/pe.rs"]
 mod pe;
 #[path = "../../../tests/common/pe_import.rs"]
@@ -1051,6 +1053,55 @@ fn stock_yara_literals_across_generations() -> io::Result<()> {
             version,
             "DisableCache yes\nBytecode yes\nBytecodeUnsigned no\nHeuristicScanPrecedence no\n",
             cases,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and sigtool, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+fn stock_local_cud_across_generations() -> io::Result<()> {
+    const HASH: &str = "Profile.CudHash.UNOFFICIAL";
+    const BODY: &str = "Profile.CudBody.UNOFFICIAL";
+    let later =
+        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let receipt = b"Ordinary warehouse stationery purchase receipt";
+    let body = b"Ordinary library stationery purchase receipt";
+    let other = b"Ordinary stationery order form";
+    let body_hex: String = body.iter().map(|b| format!("{b:02x}")).collect();
+    let archive = zip::zip(&[("receipt.txt", receipt)], true, false, false)?;
+    for (daily, version) in [
+        (None, PINNED_VERSION),
+        (Some(later.as_path()), LATER_VERSION),
+    ] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        let cud = cud_fixture::build_cud(
+            &f.root.path().join("local-cud"),
+            1,
+            &rule(receipt, "Profile.CudHash"),
+            &format!("Profile.CudBody:0:*:{body_hex}\n"),
+        )?;
+        fs::copy(cud, f.config.database_directory.join("receipt.cud"))?;
+        f.config.disable_cache = true;
+        let cases: &[(&[u8], Option<&str>)] = &[
+            (receipt, Some(HASH)),
+            (&archive, Some(HASH)),
+            (body, Some(BODY)),
+            (other, None),
+        ];
+        compare_verified_controls(
+            &f,
+            version,
+            "DisableCache yes\nBytecode yes\nBytecodeUnsigned no\nHeuristicScanPrecedence no\n",
+            cases,
+        )?;
+        f.config.official_database_only = true;
+        let official_only: &[(&[u8], Option<&str>)] = &[(receipt, None), (body, None)];
+        compare_verified_controls(
+            &f,
+            version,
+            "OfficialDatabaseOnly yes\nDisableCache yes\nBytecode yes\nBytecodeUnsigned no\nHeuristicScanPrecedence no\n",
+            official_only,
         )?;
     }
     Ok(())
