@@ -5,7 +5,11 @@ mod daemon;
 mod zip;
 
 use md5::{Digest, Md5};
-use std::{fs, io, path::Path, process::Command};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 const FIRST: &[u8] = b"Quarterly stationery receipt";
 const SECOND: &[u8] = b"Independent archive note";
@@ -28,6 +32,31 @@ struct Profile<'a> {
     miss: &'a str,
 }
 
+fn fixture(
+    root: &Path,
+    rules: &str,
+    extra: &[(&str, &str)],
+    options: &str,
+) -> io::Result<(PathBuf, PathBuf)> {
+    let db = root.join("db");
+    fs::create_dir(&db)?;
+    fs::write(db.join("local.cdb"), rules)?;
+    for &(name, text) in extra {
+        fs::write(db.join(name), text)?;
+    }
+    let socket = root.join("sock");
+    let config = root.join("clamd.conf");
+    fs::write(
+        &config,
+        format!(
+            "Foreground yes\nDisableCache yes\nLocalSocket {}\nDatabaseDirectory {}\n{options}",
+            socket.display(),
+            db.display()
+        ),
+    )?;
+    Ok((config, socket))
+}
+
 impl Profile<'_> {
     fn compare(
         &self,
@@ -37,22 +66,7 @@ impl Profile<'_> {
         cases: &[(&str, &[u8], Option<&str>)],
     ) -> io::Result<()> {
         let root = tempfile::tempdir_in("/tmp")?;
-        let db = root.path().join("db");
-        fs::create_dir(&db)?;
-        fs::write(db.join("local.cdb"), rules)?;
-        for &(name, text) in extra {
-            fs::write(db.join(name), text)?;
-        }
-        let socket = root.path().join("sock");
-        let config = root.path().join("clamd.conf");
-        fs::write(
-            &config,
-            format!(
-                "Foreground yes\nDisableCache yes\nLocalSocket {}\nDatabaseDirectory {}\n{options}",
-                socket.display(),
-                db.display()
-            ),
-        )?;
+        let (config, socket) = fixture(root.path(), rules, extra, options)?;
         let _daemon = daemon::Daemon::start(self.executable, &config, &socket)?;
         for &(label, bytes, finding) in cases {
             let reply = daemon::unix_request(&socket, &daemon::stream_frame(bytes)?)?;
@@ -320,6 +334,161 @@ fn compare_ignores(profile: &Profile<'_>) -> io::Result<()> {
     Ok(())
 }
 
+const LEGACY_CONTROL: &str = "Metadata.Legacy.Control:CL_TYPE_ZIP:*:^control[.]txt$:*:*:*:*:*:*\n";
+
+fn compare_legacy_metadata(profile: &Profile<'_>) -> io::Result<()> {
+    let archive = zip::zip(
+        &[("cover.txt", SECOND), ("notes/receipt.txt", FIRST)],
+        false,
+        false,
+        false,
+    )?;
+    let control = zip::zip(&[("control.txt", SECOND)], false, false, false)?;
+    let len = FIRST.len();
+    let mut crc = flate2::Crc::new();
+    crc.update(FIRST);
+    let crc = crc.sum();
+    let wrong_crc = if crc == 1 { 2 } else { 1 };
+    let zmd = format!(
+        "Metadata.Legacy.First:0:^notes/receipt[.]txt$:{len}:{len}:*:*:2:*\n\
+         Metadata.Legacy.Last:0:^notes/receipt[.]txt$:{len}:{len}:{crc:08x}:8:2:7\n\
+         Metadata.Legacy.WrongFilename:0:^notes/other[.]txt$:{len}:{len}:*:*:2:*\n\
+         Metadata.Legacy.WrongSize:0:^notes/receipt[.]txt$:{}:{len}:*:*:2:*\n\
+         Metadata.Legacy.WrongCompressed:0:^notes/receipt[.]txt$:{len}:{}:*:*:2:*\n\
+         Metadata.Legacy.WrongPosition:0:^notes/receipt[.]txt$:{len}:{len}:*:*:1:*\n\
+         Metadata.Legacy.WrongEncryption:1:^notes/receipt[.]txt$:{len}:{len}:*:*:2:*\n\
+         Metadata.Legacy.WrongCrc:0:^notes/receipt[.]txt$:{len}:{len}:{wrong_crc:08x}:*:2:*\n",
+        len + 1,
+        len + 1,
+    );
+    let hashes = hash_rule(&archive, "Metadata.Legacy.Container")
+        + &hash_rule(FIRST, "Metadata.Legacy.Child");
+    let databases = [
+        ("local.zmd", zmd.as_str()),
+        ("competing.hdb", hashes.as_str()),
+    ];
+    profile.compare(
+        LEGACY_CONTROL,
+        &databases,
+        "",
+        &[
+            (
+                "last matching legacy ZIP rule and CRC take precedence",
+                &archive,
+                Some("Metadata.Legacy.Last.UNOFFICIAL"),
+            ),
+            (
+                "ordinary CDB rule coexists with ZMD rules",
+                &control,
+                Some("Metadata.Legacy.Control.UNOFFICIAL"),
+            ),
+            (
+                "bare content uses its ordinary hash",
+                FIRST,
+                Some("Metadata.Legacy.Child.UNOFFICIAL"),
+            ),
+        ],
+    )?;
+    profile.compare(
+        LEGACY_CONTROL,
+        &databases,
+        "ScanArchive no\n",
+        &[(
+            "disabled archive metadata leaves the outer hash",
+            &archive,
+            Some("Metadata.Legacy.Container.UNOFFICIAL"),
+        )],
+    )?;
+    profile.compare(
+        LEGACY_CONTROL,
+        &[(
+            "local.zmd",
+            "Metadata.Legacy.Zero:0:^notes/receipt[.]txt$:*:*:00:*:2:*\n",
+        )],
+        "",
+        &[(
+            "zero legacy CRC is unconstrained",
+            &archive,
+            Some("Metadata.Legacy.Zero.UNOFFICIAL"),
+        )],
+    )?;
+    let descriptor = zip::zip(&[("notes/receipt.txt", FIRST)], true, true, false)?;
+    let descriptor_rule =
+        format!("Metadata.Legacy.Descriptor:0:^notes/receipt[.]txt$:{len}:*:{crc:08x}:*:1:*\n");
+    profile.compare(
+        LEGACY_CONTROL,
+        &[("local.zmd", &descriptor_rule)],
+        "",
+        &[(
+            "legacy CRC in a ZIP with a data descriptor",
+            &descriptor,
+            Some("Metadata.Legacy.Descriptor.UNOFFICIAL"),
+        )],
+    )?;
+    profile.compare(
+        LEGACY_CONTROL,
+        &[(
+            "local.rmd",
+            "Metadata.Legacy.Rar:0:^notes/receipt[.]txt$:*:*:*:*:2:*\n",
+        )],
+        "",
+        &[(
+            "legacy RAR metadata does not match ordinary ZIPs",
+            &archive,
+            None,
+        )],
+    )?;
+
+    let raw_rule = "Metadata.Legacy.Ignored:0:^notes/receipt[.]txt$:*:*:*:*:2:*";
+    let rule = format!("{raw_rule}\n");
+    for (label, ignore, expected) in [
+        (
+            "digest of legacy metadata row does not ignore",
+            format!("Metadata.Legacy.Ignored:{}\n", md5(raw_rule.as_bytes())),
+            Some("Metadata.Legacy.Ignored.UNOFFICIAL"),
+        ),
+        (
+            "digest of legacy metadata name ignores",
+            format!(
+                "Metadata.Legacy.Ignored:{}\n",
+                md5(b"Metadata.Legacy.Ignored")
+            ),
+            None,
+        ),
+        (
+            "legacy metadata name ignores",
+            "Metadata.Legacy.Ignored\n".into(),
+            None,
+        ),
+    ] {
+        profile.compare(
+            LEGACY_CONTROL,
+            &[("local.zmd", &rule), ("local.ign2", &ignore)],
+            "",
+            &[(label, &archive, expected)],
+        )?;
+    }
+
+    for (name, rule) in [
+        ("local.zmd", "Metadata.Legacy.Invalid:0:*:*:*:*:*:*\n"),
+        ("local.zmd", "Metadata.Legacy.Invalid:bad:*:*:*:*:*:*:*\n"),
+        ("local.zmd", "Metadata.Legacy.Invalid:0:*:bad:*:*:*:*:*\n"),
+        ("local.zmd", "Metadata.Legacy.Invalid:0:*:*:bad:*:*:*:*\n"),
+        ("local.zmd", "Metadata.Legacy.Invalid:0:*:*:*:abc:*:*:*\n"),
+        ("local.zmd", "Metadata.Legacy.Invalid:0:*:*:*:*:bad:*:*\n"),
+        ("local.rmd", "Metadata.Legacy.Invalid:0:*:*:*:*:*:bad:*\n"),
+        ("local.rmd", "Metadata.Legacy.Invalid:0:*:*:*:*:*:*:bad\n"),
+    ] {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let (config, socket) = fixture(root.path(), LEGACY_CONTROL, &[(name, rule)], "")?;
+        assert!(
+            daemon::Daemon::start(profile.executable, &config, &socket).is_err(),
+            "invalid legacy rule in {name}: {rule:?}"
+        );
+    }
+    Ok(())
+}
+
 fn zip_with_protected_members(count: usize) -> io::Result<Vec<u8>> {
     let mut zip = zip::zip(
         &[
@@ -469,4 +638,26 @@ fn stock_clamd_zip_container_metadata() -> io::Result<()> {
     assert!(package.status.success());
     assert_eq!(package.stdout, b"1.4.3+dfsg-1");
     compare(Path::new("/usr/sbin/clamd"), "OK")
+}
+
+#[test]
+fn barnacle_legacy_container_metadata() -> io::Result<()> {
+    compare_legacy_metadata(&Profile {
+        executable: Path::new(env!("CARGO_BIN_EXE_barnacle")),
+        miss: "Incomplete scan: unsupported detection coverage. ERROR",
+    })
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1"]
+fn stock_clamd_legacy_container_metadata() -> io::Result<()> {
+    let package = Command::new("dpkg-query")
+        .args(["-W", "-f=${Version}", "clamav-daemon"])
+        .output()?;
+    assert!(package.status.success());
+    assert_eq!(package.stdout, b"1.4.3+dfsg-1");
+    compare_legacy_metadata(&Profile {
+        executable: Path::new("/usr/sbin/clamd"),
+        miss: "OK",
+    })
 }

@@ -73,6 +73,7 @@ fn loader_checks_eligible_records_after_name_token_ignores() -> io::Result<()> {
         name: b"notes/receipt.txt",
         compressed: 1,
         expanded: 1,
+        crc: 0,
         position: 1,
         encrypted: false,
     };
@@ -87,6 +88,80 @@ fn loader_checks_eligible_records_after_name_token_ignores() -> io::Result<()> {
         .add("Other:*:*:*:*:*:*:*:*:*", false, 213, &ignores)
         .unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    Ok(())
+}
+
+#[test]
+fn legacy_crc_matches_only_legacy_rules_and_preserves_load_order() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cdb = tmp.path().join("receipt.cdb");
+    let zmd = tmp.path().join("receipt.zmd");
+    let rmd = tmp.path().join("receipt.rmd");
+    fs::write(&cdb, "Extended:CL_TYPE_ZIP:*:receipt:*:*:*:*:12345678:*\n")?;
+    fs::write(
+        &zmd,
+        concat!(
+            "Zero:0:receipt:3:3:00:8:2:7\n",
+            "Legacy:2:receipt:3:3:ABCDEF01:8:2:7\n",
+        ),
+    )?;
+    fs::write(&rmd, "Dormant:0:receipt:3:3:ABCDEF01:*:2:*\n")?;
+    let table = ContainerMetadata::load(
+        &[(&cdb, false), (&zmd, true), (&rmd, false)],
+        213,
+        &IgnoreSet::default(),
+    )?;
+    assert_eq!(table.rule_count(), 4);
+    let mut member = Member {
+        name: b"receipt.txt",
+        compressed: 3,
+        expanded: 3,
+        position: 2,
+        crc: 0xabcdef01,
+        encrypted: false,
+    };
+    let matches = |member: &Member<'_>| {
+        table
+            .zip_rules()
+            .filter_map(|rule| rule.match_name(10, member))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(matches(&member), ["Legacy", "Zero", "Extended.UNOFFICIAL"]);
+    member.crc = 0x12345678;
+    assert_eq!(matches(&member), ["Zero", "Extended.UNOFFICIAL"]);
+    Ok(())
+}
+
+#[test]
+fn legacy_numeric_validation_precedes_name_ignores() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let ignore = tmp.path().join("receipt.ign2");
+    let zmd = tmp.path().join("receipt.zmd");
+    fs::write(&ignore, "Ignored\n")?;
+    let (_, ignores) = Feed::load_sources_with_ignores(&[(&ignore, false)], 213)?;
+    fs::write(&zmd, "Ignored:0:*:*:*:abc:*:*:*\n")?;
+    assert_eq!(
+        ContainerMetadata::load(&[(&zmd, false)], 213, &ignores)?.rule_count(),
+        0
+    );
+    fs::write(&zmd, "# comment\nIgnored:0:*:*:*:*:bad:*:*\n")?;
+    let error = ContainerMetadata::load(&[(&zmd, false)], 213, &ignores)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("receipt.zmd:2:"));
+    for rule in [
+        "Receipt:0:*:*:*:abc:*:*:*\n",
+        "Receipt:0:*:*:*:zz:*:*:*\n",
+        "Receipt:0:*:*:*:ffffffff:*:*:*\n",
+    ] {
+        fs::write(&zmd, rule)?;
+        let error = ContainerMetadata::load(&[(&zmd, false)], 213, &ignores)
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("receipt.zmd:1:"));
+    }
     Ok(())
 }
 

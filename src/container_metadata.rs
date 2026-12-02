@@ -21,6 +21,7 @@ pub(crate) struct Member<'a> {
     pub name: &'a [u8],
     pub compressed: u32,
     pub expanded: u32,
+    pub crc: u32,
     pub encrypted: bool,
     pub position: usize,
 }
@@ -33,6 +34,7 @@ pub(crate) struct Rule {
     expanded: Bounds,
     position: Bounds,
     encrypted: Option<bool>,
+    crc: Option<u32>,
 }
 
 struct Bounds(u32, u32);
@@ -49,6 +51,20 @@ impl Bounds {
         ))
     }
 
+    fn legacy(field: &str) -> io::Result<Self> {
+        if field == "*" {
+            return Ok(Self(u32::MAX, u32::MAX));
+        }
+        let value = decimal(field, "legacy metadata bound")?;
+        if value > i32::MAX as u32 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unqualified legacy metadata bound",
+            ));
+        }
+        Ok(Self(value, value))
+    }
+
     fn contains(&self, value: u64) -> bool {
         self.0 == u32::MAX
             || if self.0 == self.1 {
@@ -60,12 +76,41 @@ impl Bounds {
     }
 }
 
+fn signature_name(source: &str, official: bool, ignores: &IgnoreSet) -> io::Result<Option<String>> {
+    let base = source
+        .split_once(" (Clam)")
+        .map_or(source, |(name, _)| name);
+    let name = if official {
+        base.to_owned()
+    } else {
+        format!("{base}.UNOFFICIAL")
+    };
+    // The reference checks ignores after tokenizing the line and trimming the name.
+    if ignores.matches(&name, base) {
+        return Ok(None);
+    }
+    if base.is_empty() || base.chars().any(char::is_control) {
+        return Err(invalid("unsupported empty or control-containing name"));
+    }
+    Ok(Some(name))
+}
+
 impl ContainerMetadata {
     pub fn load(paths: &[(&Path, bool)], flevel: u32, ignores: &IgnoreSet) -> io::Result<Self> {
         let mut result = Self::default();
         for &(path, official) in paths {
-            read_database(path, true, |line, _| {
-                result.add(line, official, flevel, ignores)
+            let legacy_zip = path.extension().and_then(|ext| {
+                if ext.eq_ignore_ascii_case("zmd") {
+                    Some(true)
+                } else if ext.eq_ignore_ascii_case("rmd") {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
+            read_database(path, true, |line, _| match legacy_zip {
+                Some(zip) => result.add_legacy(line, official, zip, ignores),
+                None => result.add(line, official, flevel, ignores),
             })?;
         }
         Ok(result)
@@ -92,21 +137,9 @@ impl ContainerMetadata {
         {
             return Ok(());
         }
-        let base = fields[0]
-            .split_once(" (Clam)")
-            .map_or(fields[0], |(name, _)| name);
-        let name = if official {
-            base.to_owned()
-        } else {
-            format!("{base}.UNOFFICIAL")
-        };
-        // The reference checks ignores after tokenizing the line and trimming the name.
-        if ignores.matches(&name, base) {
+        let Some(name) = signature_name(fields[0], official, ignores)? else {
             return Ok(());
-        }
-        if base.is_empty() || base.chars().any(char::is_control) {
-            return Err(invalid("unsupported empty or control-containing name"));
-        }
+        };
         if !matches!(fields[1], "CL_TYPE_ZIP" | "CL_TYPE_RAR") {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -130,14 +163,92 @@ impl ContainerMetadata {
                 _ => return Err(invalid("invalid metadata encryption flag")),
             },
             position: Bounds::parse(fields[7])?,
+            crc: None,
         };
-        if fields[1] == "CL_TYPE_ZIP" {
+        self.push_rule(rule, fields[1] == "CL_TYPE_ZIP");
+        Ok(())
+    }
+
+    fn add_legacy(
+        &mut self,
+        line: &str,
+        official: bool,
+        zip: bool,
+        ignores: &IgnoreSet,
+    ) -> io::Result<()> {
+        let fields: Vec<_> = line.split(':').collect();
+        if fields.len() != 9 {
+            return Err(invalid("expected nine legacy container metadata fields"));
+        }
+        // Stock validates the numeric fields before checking name-token ignores.
+        for i in [1, 3, 4, 6, 7, 8] {
+            if fields[i] != "*"
+                && (fields[i].is_empty() || !fields[i].bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Err(invalid("invalid numeric legacy metadata field"));
+            }
+        }
+        let Some(name) = signature_name(fields[0], official, ignores)? else {
+            return Ok(());
+        };
+        let encrypted = if fields[1] == "*" {
+            None
+        } else {
+            match decimal(fields[1], "legacy metadata encryption flag")? {
+                0 => Some(false),
+                1 => Some(true),
+                2 => None,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "unqualified legacy metadata encryption flag",
+                    ));
+                }
+            }
+        };
+        let crc = if fields[5] == "*" {
+            None
+        } else {
+            let text = fields[5];
+            if text.is_empty()
+                || text.len() > 8
+                || !text.len().is_multiple_of(2)
+                || !text.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(invalid("invalid legacy metadata CRC"));
+            }
+            let crc = u32::from_str_radix(text, 16)
+                .map_err(|_| invalid("invalid legacy metadata CRC"))?;
+            if crc == u32::MAX {
+                return Err(invalid("invalid legacy metadata CRC"));
+            }
+            (crc != 0).then_some(crc)
+        };
+        let rule = Rule {
+            name,
+            filename: if fields[2] == "*" {
+                None
+            } else {
+                Some(pattern::compile(fields[2])?)
+            },
+            container: Bounds::legacy("*")?,
+            expanded: Bounds::legacy(fields[3])?,
+            compressed: Bounds::legacy(fields[4])?,
+            position: Bounds::legacy(fields[7])?,
+            encrypted,
+            crc,
+        };
+        self.push_rule(rule, zip);
+        Ok(())
+    }
+
+    fn push_rule(&mut self, rule: Rule, zip: bool) {
+        if zip {
             self.zip.push(rule);
         } else {
             // The pinned Debian package has no UnRAR reader.
             self.rar_count += 1;
         }
-        Ok(())
     }
 
     pub fn rule_count(&self) -> usize {
@@ -159,6 +270,7 @@ impl Rule {
             && self.compressed.contains(u64::from(member.compressed))
             && self.expanded.contains(u64::from(member.expanded))
             && self.position.contains(member.position as u64)
+            && self.crc.is_none_or(|crc| crc == member.crc)
             && self
                 .encrypted
                 .is_none_or(|encrypted| encrypted == member.encrypted)
