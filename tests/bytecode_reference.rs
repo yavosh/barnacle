@@ -1134,7 +1134,14 @@ fn stock_bytecode_memory_and_pe_queries() -> io::Result<()> {
 const PDF_ATTACHMENT: &[u8] = b"Receipt for ordinary office stationery";
 
 fn receipt_pdf(escaped_name: bool) -> (Vec<u8>, usize, usize) {
+    receipt_pdf_with_label(escaped_name, None)
+}
+
+fn receipt_pdf_with_label(escaped_name: bool, label: Option<&str>) -> (Vec<u8>, usize, usize) {
     let mut pdf = b"%PDF-1.5\n".to_vec();
+    if let Some(label) = label {
+        writeln!(pdf, "%{label}").unwrap();
+    }
     let mut offsets = [0; 3];
     let mut starts = [0; 3];
     for index in 0..3 {
@@ -1283,6 +1290,175 @@ fn barnacle_pdf_hook_execution() -> io::Result<()> {
 fn stock_pdf_hook_execution() -> io::Result<()> {
     verify_stock()?;
     compare_pdf_hooks(Path::new("/usr/sbin/clamd"), STOCK_MISS)
+}
+
+fn compare_conditional_pdf_hooks(executable: &Path, miss: &str) -> io::Result<()> {
+    const MARKER: &str = "Receipt marker blue";
+    let (receipt, first, size) = receipt_pdf_with_label(false, Some(MARKER));
+    let (other, _, _) = receipt_pdf_with_label(false, Some("Receipt marker gray"));
+    let plain = MARKER.as_bytes();
+    let zip_hit = zip::zip(&[("receipt.pdf", &receipt)], true, false, false)?;
+    let zip_miss = zip::zip(
+        &[("label.txt", plain), ("receipt.pdf", &other)],
+        false,
+        false,
+        false,
+    )?;
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let make_hook = |target, phase, stop_pdf| {
+        let (offset, len, first_byte) = match phase {
+            4 => (None, 0, b'%'),
+            2 => (Some(first), 0, b'R'),
+            _ => (Some(first), size, b'%'),
+        };
+        scalar::pdf_hook(scalar::PdfProbe {
+            phase,
+            flags: 0,
+            first_offset: offset,
+            first_size: len,
+            first_byte,
+            stop_pdf,
+        })
+        .replacen(
+            "Local.Receipt.PdfHook",
+            &format!(
+                "Local.Receipt.PdfHook.{{}};Target:{target};0;{}",
+                hex(plain)
+            ),
+            1,
+        )
+    };
+    let options = "BytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n";
+    for target in [0, 10] {
+        for phase in [4, 1, 2, 3] {
+            // The flag-free ordinary PDF does not run the END hook.
+            let found = phase != 3;
+            run_program(
+                executable,
+                &make_hook(target, phase, false),
+                options,
+                &[
+                    (&receipt, found),
+                    (&other, false),
+                    (plain, false),
+                    (&zip_hit, found),
+                    (&zip_miss, false),
+                ],
+                miss,
+            )
+            .map_err(|e| {
+                io::Error::new(e.kind(), format!("target {target}, phase {phase}: {e}"))
+            })?;
+        }
+    }
+    let pre_hook = make_hook(10, 4, false);
+    run_program(
+        executable,
+        &pre_hook,
+        &format!("{options}ScanPDF no\n"),
+        &[(&receipt, false)],
+        miss,
+    )?;
+
+    // Raw matching still precedes the PDF phase, and child matching precedes POSTDUMP.
+    let raw_hash = format!(
+        "{}:{}:Receipt.RawHash\n",
+        hex(&md5::Md5::digest(&receipt)),
+        receipt.len()
+    );
+    let raw_body = format!("Receipt.RawBody:10:*:{}\n", hex(plain));
+    let child_hash: String = [PDF_ATTACHMENT, &[PDF_ATTACHMENT, b"\n"].concat()]
+        .iter()
+        .map(|bytes| {
+            format!(
+                "{}:{}:Receipt.Child\n",
+                hex(&md5::Md5::digest(bytes)),
+                bytes.len()
+            )
+        })
+        .collect();
+    let post_hook = make_hook(10, 2, false);
+    let stop_hook = make_hook(10, 1, true);
+    for (hook, extra, rules, settings, expected) in [
+        (
+            &pre_hook,
+            "receipt.hdb",
+            raw_hash.as_str(),
+            options,
+            "stream: Receipt.RawHash.UNOFFICIAL FOUND\0",
+        ),
+        (
+            &pre_hook,
+            "receipt.ndb",
+            raw_body.as_str(),
+            options,
+            "stream: Receipt.RawBody.UNOFFICIAL FOUND\0",
+        ),
+        (
+            &post_hook,
+            "receipt.hdb",
+            child_hash.as_str(),
+            options,
+            "stream: Receipt.Child.UNOFFICIAL FOUND\0",
+        ),
+        (
+            &stop_hook,
+            "receipt.hdb",
+            child_hash.as_str(),
+            options,
+            miss,
+        ),
+        (
+            &stop_hook,
+            "receipt.hdb",
+            child_hash.as_str(),
+            "BytecodeUnsigned no\n",
+            "stream: Receipt.Child.UNOFFICIAL FOUND\0",
+        ),
+        (
+            &stop_hook,
+            "receipt.hdb",
+            child_hash.as_str(),
+            "Bytecode no\nBytecodeUnsigned yes\n",
+            "stream: Receipt.Child.UNOFFICIAL FOUND\0",
+        ),
+        (
+            &pre_hook,
+            "receipt.ign2",
+            "Local.Receipt.PdfHook\n",
+            options,
+            miss,
+        ),
+    ] {
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let db = dir.path().join("db");
+        fs::create_dir(&db)?;
+        fs::write(db.join(CBC), hook)?;
+        fs::write(db.join(extra), rules)?;
+        fs::write(
+            db.join("seed.ndb"),
+            "Receipt.Seed:0:*:496e76656e746f7279207265666572656e6365\n",
+        )?;
+        let (_daemon, socket) = start(dir.path(), executable, settings)?;
+        assert_eq!(
+            unix_request(&socket, &stream_frame(&receipt)?)?,
+            expected,
+            "{extra} {settings}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn barnacle_conditional_pdf_hooks() -> io::Result<()> {
+    compare_conditional_pdf_hooks(Path::new(env!("CARGO_BIN_EXE_barnacle")), PARTIAL_MISS)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd"]
+fn stock_conditional_pdf_hooks() -> io::Result<()> {
+    verify_stock()?;
+    compare_conditional_pdf_hooks(Path::new("/usr/sbin/clamd"), STOCK_MISS)
 }
 
 fn compare_matchicon(executable: &Path, miss: &str) -> io::Result<()> {
@@ -1587,7 +1763,7 @@ fn stock_and_barnacle_run_verified_pdf_modules() -> io::Result<()> {
             )?;
             assert!(entered && matches!(outcome, PdfHookResult::Continue));
             modules.push(contents.to_vec());
-            programs.push(program);
+            programs.push((None, program));
         }
         Ok(())
     })?;

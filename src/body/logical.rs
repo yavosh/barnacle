@@ -58,6 +58,8 @@ pub struct LogicalMatches<'a> {
     pub finding: Result<Option<&'a str>, String>,
     /// Logical IDs whose prefilters enabled a later PE_ALL hook on this object.
     pub pe_hooks: Vec<u32>,
+    /// Logical IDs whose prefilters enabled a PDF hook on this map.
+    pub pdf_hooks: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -162,7 +164,8 @@ pub struct LogicalIndex {
     max_icons: usize,
     search: SearchIndex,
     bytecode: HashMap<u32, Program>,
-    pdf_bytecode: Vec<Program>,
+    pdf_bytecode: Vec<(Option<u32>, Program)>,
+    pdf_prefilters: Vec<u32>,
     pe_bytecode: Vec<(u32, Program)>,
     pe_unpackers: Vec<(Option<u32>, Program)>,
     pe_prefilters: Vec<u32>,
@@ -214,6 +217,7 @@ impl LogicalIndex {
         let mut yara_names = HashSet::new();
         let mut bytecode = HashMap::new();
         let mut pdf_bytecode = Vec::new();
+        let mut pdf_prefilters = Vec::new();
         let mut pe_bytecode = Vec::new();
         let mut pe_unpackers = Vec::new();
         let mut pe_prefilters = Vec::new();
@@ -254,8 +258,8 @@ impl LogicalIndex {
                 if let Some(program) =
                     Program::compile(&contents, u64::from(flevel)).map_err(located)?
                 {
-                    if program.is_pdf_hook() {
-                        pdf_bytecode.push(program);
+                    if program.is_pdf_hook() && !program.trigger().contains(';') {
+                        pdf_bytecode.push((None, program));
                         continue;
                     }
                     if program.is_pe_unpacker() && !program.trigger().contains(';') {
@@ -296,7 +300,10 @@ impl LogicalIndex {
                                 "bytecode match offsets require indexed pattern subsignatures",
                             )));
                         }
-                        if pe_hook {
+                        if program.is_pdf_hook() {
+                            pdf_prefilters.push(id as u32);
+                            pdf_bytecode.push((Some(id as u32), program));
+                        } else if pe_hook {
                             pe_prefilters.push(id as u32);
                             if program.is_pe_unpacker() {
                                 pe_unpackers.push((Some(id as u32), program));
@@ -362,6 +369,7 @@ impl LogicalIndex {
             max_icons: 100,
             bytecode,
             pdf_bytecode,
+            pdf_prefilters,
             pe_bytecode,
             pe_unpackers,
             pe_prefilters,
@@ -514,6 +522,7 @@ impl LogicalIndex {
             finding: Ok(None),
             handlers: Vec::new(),
             pe_hooks: Vec::new(),
+            pdf_hooks: Vec::new(),
         };
         loop {
             if let Some(step) = step.as_mut() {
@@ -541,7 +550,7 @@ impl LogicalIndex {
                 (bytes, object)
             };
             let mut paused = false;
-            while let Some(&(key, pe_hook)) = cursor.pending.last() {
+            while let Some(&(key, deferred_hook)) = cursor.pending.last() {
                 let id = key.1;
                 let program = self.bytecode.get(&id);
                 let rule = &self.records[id as usize];
@@ -553,9 +562,13 @@ impl LogicalIndex {
                     break;
                 }
                 cursor.pending.pop();
-                if pe_hook {
+                if deferred_hook {
                     if !cursor.restored {
-                        matches.pe_hooks.push(id);
+                        if self.pdf_prefilters.binary_search(&id).is_ok() {
+                            matches.pdf_hooks.push(id);
+                        } else {
+                            matches.pe_hooks.push(id);
+                        }
                     }
                     continue;
                 }
@@ -857,7 +870,7 @@ impl LogicalIndex {
                 if step.is_some_and(|s| s.defers_pua())
                     && crate::is_pua_name(&rule.name)
                     && !self.bytecode.contains_key(&id)
-                    && self.pe_prefilters.binary_search(&id).is_err()
+                    && !self.is_hook_prefilter(id)
                     && rule
                         .conditions
                         .attributes
@@ -889,7 +902,12 @@ impl LogicalIndex {
                 .attributes
                 .as_ref()
                 .is_none_or(|a| a.icon_groups.is_none())
-            && self.pe_prefilters.binary_search(&id).is_err()
+            && !self.is_hook_prefilter(id)
+    }
+
+    fn is_hook_prefilter(&self, id: u32) -> bool {
+        self.pe_prefilters.binary_search(&id).is_ok()
+            || self.pdf_prefilters.binary_search(&id).is_ok()
     }
 
     fn scan_image(
@@ -1102,14 +1120,15 @@ impl LogicalIndex {
             if pe_hook && !context.is_valid_pe() {
                 continue;
             }
-            if pe_hook
+            let deferred_hook = pe_hook || self.pdf_prefilters.binary_search(&id).is_ok();
+            if deferred_hook
                 || (!self.bytecode.is_empty() && self.bytecode.contains_key(&id))
                 || rule.conditions.attributes.as_deref().is_some_and(|a| {
                     a.icon_groups.is_some() || policy.rescan && a.handler.is_some()
                 })
                 || !policy.suppressed && policy.defer_pua && crate::is_pua_name(&rule.name)
             {
-                pending.push((key, pe_hook));
+                pending.push((key, deferred_hook));
             } else if !policy.suppressed {
                 winner = Some(key);
             }

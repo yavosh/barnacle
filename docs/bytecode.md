@@ -226,7 +226,13 @@ Post-extraction calls retain the parent object table while reading extracted byt
 
 Local unconditional PDF hooks run at all four phases under the daemon's bytecode policy.
 The stock comparison checks prefixed offsets, object sizes, child precedence, and `BREAK`.
-Conditional PDF hooks and unverified parser metadata remain unsupported.
+Conditional PDF hooks can use a single literal trigger on the generic or PDF target.
+Raw logical matching enables the hook for its owning map before PDF parsing.
+Nested scans have separate eligibility state. The owner's eligibility persists across its PDF phases.
+Paired ordinary receipt PDFs cover PRE, PARSED, POSTDUMP, and the absent END phase for a flag-free document.
+The same tests cover ignored triggers, bytecode settings, and raw and extracted-child precedence.
+Other conditional trigger forms and conditional hooks querying match counters remain unsupported.
+Unverified parser metadata remains unsupported.
 Unsupported metadata produces an explicit error when a hook queries it.
 An uncertain END phase leaves the scan incomplete. [PDF hook comparisons](../tests/bytecode_reference.rs)
 
