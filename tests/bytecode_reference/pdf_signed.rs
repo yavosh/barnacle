@@ -146,7 +146,7 @@ fn stock_phases(escaped: bool) -> &'static [[usize; 2]] {
 }
 
 pub(super) fn check_filtered_files(
-    programs: &[Program],
+    programs: &[(Option<u32>, Program)],
     socket: &Path,
     root: &Path,
 ) -> io::Result<()> {
@@ -268,7 +268,11 @@ pub(super) fn check_stock_trace(log: &str, escaped: bool) {
     );
 }
 
-pub(super) fn check_traversal(programs: &[Program], pdf: &[u8], escaped: bool) -> io::Result<()> {
+pub(super) fn check_traversal(
+    programs: &[(Option<u32>, Program)],
+    pdf: &[u8],
+    escaped: bool,
+) -> io::Result<()> {
     let scratch = tempfile::tempdir()?;
     let expected = if escaped {
         Verdict::Found("Heuristics.PDF.ObfuscatedNameObject".into())

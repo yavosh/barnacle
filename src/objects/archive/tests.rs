@@ -44,6 +44,7 @@ fn scan_xz(
         pdf_hooks: None,
         pe_hooks: None,
         pe_hook_hits: Vec::new(),
+        pdf_hook_hits: Vec::new(),
         matcher: &mut matcher,
         check: &mut check,
     };

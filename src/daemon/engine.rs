@@ -731,6 +731,9 @@ impl Generation {
                     if let Some(hits) = obj.pe_hook_hits {
                         hits.extend(matches.pe_hooks);
                     }
+                    if let Some(hits) = obj.pdf_hook_hits {
+                        hits.extend(matches.pdf_hooks);
+                    }
                     if !matches.handlers.is_empty() {
                         return Ok(Verdict::Handlers {
                             rules: matches

@@ -56,7 +56,7 @@ enum HookControl {
 /// Scan-time settings for the generation's PDF bytecode programs.
 #[derive(Clone, Copy)]
 pub struct PdfHooks<'a> {
-    pub programs: &'a [Program],
+    pub programs: &'a [(Option<u32>, Program)],
     pub debug: bool,
     pub timeout: Duration,
 }
@@ -308,6 +308,8 @@ pub struct Object<'a> {
     pub handled_format: bool,
     /// Matching PE prefilters belong to this map until its PE hook runs.
     pub pe_hook_hits: Option<&'a mut Vec<u32>>,
+    /// Matching PDF prefilters belong to the current map through all PDF phases.
+    pub pdf_hook_hits: Option<&'a mut Vec<u32>>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -477,6 +479,7 @@ struct Traversal<'a> {
     pdf_hooks: Option<PdfHooks<'a>>,
     pe_hooks: Option<PeHooks<'a>>,
     pe_hook_hits: Vec<u32>,
+    pdf_hook_hits: Vec<u32>,
     matcher: &'a mut Matcher<'a>,
     check: &'a mut dyn FnMut() -> io::Result<()>,
 }
@@ -629,6 +632,7 @@ pub fn scan_with_file_magic(
         pdf_hooks: rules.pdf_hooks,
         pe_hooks: rules.pe_hooks,
         pe_hook_hits: Vec::new(),
+        pdf_hook_hits: Vec::new(),
         matcher: &mut matcher,
         check: &mut check,
     };
@@ -776,6 +780,7 @@ impl Traversal<'_> {
             }
         }
         let parent_hook_hits = std::mem::take(&mut self.pe_hook_hits);
+        let parent_pdf_hits = std::mem::take(&mut self.pdf_hook_hits);
         self.parents.push(Layer {
             normalized,
             target: file_type.context.target(),
@@ -786,6 +791,7 @@ impl Traversal<'_> {
         let result = self.scan_classified(bytes, kind, &file_type, custom_file);
         self.parents.pop();
         self.pe_hook_hits = parent_hook_hits;
+        self.pdf_hook_hits = parent_pdf_hits;
         result
     }
 
@@ -900,6 +906,8 @@ impl Traversal<'_> {
                 handled_format,
                 pe_hook_hits: (walk.pe_hooks.is_some() && !normalized && context.is_valid_pe())
                     .then_some(&mut walk.pe_hook_hits),
+                pdf_hook_hits: (walk.pdf_hooks.is_some() && !normalized)
+                    .then_some(&mut walk.pdf_hook_hits),
             };
             (walk.matcher)(object, walk.check)
         })
@@ -1526,8 +1534,12 @@ impl ChildSink for Traversal<'_> {
         Ok(false)
     }
     fn pdf_hooks_enabled(&self) -> bool {
-        self.pdf_hooks
-            .is_some_and(|hooks| !hooks.programs.is_empty())
+        self.pdf_hooks.is_some_and(|hooks| {
+            hooks
+                .programs
+                .iter()
+                .any(|(condition, _)| condition.is_none_or(|id| self.pdf_hook_hits.contains(&id)))
+        })
     }
 
     fn run_pdf_hooks(
@@ -1537,7 +1549,11 @@ impl ChildSink for Traversal<'_> {
     ) -> io::Result<HookControl> {
         let mut control = HookControl::Continue;
         if let Some(hooks) = self.pdf_hooks {
-            for program in hooks.programs {
+            self.pdf_hook_hits.sort_unstable();
+            for (condition, program) in hooks.programs {
+                if condition.is_some_and(|id| self.pdf_hook_hits.binary_search(&id).is_err()) {
+                    continue;
+                }
                 match program.run_pdf(
                     input,
                     context,
@@ -1722,6 +1738,7 @@ impl ChildSink for Traversal<'_> {
                 },
                 handled_format: true,
                 pe_hook_hits: None,
+                pdf_hook_hits: None,
             };
             (walk.matcher)(object, walk.check)
         })?;
@@ -1980,6 +1997,7 @@ impl ChildSink for Traversal<'_> {
                 },
                 handled_format: true,
                 pe_hook_hits: None,
+                pdf_hook_hits: None,
             };
             (walk.matcher)(object, walk.check)
         })?;
