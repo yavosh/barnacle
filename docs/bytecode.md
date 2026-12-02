@@ -125,6 +125,9 @@ Paired daemon tests cover invalid instructions, EOF, and which result bytes chan
 Paired x87 tests cover selected floating-point constants, unary operations, stack arithmetic, and floating memory load/store records.
 These tests compare operand metadata and next offsets. The decoder does not execute the instructions.
 Stock's x87 records use their own stack register IDs and preserve raw short displacement bytes.
+Paired tests cover ordinary two-byte bit scans, register and immediate bit-index operations, canonical SETcc, XADD, and CMPXCHG records.
+These include register and memory operands, operand-size prefixes, and truncated instruction data.
+The stock SETNZ record uses the SETNO operation ID.
 Unmodeled encodings return an explicit unsupported error.
 These include remaining x87 forms, indirect calls and jumps, and several two-byte groups.
 Programs that use first offsets currently require indexed pattern subsignatures.
