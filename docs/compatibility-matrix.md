@@ -106,6 +106,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | File type magic, `.ftm` | daily | Barnacle loads 187 fixed file rules, 67 pattern rules, and two partition rules from the verified daily archive. Paired tests cover selected destinations and decoded children. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Dynamic settings, `.cfg` | daily | The pinned archive keeps stock module defaults at functionality level 213. Barnacle supports overrides for ZIP and PDF parsing and PE import hashes. [Module settings](#dynamic-module-settings) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
+| Local unsigned archives, `.cud` | none | Barnacle loads ordinary sigtool-generated local CUD archives containing HDB and NDB members. Paired tests cover unofficial names, local rule competition, and generation replacement. [CUD tests](../tests/cud_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Generation metadata, `.info` | main, daily, bytecode | Authenticate CVD and CLD archives before activation. Paired tests cover startup, rollback, and reload between signed bytecode versions 339 and 19 with bytecode disabled in the historical profile. Paired reloads also cover daily v28187 to v28197 as a CVD and a FreshClam-generated CLD. [Reload verification](benchmarks/database-reload.md) [Update tests](../tests/verified_archive_updates.rs) · [#11](https://github.com/yavosh/barnacle/issues/11) |
 
 OpenIOC support extracts hash text from ordinary UTF-8 documents with nested AND and OR indicators.
@@ -126,7 +127,18 @@ The loader bounds each database at 4 MiB, each literal at 4096 bytes, and each r
 It rejects other rule syntax, including modifiers, escaped strings, metadata, includes, imports, and archive members.
 This subset does not implement a general YARA interpreter.
 
-The pinned loader also recognizes `.pwdb .cud`.
+Local CUD support uses the standard unsigned output from `sigtool`.
+It checks payload MD5, manifest member sizes and SHA-256, and matching generation metadata.
+These checks establish consistency, not authenticity.
+CUD loading uses local unofficial rule names and separate unsigned provenance.
+CUD cannot select the official database version or replace an official archive.
+Barnacle rejects the reserved main, daily, and bytecode archive names.
+It ignores local CUD sources with `OfficialDatabaseOnly` enabled.
+It bounds the archive at 16 MiB compressed and 64 MiB expanded.
+Other CUD member families remain unqualified and prevent activation.
+Signed CVD and CLD verification remains unchanged.
+
+The pinned loader also recognizes `.pwdb`.
 The frozen official archives contain none of these members. Track local-format qualification under [#10](https://github.com/yavosh/barnacle/issues/10).
 [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c) · [Signature formats](https://docs.clamav.net/manual/Signatures.html)
 

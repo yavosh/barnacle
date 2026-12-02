@@ -1,4 +1,5 @@
 //! One immutable database generation, shared by all commands in an active scan.
+mod cud;
 mod cvd;
 mod dconf;
 mod raw;
@@ -193,6 +194,7 @@ pub(super) struct Generation {
     temporary_directory: PathBuf,
     version: String,
     archive_provenance: Vec<String>,
+    local_archive_provenance: Vec<String>,
     scan_limit: u64,
     objects: Options,
     disable_cache: bool,
@@ -264,6 +266,7 @@ impl Generation {
         let mut signed_bytecode = HashMap::new();
         let mut has_local_bytecode = false;
         let mut archive_provenance = Vec::with_capacity(archives.len());
+        let mut local_archive_provenance = Vec::new();
         for (position, source) in inputs.iter().enumerate() {
             let path = &source.path;
             let ext = extension(path);
@@ -273,6 +276,13 @@ impl Generation {
                     if load_certificates {
                         catalogs.push(source);
                     }
+                }
+                "cud" => {
+                    local_archive_provenance.push(cud::extract(
+                        source,
+                        &local_dir.join(format!("cud-{position}")),
+                        &mut paths,
+                    )?);
                 }
                 "cvd" | "cld" => {
                     if let Some(archive) = archives.remove(&position) {
@@ -541,11 +551,16 @@ impl Generation {
                 "ClamAV 1.4.3".into()
             },
             archive_provenance,
+            local_archive_provenance,
         })
     }
 
     pub(super) fn version(&self) -> &str {
         &self.version
+    }
+
+    pub(super) fn local_archive_provenance(&self) -> &[String] {
+        &self.local_archive_provenance
     }
 
     pub(super) fn archive_provenance(&self) -> &[String] {

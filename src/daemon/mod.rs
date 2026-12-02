@@ -236,6 +236,9 @@ impl State {
         for archive in generation.archive_provenance() {
             self.log(&format!("Verified archive {archive} index=BNHASH01"));
         }
+        for archive in generation.local_archive_provenance() {
+            self.log(&format!("Local unsigned archive {archive} index=BNHASH01"));
+        }
     }
 
     fn worker(&self) {

@@ -241,7 +241,7 @@ fn with_archive<T>(
     }
 }
 
-fn member_name<R: Read>(member: &tar::Entry<'_, R>) -> io::Result<String> {
+pub(super) fn member_name<R: Read>(member: &tar::Entry<'_, R>) -> io::Result<String> {
     let path = member.path()?;
     let mut components = path.components();
     let Some(Component::Normal(name)) = components.next() else {
@@ -390,7 +390,7 @@ impl Extraction<'_> {
     }
 }
 
-fn validate_padding(mut input: impl Read) -> io::Result<()> {
+pub(super) fn validate_padding(mut input: impl Read) -> io::Result<()> {
     let mut left = MAX_PADDING_BYTES;
     let mut block = [0; 8192];
     loop {
@@ -407,7 +407,10 @@ fn validate_padding(mut input: impl Read) -> io::Result<()> {
     }
 }
 
-fn copy_member(mut input: impl Read, mut output: impl Write) -> io::Result<(u64, [u8; 32])> {
+pub(super) fn copy_member(
+    mut input: impl Read,
+    mut output: impl Write,
+) -> io::Result<(u64, [u8; 32])> {
     let mut hash = Sha256::new();
     let mut total = 0;
     let mut block = [0; 64 * 1024];
@@ -422,7 +425,7 @@ fn copy_member(mut input: impl Read, mut output: impl Write) -> io::Result<(u64,
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut value = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
