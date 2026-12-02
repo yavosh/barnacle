@@ -136,6 +136,11 @@ The inventory applies the pinned functionality level and ignore lists.
 It counts 1,459,845 extended patterns, 1,208 PCRE subsignatures, 111 image fuzzy hashes, and one byte comparison.
 PCRE appears in 1,186 records. Group counts appear in 3,724 records.
 The inventory counts each expression feature once per eligible record. A record can use several features.
+Reproduce the expression and target counts from the verified snapshot.
+
+```sh
+python3 -B scripts/logical_inventory.py "$snapshot_dir"
+```
 
 | Expression feature | Records |
 | --- | ---: |
@@ -143,8 +148,8 @@ The inventory counts each expression feature once per eligible record. A record 
 | OR (`\|`) | 8,907 |
 | Parenthesized group | 9,703 |
 | Equal count (`=`) | 180 |
-| Greater count (`>`) | 4,143 |
-| Lesser count (`<`) | 13 |
+| Greater-than count (`>`) | 4,143 |
+| Less-than count (`<`) | 13 |
 | Distinct subsignature count (`,`) | 3,678 |
 
 Barnacle compiled all 1,186 PCRE-bearing records in one local index on macOS.
