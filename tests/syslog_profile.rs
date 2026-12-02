@@ -22,6 +22,7 @@ use std::{
 
 const LOG_PATH: &str = "/dev/log";
 const RECEIPT: &[u8] = b"Receipt for office stationery";
+static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
 
 struct Capture {
     identity: (u64, u64),
@@ -157,6 +158,7 @@ fn fixture(root: &Path, options: &str) -> io::Result<(PathBuf, PathBuf, PathBuf)
 }
 
 fn exercise(executable: &Path) -> io::Result<()> {
+    let _capture_guard = CAPTURE_LOCK.lock().unwrap();
     let package = Command::new("dpkg-query")
         .args(["-W", "-f=${Version}", "clamav-daemon"])
         .output()?;
