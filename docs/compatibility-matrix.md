@@ -51,9 +51,15 @@ Stock `clamdscan --ping` returned `PONG`. A path scan reported the fixture signa
 | Endpoints and limits | Supports Unix and TCP listeners, socket ownership, octal permissions, stale-socket checks, and timeouts. Adjusts `MaxQueue` for `MaxThreads`, `MaxRecursion`, and the soft descriptor limit. |
 | Idle sessions | With one worker, both daemons answered an independent client's ping while a session waited between commands. The session then resumed with its next request ID. |
 | Database lifecycle | Validates the configured generation before listening. Supports explicit reload, `SIGUSR2`, and periodic `SelfCheck`. A failed reload preserves the active generation. |
-| Logging | Supports a local log, size limits, rotation, and reopening on `SIGHUP`. Enabling syslog or Prelude fails during startup. |
+| Logging | Supports a local log, size limits, rotation, and reopening on `SIGHUP`. Also supports local Unix syslog with `LogSyslog` and `LogFacility`. Enabling Prelude still fails during startup. |
 | Engine settings | Accepts the Debian package values for incomplete scanner stages and lists these settings in the startup log. Hash misses produce an incomplete-scan error. |
 | Unsupported policy | Unknown directives, the sample `Example` marker, unsupported engine settings, and external `VirusEvent` commands prevent startup. |
+
+Syslog uses the `clamd` identity with a process ID and the configured facility.
+The default facility is `LOG_LOCAL6`. Facility names are case-sensitive and validated when syslog is enabled.
+The pinned Linux tests capture ordinary daemon info messages on a private local socket.
+They cover startup, receipt detection, and reload with and without a local log file.
+Other stock message levels remain unqualified. [Syslog tests](../tests/syslog_profile.rs)
 
 The inventory includes obsolete aliases, development options, and on-access client settings.
 The pinned parser accepts additional legacy directives, including `AllowSupplementaryGroups`, `ArchiveMaxFiles`, and `ScanOnAccess`.

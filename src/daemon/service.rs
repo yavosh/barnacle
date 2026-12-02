@@ -84,11 +84,26 @@ impl PidFile {
 
 pub(super) struct Log {
     file: Option<File>,
+    syslog: bool,
 }
 
 impl Log {
     pub(super) fn open(config: &Config) -> io::Result<Self> {
-        let file = config
+        let file = Self::open_file(config)?;
+        let facility = config.syslog_facility()?;
+        if let Some(facility) = facility {
+            // SAFETY: the app identifier has static C-string storage.
+            // The daemon owns one process-wide logger; workers serialize its writes.
+            unsafe { nix::libc::openlog(c"clamd".as_ptr(), nix::libc::LOG_PID, facility) };
+        }
+        Ok(Self {
+            file,
+            syslog: facility.is_some(),
+        })
+    }
+
+    fn open_file(config: &Config) -> io::Result<Option<File>> {
+        config
             .log_file
             .as_ref()
             .map(|path| -> io::Result<File> {
@@ -106,8 +121,7 @@ impl Log {
                 }
                 Ok(file)
             })
-            .transpose()?;
-        Ok(Self { file })
+            .transpose()
     }
 
     pub(super) fn reopen(&mut self, config: &Config) -> io::Result<()> {
@@ -119,11 +133,18 @@ impl Log {
                 return Ok(());
             }
         }
-        *self = Self::open(config)?;
+        self.file = Self::open_file(config)?;
         Ok(())
     }
 
     pub(super) fn write(&mut self, config: &Config, message: &str) -> io::Result<()> {
+        if self.syslog {
+            let message = CString::new(message.trim_end_matches(['\r', '\n']).replace('\0', "\\0"))
+                .map_err(|_| invalid("invalid syslog message"))?;
+            // SAFETY: the fixed format takes one valid C-string pointer. The message
+            // remains alive for the duration of the synchronous libc call.
+            unsafe { nix::libc::syslog(nix::libc::LOG_INFO, c"%s".as_ptr(), message.as_ptr()) };
+        }
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -153,6 +174,15 @@ impl Log {
             write!(file, "{} ", time.as_secs())?;
         }
         writeln!(file, "{message}")
+    }
+}
+
+impl Drop for Log {
+    fn drop(&mut self) {
+        if self.syslog {
+            // SAFETY: this is the daemon's process-wide logger, after its workers stop.
+            unsafe { nix::libc::closelog() };
+        }
     }
 }
 
