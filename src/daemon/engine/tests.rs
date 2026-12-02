@@ -5,6 +5,8 @@ use sha2::Sha256;
 
 #[path = "../../../examples/compat_oracle/daemon.rs"]
 mod stock;
+#[path = "../../../tests/common/zip.rs"]
+mod zip;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -335,10 +337,10 @@ fn verified_archives_load_enabled_pua() {
 const MIXED_BYTES: &[u8] = b"local mixed generation";
 const MIXED_LOGICAL: &[u8] = b"local logical snapshot receipt";
 
-fn mixed_fixture(oversized: &[u8]) -> Fixture {
+fn verified_fixture() -> Fixture {
     let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap());
     let snapshot = snapshot.canonicalize().unwrap();
-    let mut f = Fixture::new();
+    let f = Fixture::new();
     for (name, length, expected) in cvd::PINNED {
         let path = snapshot.join(name);
         let mut file = File::open(&path).unwrap().take(length + 1);
@@ -362,6 +364,11 @@ fn mixed_fixture(oversized: &[u8]) -> Fixture {
         assert_eq!(actual, expected, "{name}");
         std::os::unix::fs::symlink(path, f.config.database_directory.join(name)).unwrap();
     }
+    f
+}
+
+fn mixed_fixture(oversized: &[u8]) -> Fixture {
+    let mut f = verified_fixture();
     f.write("local.hdb", rule(MIXED_BYTES, "Mixed"));
     f.write("local.pdb", "H:example.com\n");
     f.write("local.fp", rule(oversized, "Receipt"));
@@ -408,6 +415,16 @@ fn mixed_logical_cases() -> Vec<(Vec<u8>, Option<&'static str>)> {
         cases.push((gzip.finish().unwrap(), name));
     }
     cases
+}
+
+fn catalog_pdf(escaped: bool) -> String {
+    let key = if escaped { "Ty#70e" } else { "Type" };
+    let mut pdf = format!("%PDF-1.5\n1 0 obj\n<< /{key} /Catalog >>\nendobj\n");
+    let xref = pdf.len();
+    pdf.push_str(&format!(
+        "xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ));
+    pdf
 }
 
 #[test]
@@ -516,12 +533,7 @@ fn verified_archives_coexist_with_local_sources() {
         ScanResult::Found(hit) if hit.name == "MixedBody.UNOFFICIAL"
     ));
     for escaped in [false, true] {
-        let key = if escaped { "Ty#70e" } else { "Type" };
-        let mut pdf = format!("%PDF-1.5\n1 0 obj\n<< /{key} /Catalog >>\nendobj\n");
-        let xref = pdf.len();
-        pdf.push_str(&format!(
-                "xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
-            ));
+        let pdf = catalog_pdf(escaped);
         let result = db.scan_checked(pdf.as_bytes(), || Ok(())).unwrap();
         if escaped {
             assert!(
@@ -559,32 +571,42 @@ fn verified_archives_coexist_with_local_sources() {
     assert!(Generation::load(&f.config).is_err());
 }
 
-#[test]
-#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1 and BARNACLE_CVD_DIR"]
-fn stock_verified_archive_logical_controls() -> io::Result<()> {
+fn start_verified_stock(f: &Fixture, options: &str) -> io::Result<(stock::Daemon, PathBuf)> {
     let package = std::process::Command::new("dpkg-query")
         .args(["-W", "-f=${Version}", "clamav-daemon"])
         .output()?;
     assert!(package.status.success());
     assert_eq!(package.stdout, b"1.4.3+dfsg-1");
-    let f = mixed_fixture(&b"warehouse receipt\n".repeat(96));
     let socket = f.root.path().join("socket");
     let config = f.root.path().join("clamd.conf");
     fs::write(
         &config,
         format!(
-            "Foreground yes\nDatabaseDirectory {}\nLocalSocket {}\nTemporaryDirectory {}\nSelfCheck 0\nMaxScanSize {}\nAlertExceedsMax yes\nDetectPUA no\nBytecode yes\nDisableCache no\n",
+            "Foreground yes\nDatabaseDirectory {}\nLocalSocket {}\nTemporaryDirectory {}\nSelfCheck 0\nDetectPUA no\n{options}",
             f.config.database_directory.display(),
             socket.display(),
             f.config.temporary_directory.display(),
-            f.config.objects.max_scan_size,
         ),
     )?;
-    let _daemon = stock::Daemon::start(Path::new("/usr/sbin/clamd"), &config, &socket)?;
+    let daemon = stock::Daemon::start(Path::new("/usr/sbin/clamd"), &config, &socket)?;
     assert_eq!(
         stock::unix_request(&socket, b"zVERSION\0")?,
         "ClamAV 1.4.3/28187/Wed Nov 18 06:28:39 2026\0"
     );
+    Ok((daemon, socket))
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1 and BARNACLE_CVD_DIR"]
+fn stock_verified_archive_logical_controls() -> io::Result<()> {
+    let f = mixed_fixture(&b"warehouse receipt\n".repeat(96));
+    let (_daemon, socket) = start_verified_stock(
+        &f,
+        &format!(
+            "MaxScanSize {}\nAlertExceedsMax yes\nBytecode yes\nDisableCache no\n",
+            f.config.objects.max_scan_size
+        ),
+    )?;
     for (case, (payload, expected)) in mixed_logical_cases().into_iter().enumerate() {
         let reply = stock::unix_request(&socket, &stock::stream_frame(&payload)?)?;
         let expected = match expected {
@@ -592,6 +614,88 @@ fn stock_verified_archive_logical_controls() -> io::Result<()> {
             None => "stream: OK\0".into(),
         };
         assert_eq!(reply, expected, "logical fixture {case}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1 and BARNACLE_CVD_DIR"]
+fn stock_verified_archive_heuristic_precedence() -> io::Result<()> {
+    const ALERT: &str = "Heuristics.PDF.ObfuscatedNameObject";
+    const RECEIPT: &str = "Profile.Receipt.UNOFFICIAL";
+    let receipt = b"ordinary quarterly stationery receipt";
+    let ordinary = catalog_pdf(false);
+    let escaped = catalog_pdf(true);
+    let nested = zip::zip(&[("catalog.pdf", escaped.as_bytes())], true, false, false)?;
+    let siblings = zip::zip(
+        &[
+            ("catalog.pdf", escaped.as_bytes()),
+            ("receipt.txt", receipt),
+        ],
+        true,
+        false,
+        false,
+    )?;
+    let mut f = verified_fixture();
+    f.write("receipt.hdb", rule(receipt, "Profile.Receipt"));
+    f.config.disable_cache = true;
+    let yes_no = |enabled| if enabled { "yes" } else { "no" };
+    for (bytecode, alerts, immediate) in [
+        (true, true, false),
+        (false, true, false),
+        (true, true, true),
+        (true, false, false),
+    ] {
+        let options = format!(
+            "DisableCache yes\nBytecode {}\nBytecodeUnsigned no\nBytecodeMode ForceInterpreter\nHeuristicAlerts {}\nHeuristicScanPrecedence {}\n",
+            yes_no(bytecode),
+            yes_no(alerts),
+            yes_no(immediate)
+        );
+        let cases = [
+            ("ordinary", ordinary.as_bytes(), None),
+            ("escaped", escaped.as_bytes(), alerts.then_some(ALERT)),
+            ("nested", nested.as_slice(), alerts.then_some(ALERT)),
+            (
+                "siblings",
+                siblings.as_slice(),
+                Some(if alerts && immediate { ALERT } else { RECEIPT }),
+            ),
+            ("receipt", receipt.as_slice(), Some(RECEIPT)),
+        ];
+        {
+            let (_daemon, socket) = start_verified_stock(&f, &options)?;
+            for (label, payload, expected) in cases {
+                let expected = expected.map_or_else(
+                    || "stream: OK\0".to_owned(),
+                    |name| format!("stream: {name} FOUND\0"),
+                );
+                assert_eq!(
+                    stock::unix_request(&socket, &stock::stream_frame(payload)?)?,
+                    expected,
+                    "stock {label}: {options}"
+                );
+            }
+        }
+        f.config.bytecode = bytecode;
+        f.config.objects.heuristic_alerts = alerts;
+        f.config.objects.heuristic_scan_precedence = immediate;
+        let mut db = Generation::load(&f.config)?;
+        assert!(matches!(
+            db.scan_checked(escaped.as_bytes(), || Ok(()))?,
+            ScanResult::Incomplete
+        ));
+        // Qualify the matcher pipeline without enabling production scans of the official feed.
+        db.partial_only = false;
+        db.needs_hashes = db.has_hash_rules;
+        for (label, payload, expected) in cases {
+            let actual = match db.scan_checked(payload, || Ok(()))? {
+                ScanResult::Found(hit) => Some(hit.name),
+                ScanResult::Incomplete => None,
+                ScanResult::Skipped => panic!("heuristic control {label} skipped"),
+            };
+            assert_eq!(actual.as_deref(), expected, "Barnacle {label}: {options}");
+        }
     }
     Ok(())
 }

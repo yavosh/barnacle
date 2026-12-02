@@ -198,6 +198,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(usize, [u8; 64])> {
             [59, 52, 124, 129][usize::from((opcode - 0x40) >> 3)]
         }
         0x60 => 125 + u16::from(record[2]), // PUSHAD, PUSHA
+        // Stock increments the opcode ID for the word-sized POPAD form.
+        0x61 => 130 + u16::from(record[2]),
         0x68 | 0x6a => {
             args[0] = input.immediate(if opcode == 0x68 { wide } else { 0 }, false)?;
             124
@@ -252,12 +254,26 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(usize, [u8; 64])> {
                 _ => 109,           // MOV
             }
         }
+        0x8f => {
+            let (extension, rm) = input.modrm(wide, address16)?;
+            if extension != 0 {
+                return Err(Error::Invalid);
+            }
+            args[0] = rm;
+            129 // POP
+        }
         0x90 => 117,
         0x91..=0x97 => {
             args[0] = register(opcode & 7, wide);
             args[1] = register(0, wide);
             193
         }
+        0x98 => 20 + u16::from(record[2]),  // CWDE, CBW
+        0x99 => 18 + u16::from(record[2]),  // CDQ, CWD
+        0x9c => 127 + u16::from(record[2]), // PUSHFD, PUSHF
+        0x9d => 131 + u16::from(record[2]), // POPFD, POPF
+        0x9e => 145,                        // SAHF
+        0x9f => 87,                         // LAHF
         0xa0..=0xa3 => {
             let memory = usize::from(opcode < 0xa2);
             args[1 - memory] = register(0, size);
@@ -314,6 +330,11 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(usize, [u8; 64])> {
             args[1] = input.immediate(size, false)?;
             109
         }
+        0xc8 => {
+            args[0] = input.immediate(1, false)?;
+            args[1] = input.immediate(0, false)?;
+            54 // ENTER
+        }
         0xc9 => 94,
         0xe8 | 0xe9 | 0xeb => {
             args[0] = input.immediate(if opcode == 0xeb { 0 } else { wide }, true)?;
@@ -323,6 +344,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(usize, [u8; 64])> {
         0xf0 => 98,
         0xf2 => 139,
         0xf3 => 138,
+        0xf5 => 26, // CMC
         0xf6 | 0xf7 => {
             let (extension, rm) = input.modrm(size, address16)?;
             args[0] = rm;

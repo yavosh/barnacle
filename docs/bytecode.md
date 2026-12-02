@@ -103,10 +103,13 @@ The paired controls verify the architecture value on Debian arm64 and the destin
 Reads from copied fields that Barnacle does not model return an explicit unsupported error.
 The `disasm_x86` host call decodes supported legacy 32-bit instructions at the current cursor.
 The return value is the next absolute offset. The cursor stays in place.
-Comparison with pinned stock covered 6,384 instruction records, including operand metadata and result length.
+An earlier comparison with pinned stock covered 6,384 instruction records, including operand metadata and result length.
 One verified module checks for `PUSHAD`. Paired daemon tests check the complete records and next offsets for `PUSHAD` and `PUSHA`.
 Another verified module checks for `BSWAP`. Tests cover all eight registers and confirm that the operand-size prefix preserves the 32-bit register.
 One verified module checks for `PUSH` with a 32-bit memory operand. Tests cover the `FF /6` memory and register forms.
+Paired daemon tests also cover `POPAD`, `POP`, `PUSHF`, `POPF`, sign-extension instructions, `SAHF`, `LAHF`, `ENTER`, and `CMC`.
+Stock increments the opcode ID for word-sized forms of operand-less instructions such as `POPAD`.
+The tests verify operand-size and address-size prefixes, both `ENTER` immediates, and register and memory `POP` operands.
 Paired daemon tests cover invalid instructions, EOF, and which result bytes change on failure.
 Unmodeled encodings return an explicit unsupported error. These include x87, indirect calls and jumps, and several two-byte groups.
 Programs that use first offsets currently require indexed pattern subsignatures.
@@ -258,6 +261,25 @@ Signed profiles use `BytecodeUnsigned no`; local profiles use `BytecodeUnsigned 
 BARNACLE_CVD_DIR=/path/to/snapshot cargo test --locked --test bytecode_reference stock_and_barnacle_run_verified_pdf_modules -- --ignored
 ```
 
+A separate verified-generation test compares the same benign PDF and ZIP controls with stock.
+The test uses all three pinned archives, one local receipt hash, Debian arm64 clamd `1.4.3+dfsg-1`, and `DisableCache yes`.
+It runs the Barnacle matcher pipeline behind the existing test-only override. Production official-feed scans remain incomplete.
+
+| Options | Escaped-name catalog, raw or nested | ZIP with a later receipt hash finding |
+| --- | --- | --- |
+| Bytecode enabled, default heuristic precedence | `Heuristics.PDF.ObfuscatedNameObject` | `Profile.Receipt.UNOFFICIAL` |
+| Bytecode disabled, default heuristic precedence | Same heuristic | Same receipt finding |
+| Immediate heuristic precedence | Same heuristic | `Heuristics.PDF.ObfuscatedNameObject` |
+| Heuristic alerts disabled | No finding | `Profile.Receipt.UNOFFICIAL` |
+
+Both engines report the receipt hash on the receipt alone.
+Stock reports OK on the ordinary catalog and other no-finding controls. Barnacle reports incomplete.
+The bytecode-enabled profiles use `ForceInterpreter` and disallow unsigned bytecode.
+
+```sh
+BARNACLE_CVD_DIR="$snapshot_dir" cargo test --release --locked --bin barnacle stock_verified_archive_heuristic_precedence -- --ignored
+```
+
 The reference enables `HeuristicAlerts` and disables `HeuristicScanPrecedence`.
 Default precedence lets later detections win over a deferred heuristic finding.
 Use the effective daemon options and engine module flags together to determine which detectors run.
@@ -274,12 +296,17 @@ Use the effective daemon options and engine module flags together to determine w
 | RIFF animated cursors | Payload-free header controls cover both byte orders, groups, padding, options, and body/hash priority. [RIFF tests](../tests/object_riff.rs) |
 | XZ dictionary limit | A final decoder memory refusal reports `Heuristics.XZ.DicSizeLimit` and discards the decoded prefix. The stock test forces a refusal on an ordinary receipt. |
 | URL phishing checks | Verified URL rule loading and detection are tracked in [issue #10](https://github.com/yavosh/barnacle/issues/10). |
+| Legacy JPEG heuristic (`Heuristics.Exploit.W32.MS04-028`) | Exact stock alert semantics remain unqualified. |
+| ZIP overlapping-file heuristic (`Heuristics.Zip.OverlappingFiles`) | Exact stock alert and precedence behavior remain unqualified. |
+| YC unpacker bounds check (`Heuristics.BoundsCheck`) | The remaining PE unpackers are tracked in [issue #26](https://github.com/yavosh/barnacle/issues/26). |
 
 When Parite and Magistr both match, pinned stock can report either name with default settings.
 Barnacle consistently reports Magistr in that case. Immediate heuristic precedence reports Parite in both scanners.
 [Pinned alert selection](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav_rust/src/evidence.rs#L116-L119)
 
-The pinned profile disables the encrypted-document, partition-intersection, and scan-limit alerts.
+The pinned profile disables encrypted-document and encrypted-archive alerts, partition-intersection alerts, and scan-limit alerts.
+It also disables structured-data detection, broken media and executable alerts, macro alerts, and optional phishing SSL and cloaking alerts.
+Barnacle does not claim complete parity for these options.
 Separate opt-in fixtures verify encrypted PDF and partition-intersection precedence against stock.
 [PDF alert tests](../tests/object_pdf_security.rs) · [Partition alert tests](../tests/object_partition.rs)
 

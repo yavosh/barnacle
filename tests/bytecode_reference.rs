@@ -438,6 +438,56 @@ fn compare_disasm_records(executable: &Path, miss: &str) -> io::Result<()> {
     };
     add(&[0x60], 1, record([125, 0, 0, 0, 0], [&[]; 3]), true);
     add(&[0x66, 0x60], 2, record([126, 0, 1, 0, 0], [&[]; 3]), true);
+    // Stock adds one to the opcode ID for word-sized operand-less instructions.
+    for (opcode, id) in [
+        (0x61, 130),
+        (0x98, 20),
+        (0x99, 18),
+        (0x9c, 127),
+        (0x9d, 131),
+    ] {
+        add(&[opcode], 1, record([id, 0, 0, 0, 0], [&[]; 3]), true);
+        add(
+            &[0x66, opcode],
+            2,
+            record([id + 1, 0, 1, 0, 0], [&[]; 3]),
+            true,
+        );
+    }
+    for (opcode, id) in [(0x9e, 145), (0x9f, 87), (0xf5, 26)] {
+        add(&[opcode], 1, record([id, 0, 0, 0, 0], [&[]; 3]), true);
+        add(&[0x66, opcode], 2, record([id, 0, 1, 0, 0], [&[]; 3]), true);
+    }
+    add(
+        &[0xc8, 16, 0, 0],
+        4,
+        record([54, 0, 0, 0, 0], [&[1, 1, 16], &[1, 0], &[]]),
+        true,
+    );
+    add(
+        &[0x66, 0xc8, 32, 0, 1],
+        5,
+        record([54, 0, 1, 0, 0], [&[1, 1, 32], &[1, 0, 1], &[]]),
+        true,
+    );
+    add(
+        &[0x8f, 0xc1],
+        2,
+        record([129, 0, 0, 0, 0], [&[3, 1], &[], &[]]),
+        true,
+    );
+    add(
+        &[0x8f, 0x43, 4],
+        3,
+        record([129, 0, 0, 0, 0], [&[4, 2, 3, 54, 1, 0, 4], &[], &[]]),
+        true,
+    );
+    add(
+        &[0x67, 0x66, 0x8f, 0x40, 4],
+        5,
+        record([129, 0, 1, 1, 0], [&[4, 1, 11, 14, 1, 0, 4], &[], &[]]),
+        true,
+    );
     add(
         &[0xff, 0x30],
         2,
@@ -561,6 +611,9 @@ fn compare_disasm_records(executable: &Path, miss: &str) -> io::Result<()> {
     add(&[0xb8], 0, failure, true);
     add(&[0xc1, 0xe0], 0, failure, true);
     add(&[0xa1], 0, failure, true);
+    add(&[0xc8, 16, 0], 0, failure, true);
+    add(&[0x8f], 0, failure, true);
+    add(&[0x8f, 0xc8], 0, failure, true);
     failure[63] = 1;
     add(&[0xb8], 0, failure, false);
     let cases = cases
