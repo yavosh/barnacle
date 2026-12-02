@@ -57,6 +57,14 @@ enum Program {
     },
 }
 
+/// Qualify a presence-only expression without occurrence counts or leaf modifiers.
+pub(crate) fn valid_simple_logic(input: &str, children: usize) -> bool {
+    input
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'&' | b'|' | b'(' | b')'))
+        && Expression::parse(input, children).is_ok()
+}
+
 impl Expression {
     pub(super) fn parse(input: &str, children: usize) -> io::Result<Self> {
         Self::compile(input, children, true)

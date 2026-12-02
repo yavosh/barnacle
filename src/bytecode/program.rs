@@ -64,14 +64,23 @@ fn unsupported(feature: &str) -> io::Error {
 }
 
 fn simple_pdf_trigger(trigger: &str) -> bool {
-    let fields: Vec<_> = trigger.splitn(5, ';').collect();
-    matches!(
-        fields.as_slice(),
-        [_, "Target:0" | "Target:10", "0", literal]
-            if literal.len() >= 4
+    let fields: Vec<_> = trigger.splitn(68, ';').collect();
+    let [_, "Target:0" | "Target:10", expression, literals @ ..] = fields.as_slice() else {
+        return false;
+    };
+    if !(1..=64).contains(&literals.len())
+        || !literals.iter().all(|literal| {
+            literal.len() >= 4
                 && literal.len().is_multiple_of(2)
                 && literal.bytes().all(|byte| byte.is_ascii_hexdigit())
-    )
+        })
+    {
+        return false;
+    }
+    if literals.len() == 1 {
+        return *expression == "0";
+    }
+    crate::body::valid_simple_logic(expression, literals.len())
 }
 
 impl Program {

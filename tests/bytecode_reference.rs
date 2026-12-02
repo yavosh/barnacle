@@ -1461,6 +1461,199 @@ fn stock_conditional_pdf_hooks() -> io::Result<()> {
     compare_conditional_pdf_hooks(Path::new("/usr/sbin/clamd"), STOCK_MISS)
 }
 
+fn compare_compound_pdf_hooks(executable: &Path, miss: &str) -> io::Result<()> {
+    const MARKERS: [&str; 3] = ["Receipt blue", "Quantity four", "Region north"];
+    const OTHER: [&str; 3] = ["Receipt gray", "Quantity five", "Region south"];
+    let documents: Vec<_> = (0..8u8)
+        .map(|mask| {
+            let label = (0..3)
+                .map(|i| {
+                    if mask & (1 << i) != 0 {
+                        MARKERS[i]
+                    } else {
+                        OTHER[i]
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            receipt_pdf_with_label(false, Some(&label))
+        })
+        .collect();
+    let (_, first, size) = documents[0];
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let make_hook = |target, expression, count, phase, title, name| {
+        let (offset, len, first_byte) = match phase {
+            4 => (None, 0, b'%'),
+            2 => (Some(first), 0, b'R'),
+            _ => (Some(first), size, b'%'),
+        };
+        let literals = MARKERS[..count]
+            .iter()
+            .map(|marker| hex(marker.as_bytes()))
+            .collect::<Vec<_>>()
+            .join(";");
+        scalar::pdf_hook_named(
+            scalar::PdfProbe {
+                phase,
+                flags: 0,
+                first_offset: offset,
+                first_size: len,
+                first_byte,
+                stop_pdf: false,
+            },
+            name,
+        )
+        .replacen(
+            "Local.Receipt.PdfHook",
+            &format!("{title}.{{}};Target:{target};{expression};{literals}"),
+            1,
+        )
+    };
+    let options = "BytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n";
+    type TruthTest = fn(u8) -> bool;
+    let expressions: [(&str, usize, TruthTest); 6] = [
+        ("0&1", 2, |mask| mask & 3 == 3),
+        ("0|1", 2, |mask| mask & 3 != 0),
+        ("0&1&2", 3, |mask| mask == 7),
+        ("0|1|2", 3, |mask| mask != 0),
+        ("0&(1|2)", 3, |mask| mask & 1 != 0 && mask & 6 != 0),
+        ("(0|1)&2", 3, |mask| mask & 3 != 0 && mask & 4 != 0),
+    ];
+    for target in [0, 10] {
+        for (expression, count, accepts) in expressions {
+            let hook = make_hook(target, expression, count, 4, "Local.Compound", scalar::NAME);
+            let cases: Vec<_> = documents
+                .iter()
+                .enumerate()
+                .map(|(mask, (pdf, _, _))| (pdf.as_slice(), accepts(mask as u8)))
+                .collect();
+            run_program(executable, &hook, options, &cases, miss).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("target {target}, expression {expression}: {e}"),
+                )
+            })?;
+        }
+    }
+
+    let pdf = |mask: usize| documents[mask].0.as_slice();
+    let split = zip::zip(
+        &[("blue.pdf", pdf(1)), ("four.pdf", pdf(2))],
+        false,
+        false,
+        false,
+    )?;
+    let sibling = zip::zip(
+        &[("label.txt", MARKERS[0].as_bytes()), ("four.pdf", pdf(2))],
+        false,
+        false,
+        false,
+    )?;
+    let nested = zip::zip(&[("receipt.pdf", pdf(3))], true, false, false)?;
+    let plain = format!("{} {}", MARKERS[0], MARKERS[1]);
+    for target in [0, 10] {
+        for phase in [4, 2] {
+            let hook = make_hook(target, "0&1", 2, phase, "Local.Compound", scalar::NAME);
+            run_program(
+                executable,
+                &hook,
+                options,
+                &[
+                    (pdf(3), true),
+                    (pdf(1), false),
+                    (&split, false),
+                    (&sibling, false),
+                    (&nested, true),
+                    (plain.as_bytes(), false),
+                ],
+                miss,
+            )?;
+        }
+    }
+
+    // Hook execution follows database order, not the target-specific prefilter order.
+    let first_hook = make_hook(0, "0&1", 2, 4, "Local.Compound.First", scalar::NAME);
+    let second_hook = make_hook(
+        10,
+        "0|1",
+        2,
+        4,
+        "Local.Compound.Second",
+        "Local.Bytecode.Invoice",
+    );
+    let root = tempfile::tempdir_in("/tmp")?;
+    let db = root.path().join("db");
+    fs::create_dir(&db)?;
+    fs::write(db.join("first.cbc"), &first_hook)?;
+    fs::write(db.join("second.cbc"), &second_hook)?;
+    let (_daemon, socket) = start(root.path(), executable, options)?;
+    for (mask, expected) in [
+        (3, "stream: Local.Bytecode.Receipt FOUND\0"),
+        (1, "stream: Local.Bytecode.Invoice FOUND\0"),
+        (0, miss),
+    ] {
+        assert_eq!(
+            unix_request(&socket, &stream_frame(pdf(mask))?)?,
+            expected,
+            "hook load order"
+        );
+    }
+
+    let hash = |bytes: &[u8], name: &str| {
+        format!("{}:{}:{name}\n", hex(&md5::Md5::digest(bytes)), bytes.len())
+    };
+    let raw_hash = hash(pdf(3), "Receipt.RawHash");
+    let raw_body = format!("Receipt.RawBody:10:*:{}\n", hex(MARKERS[0].as_bytes()));
+    let child_hash = hash(PDF_ATTACHMENT, "Receipt.Child")
+        + &hash(&[PDF_ATTACHMENT, b"\n"].concat(), "Receipt.Child");
+    let post_hook = make_hook(10, "0&1", 2, 2, "Local.Compound", scalar::NAME);
+    for (hook, filename, rules, expected) in [
+        (
+            &first_hook,
+            "receipt.hdb",
+            raw_hash.as_str(),
+            "stream: Receipt.RawHash.UNOFFICIAL FOUND\0",
+        ),
+        (
+            &first_hook,
+            "receipt.ndb",
+            raw_body.as_str(),
+            "stream: Receipt.RawBody.UNOFFICIAL FOUND\0",
+        ),
+        (
+            &post_hook,
+            "receipt.hdb",
+            child_hash.as_str(),
+            "stream: Receipt.Child.UNOFFICIAL FOUND\0",
+        ),
+    ] {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let db = root.path().join("db");
+        fs::create_dir(&db)?;
+        fs::write(db.join(CBC), hook)?;
+        fs::write(db.join(filename), rules)?;
+        let (_daemon, socket) = start(root.path(), executable, options)?;
+        assert_eq!(
+            unix_request(&socket, &stream_frame(pdf(3))?)?,
+            expected,
+            "compound precedence"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn barnacle_compound_pdf_hooks() -> io::Result<()> {
+    compare_compound_pdf_hooks(Path::new(env!("CARGO_BIN_EXE_barnacle")), PARTIAL_MISS)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd"]
+fn stock_compound_pdf_hooks() -> io::Result<()> {
+    verify_stock()?;
+    compare_compound_pdf_hooks(Path::new("/usr/sbin/clamd"), STOCK_MISS)
+}
+
 fn compare_matchicon(executable: &Path, miss: &str) -> io::Result<()> {
     use pe_icons::{Drawing::*, image};
     let with_entry = |drawings: &[pe_icons::Drawing]| {
