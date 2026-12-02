@@ -1340,6 +1340,103 @@ pub fn frame_pointer_integers() -> String {
     )
 }
 
+/// Store and read the four ordinary integer fields of a local receipt record.
+pub fn receipt_record(packed: bool) -> String {
+    let mut globals = name_globals(0, 5, 71);
+    let mut expected = vec![b'P'];
+    expected.extend_from_slice(&42u16.to_le_bytes());
+    expected.extend_from_slice(&2026u32.to_le_bytes());
+    expected.extend_from_slice(&123456789u64.to_le_bytes());
+    global_array(&mut globals, 74, &expected);
+    global_pointer(&mut globals, 65, 3, 0);
+    let field = |ty, dest, index| op(ty, dest, 36, &[number(73), number(1), immediate(index, 4)]);
+    let eq = |width, dest, lhs, value| {
+        op(
+            1,
+            dest,
+            21,
+            &[number(width), number(lhs), immediate(value, width / 8)],
+        )
+    };
+    image(
+        RECEIPT_TRIGGER,
+        &[
+            callable(&[32, 65, 32]),
+            callable(&[32, 32]),
+            array(NAME.len() + 1, 8),
+            fixed(if packed { 2 } else { 3 }, 1)
+                + &number(4)
+                + &number(8)
+                + &number(16)
+                + &number(32)
+                + &number(64),
+            fixed(5, 1) + &number(72),
+            array(expected.len(), 8),
+        ],
+        &[(SET_NAME, 69, "setvirusname"), (BYTE_AT, 70, "file_byteat")],
+        globals,
+        &[
+            32,
+            ADDRESSABLE | 72,
+            65,
+            66,
+            67,
+            68,
+            8,
+            8,
+            16,
+            32,
+            64,
+            32,
+            64,
+            1,
+            1,
+            32,
+        ],
+        &[
+            vec![
+                call(0, BYTE_AT, &[immediate(7, 4)]),
+                op(8, 6, 14, &[number(0)]),
+                field(65, 2, 0),
+                field(66, 3, 1),
+                field(67, 4, 2),
+                field(68, 5, 3),
+                op(8, 0, 38, &[number(6), number(2)]),
+                op(16, 0, 38, &[immediate(42, 2), number(3)]),
+                op(32, 0, 38, &[immediate(2026, 4), number(4)]),
+                op(64, 0, 38, &[immediate(123456789, 8), number(5)]),
+                op(8, 7, 39, &[number(2)]),
+                op(16, 8, 39, &[number(3)]),
+                op(32, 9, 39, &[number(4)]),
+                op(64, 10, 39, &[number(5)]),
+                eq(8, 13, 7, u64::from(b'P')),
+                eq(16, 14, 8, 42),
+                op(1, 13, 11, &[number(13), number(14)]),
+                eq(32, 14, 9, 2026),
+                op(1, 13, 11, &[number(13), number(14)]),
+                eq(64, 14, 10, 123456789),
+                op(1, 13, 11, &[number(13), number(14)]),
+                // The initialized record occupies the sum of its field sizes.
+                op(
+                    32,
+                    11,
+                    43,
+                    &[number(1), pointer(4), immediate(expected.len() as u64, 4)],
+                ),
+                eq(32, 14, 11, 0),
+                op(1, 13, 11, &[number(13), number(14)]),
+                // Pinned stock aligns both structure kinds to eight in the frame.
+                op(64, 12, 50, &[number(2)]),
+                eq(64, 14, 12, 0xffff_ffff_0000_0008),
+                op(1, 13, 11, &[number(13), number(14)]),
+                branch(13, 1, 2),
+            ],
+            vec![report(15), ret()],
+            vec![ret()],
+        ],
+    )
+}
+
 pub fn heap_pointer_integers() -> String {
     let cast = |dest, src| op(64, dest, 50, &[number(src)]);
     let eq = |dest, lhs, rhs| op(1, dest, 21, &[number(64), number(lhs), rhs]);
