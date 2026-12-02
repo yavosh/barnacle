@@ -61,6 +61,8 @@ pub(super) struct Config {
     pub user: Option<String>,
     pub pid_file: Option<PathBuf>,
     pub log_file: Option<PathBuf>,
+    pub log_syslog: bool,
+    pub log_facility: String,
     pub log_unlock: bool,
     pub log_time: bool,
     pub log_max_size: u64,
@@ -119,6 +121,8 @@ impl Default for Config {
             user: None,
             pid_file: None,
             log_file: None,
+            log_syslog: false,
+            log_facility: "LOG_LOCAL6".into(),
             log_unlock: false,
             log_time: false,
             log_max_size: 1 << 20,
@@ -269,6 +273,8 @@ impl Config {
             "User" => self.user = Some(value.into()),
             "PidFile" => self.pid_file = Some(value.into()),
             "LogFile" => self.log_file = Some(value.into()),
+            "LogSyslog" => self.log_syslog = boolean(value)?,
+            "LogFacility" => self.log_facility = value.into(),
             "LogFileUnlock" => self.log_unlock = boolean(value)?,
             "LogFileMaxSize" => self.log_max_size = size(value)?,
             "LogRotate" => self.log_rotate = boolean(value)?,
@@ -280,12 +286,8 @@ impl Config {
             "OnAccessMaxFileSize" => {
                 size(value)?;
             }
-            "PreludeAnalyzerName" | "LogFacility" => {}
-            "PreludeEnable"
-            | "LogSyslog"
-            | "ExitOnOOM"
-            | "LeaveTemporaryFiles"
-            | "GenerateMetadataJson" => {
+            "PreludeAnalyzerName" => {}
+            "PreludeEnable" | "ExitOnOOM" | "LeaveTemporaryFiles" | "GenerateMetadataJson" => {
                 if boolean(value)? {
                     return Err(invalid(format!("unsupported option {key}")));
                 }
@@ -306,6 +308,37 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn syslog_facility(&self) -> io::Result<Option<nix::libc::c_int>> {
+        use nix::libc::*;
+        if !self.log_syslog {
+            return Ok(None);
+        }
+        let facility = match self.log_facility.as_str() {
+            "LOG_AUTH" => LOG_AUTH,
+            "LOG_AUTHPRIV" => LOG_AUTHPRIV,
+            "LOG_CRON" => LOG_CRON,
+            "LOG_DAEMON" => LOG_DAEMON,
+            "LOG_FTP" => LOG_FTP,
+            "LOG_KERN" => LOG_KERN,
+            "LOG_LPR" => LOG_LPR,
+            "LOG_MAIL" => LOG_MAIL,
+            "LOG_NEWS" => LOG_NEWS,
+            "LOG_SYSLOG" => LOG_SYSLOG,
+            "LOG_USER" => LOG_USER,
+            "LOG_UUCP" => LOG_UUCP,
+            "LOG_LOCAL0" => LOG_LOCAL0,
+            "LOG_LOCAL1" => LOG_LOCAL1,
+            "LOG_LOCAL2" => LOG_LOCAL2,
+            "LOG_LOCAL3" => LOG_LOCAL3,
+            "LOG_LOCAL4" => LOG_LOCAL4,
+            "LOG_LOCAL5" => LOG_LOCAL5,
+            "LOG_LOCAL6" => LOG_LOCAL6,
+            "LOG_LOCAL7" => LOG_LOCAL7,
+            _ => return Err(invalid("LogFacility: no such facility")),
+        };
+        Ok(Some(facility))
     }
 
     fn read(path: &Path, overrides: Vec<(&'static str, String)>) -> io::Result<Self> {
@@ -346,6 +379,9 @@ impl Config {
                 .map_err(|e| invalid(format!("{}:{}: {key}: {e}", path.display(), i + 1)))?;
         }
         config.pua_policy()?;
+        config
+            .syslog_facility()
+            .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
         if config.max_threads == 0 || config.backlog <= 0 {
             return Err(invalid(
                 "MaxThreads and MaxConnectionQueueLength must be positive",
@@ -446,6 +482,26 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn syslog_facility_is_validated_only_when_enabled() -> io::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        for (text, expected) in [
+            ("LogSyslog yes", Some(nix::libc::LOG_LOCAL6)),
+            (
+                "LogFacility LOG_LOCAL3\nLogSyslog yes",
+                Some(nix::libc::LOG_LOCAL3),
+            ),
+            ("LogFacility invalid\nLogSyslog no", None),
+        ] {
+            fs::write(file.path(), text)?;
+            let config = Config::read(file.path(), Vec::new())?;
+            assert_eq!(config.syslog_facility()?, expected);
+        }
+        fs::write(file.path(), "LogFacility log_local3\nLogSyslog yes")?;
+        assert!(Config::read(file.path(), Vec::new()).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn adjusts_queue_to_the_scan_and_descriptor_budget() {
         assert_eq!(queue_limit(1, 17, 1, 1024), 2);
         assert_eq!(queue_limit(10, 17, 5, 1024), 20);
@@ -494,7 +550,6 @@ mod tests {
             "IncludePUA Alpha\nExcludePUA Beta\nDetectPUA yes",
             "MaxQueue -1",
             "LocalSocketMode 688",
-            "LogSyslog yes",
             "AlertEncrypted yes",
             "AlertEncryptedArchive yes",
             "VirusEvent touch %v",
