@@ -94,6 +94,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | Self-protection patterns, `.sdb` | none | Eligible local SDB records select the generation's early raw scan. Paired controls cover ordinary ZIP and HTML. Other parser interactions remain unqualified. [Self-protection tests](../tests/self_protection_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Logical patterns, `.ldb` | main, daily | All 312,303 eligible logical records load from the pinned feed. Paired tests cover expressions, metadata, nested objects, and competing matches. [Logical signature coverage](body-patterns.md#local-logical-signatures) |
 | PE section hashes, `.mdb .msb` | main, daily | Local scans check PE32 and PE32+ sections after raw matches and before PE overlay scans and bytecode hooks. The existing `ScanPE` option controls this stage. [Section hash tests](../tests/section_profile.rs) |
+| PE import-table hashes, `.imp` | none | Local named PE32 imports use a separate MD5, SHA-1, and SHA-256 index. Paired controls cover exact sizes, wildcards, and scan precedence. Other import-table forms remain unqualified. [Import hash tests](../tests/import_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Container metadata, `.cdb` | main, daily | Stock loads 120 ZIP rules and 13 RAR rules after ignores. Paired tests cover ZIP header order, member positions, size ranges, and competing findings. [ZIP metadata tests](../tests/container_metadata_profile.rs) |
 | Legacy container metadata, `.zmd .rmd` | none | Local legacy ZIP rules use the same metadata matcher and add exact member CRC checks. Paired tests use ordinary stored ZIPs and ZIPs with data descriptors. [Legacy metadata tests](../tests/container_metadata_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | PE certificates, `.crb` | main, daily | Barnacle loads 22 revocations and eight trust rules from the verified archives. Paired tests cover RSA signatures, certificate chains, revocation, legacy timestamps, tampering, and embedded PE scan scope. [Certificate tests](../tests/authenticode_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
@@ -101,11 +102,11 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | PE icons, `.idb` | daily | Local icon-group rules use PE resources and preserve rule precedence. [PE icon comparisons](../tests/logical_pe_icons.rs) |
 | URL rules, `.pdb .wdb .gdb` | daily has `.pdb .wdb`. `.gdb` is local. | The verified archive supplies 263 monitored hosts, 89 host-pair allow rules, and 96 regex allow rules. Paired mail fixtures also cover local SHA-256 URL hash rules. [Mail URL comparisons](../tests/phishing_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | File type magic, `.ftm` | daily | Barnacle loads 187 fixed file rules, 67 pattern rules, and two partition rules from the verified daily archive. Paired tests cover selected destinations and decoded children. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
-| Dynamic settings, `.cfg` | daily | The pinned archive keeps stock module defaults at functionality level 213. Barnacle supports overrides for ZIP and PDF parsing. [Module settings](#dynamic-module-settings) · [#10](https://github.com/yavosh/barnacle/issues/10) |
+| Dynamic settings, `.cfg` | daily | The pinned archive keeps stock module defaults at functionality level 213. Barnacle supports overrides for ZIP and PDF parsing and PE import hashes. [Module settings](#dynamic-module-settings) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
 | Generation metadata, `.info` | main, daily, bytecode | Authenticate CVD and CLD archives before activation. Paired tests cover startup, rollback, and reload between signed bytecode versions 339 and 19 with bytecode disabled in the historical profile. Paired reloads also cover daily v28187 to v28197 as a CVD and a FreshClam-generated CLD. [Reload verification](benchmarks/database-reload.md) [Update tests](../tests/verified_archive_updates.rs) · [#11](https://github.com/yavosh/barnacle/issues/11) |
 
-The pinned loader also recognizes `.imp .ioc .pwdb .cud` and build-dependent `.yar .yara`.
+The pinned loader also recognizes `.ioc .pwdb .cud` and build-dependent `.yar .yara`.
 The frozen official archives contain none of these members. Track local-format qualification under [#10](https://github.com/yavosh/barnacle/issues/10).
 [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c) · [Signature formats](https://docs.clamav.net/manual/Signatures.html)
 
@@ -119,6 +120,14 @@ Barnacle loads section hashes from the pinned official archives into a separate 
 It skips empty sections and sections larger than 1 GiB, following pinned ClamAV.
 Official-feed scans still return incomplete before matching.
 The section index uses resident memory. Full-daemon memory and throughput qualification remain open.
+
+Import-table rules use hash-first records and allow wildcard sizes without a functionality-level field.
+The PE32 import stage follows section hashes, overlay checks, and the `PE_ALL` hook.
+It precedes native PE heuristics. `ScanPE` and the PE import module setting control it.
+The pinned stock scanner does not reach this stage for PE32+.
+Barnacle hashes bounded ordinary named imports. Active rules with other import-table forms return an incomplete scan.
+Ordinal imports and unqualified library or function names are not supported.
+[PE import hash tests](../tests/import_profile.rs)
 
 ZIP metadata matches use the central and local headers before extraction.
 When stock retries in physical ZIP order, Barnacle checks each local header before scanning its member.
@@ -187,6 +196,7 @@ Unsupported destination types return a database load error.
 Barnacle loads `daily.cfg` from the verified archive and applies eligible local `.cfg` records in database load order.
 All 21 records in the pinned `daily.cvd` expire before functionality level 213, so the engine keeps its defaults.
 The ZIP and PDF switches combine with `ScanArchive` and `ScanPDF`. Disabling a parser still permits raw signatures to match the outer file.
+The PE import-table switch combines with `ScanPE`. Its rules still validate when the switch is disabled.
 Barnacle rejects other effective module changes. A failed reload keeps the preceding generation and its settings.
 
 [Dynamic configuration tests](../tests/dynamic_config_profile.rs) · [Stock module inventory](compatibility/engine-modules.txt) · [ClamAV 1.4.3 configuration loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/dconf.c)

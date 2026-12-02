@@ -3,6 +3,10 @@ use barnacle::body::ObjectContext;
 use md5::{Digest, Md5};
 use sha2::Sha256;
 
+#[path = "../../../tests/common/pe.rs"]
+mod pe;
+#[path = "../../../tests/common/pe_import.rs"]
+mod pe_import;
 #[path = "../../../examples/compat_oracle/daemon.rs"]
 mod stock;
 #[path = "../../../tests/common/zip.rs"]
@@ -918,6 +922,42 @@ fn stock_self_protection_across_generations() -> io::Result<()> {
                 cases,
             )?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+fn stock_import_hashes_across_generations() -> io::Result<()> {
+    const IMPORT: &str = "Profile.Import.UNOFFICIAL";
+    const WHOLE: &str = "Profile.ImportWhole.UNOFFICIAL";
+    let later =
+        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let receipt = pe_import::imported_pe(&[("KERNEL32.dll", &["GetACP"])], false);
+    let other = pe_import::imported_pe(&[("KERNEL32.dll", &["GetOEMCP"])], false);
+    let mut whole = receipt.clone();
+    whole[64..72].copy_from_slice(b"NoteHash");
+    let archive = zip::zip(&[("receipt.exe", &receipt)], true, false, false)?;
+    for (daily, version) in [
+        (None, PINNED_VERSION),
+        (Some(later.as_path()), LATER_VERSION),
+    ] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.write("receipt.imp", rule(b"kernel32.getacp", "Profile.Import"));
+        f.write("receipt.hdb", rule(&whole, "Profile.ImportWhole"));
+        f.config.disable_cache = true;
+        let cases: &[(&[u8], Option<&str>)] = &[
+            (&receipt, Some(IMPORT)),
+            (&archive, Some(IMPORT)),
+            (&whole, Some(WHOLE)),
+            (&other, None),
+        ];
+        compare_verified_controls(
+            &f,
+            version,
+            "DisableCache yes\nBytecode yes\nBytecodeUnsigned no\nHeuristicScanPrecedence no\n",
+            cases,
+        )?;
     }
     Ok(())
 }
