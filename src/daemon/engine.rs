@@ -301,9 +301,9 @@ impl Generation {
                     source.copy_to(&output)?;
                     paths.push((output, false));
                 }
-                "hdb" | "hsb" | "ndb" | "ndu" | "ldb" | "ldu" | "ign" | "ign2" | "fp" | "sfp"
-                | "idb" | "mdb" | "msb" | "cdb" | "ftm" | "pdb" | "wdb" | "gdb" | "crb" | "hdu"
-                | "hsu" | "mdu" | "msu" | "cfg" => {
+                "hdb" | "hsb" | "db" | "ndb" | "ndu" | "ldb" | "ldu" | "ign" | "ign2" | "fp"
+                | "sfp" | "idb" | "mdb" | "msb" | "cdb" | "ftm" | "pdb" | "wdb" | "gdb" | "crb"
+                | "hdu" | "hsu" | "mdu" | "msu" | "cfg" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
@@ -325,7 +325,7 @@ impl Generation {
         let mut icon_paths = Vec::new();
         for (path, official) in &paths {
             let group = match extension(path).as_str() {
-                "ndb" | "ndu" => &mut body_paths,
+                "db" | "ndb" | "ndu" => &mut body_paths,
                 "ldb" | "ldu" | "cbc" => &mut logical_paths,
                 "mdb" | "msb" | "mdu" | "msu" => &mut section_paths,
                 "cdb" => &mut metadata_paths,
