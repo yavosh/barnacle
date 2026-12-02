@@ -234,7 +234,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(usize, [u8; 64])> {
         0x0f => {
             let second = input.byte()?;
             match second {
-                0x40..=0x4f | 0xaf | 0xb6 | 0xb7 | 0xbe | 0xbf => {
+                0x40..=0x4f | 0xaf | 0xb6 | 0xb7 | 0xbc..=0xbf => {
                     let source_size = if matches!(second, 0xb6 | 0xb7 | 0xbe | 0xbf) {
                         second & 1
                     } else {
@@ -246,6 +246,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(usize, [u8; 64])> {
                     match second {
                         0xaf => 58,                         // IMUL
                         0xb6 | 0xb7 => 114,                 // MOVZX
+                        0xbc => 10,                         // BSF
+                        0xbd => 11,                         // BSR
                         0xbe | 0xbf => 113,                 // MOVSX
                         _ => 27 + u16::from(second - 0x40), // CMOVcc
                     }
@@ -253,6 +255,46 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(usize, [u8; 64])> {
                 0x80..=0x8f => {
                     args[0] = input.immediate(wide, true)?;
                     70 + u16::from(second - 0x80)
+                }
+                0x90..=0x9f => {
+                    let (extension, rm) = input.modrm(0, address16)?;
+                    if extension != 0 {
+                        return Err(Error::Unsupported);
+                    }
+                    args[0] = rm;
+                    // Stock records SETNZ with the SETNO opcode ID.
+                    if second == 0x95 {
+                        152
+                    } else {
+                        151 + u16::from(second - 0x90)
+                    }
+                }
+                0xa3 | 0xab | 0xb0 | 0xb1 | 0xb3 | 0xbb | 0xc0 | 0xc1 => {
+                    let size = if matches!(second, 0xb0 | 0xc0) {
+                        0
+                    } else {
+                        wide
+                    };
+                    let (reg, rm) = input.modrm(size, address16)?;
+                    args[0] = rm;
+                    args[1] = register(reg, size);
+                    match second {
+                        0xa3 => 13,        // BT
+                        0xab => 16,        // BTS
+                        0xb3 => 15,        // BTR
+                        0xbb => 14,        // BTC
+                        0xb0 | 0xb1 => 47, // CMPXCHG
+                        _ => 192,          // XADD
+                    }
+                }
+                0xba => {
+                    let (extension, rm) = input.modrm(wide, address16)?;
+                    if extension < 4 {
+                        return Err(Error::Unsupported);
+                    }
+                    args[0] = rm;
+                    args[1] = input.immediate(0, false)?;
+                    [13, 16, 15, 14][usize::from(extension - 4)]
                 }
                 0xa4 | 0xa5 | 0xac | 0xad => {
                     let (reg, rm) = input.modrm(wide, address16)?;

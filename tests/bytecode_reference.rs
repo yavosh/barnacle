@@ -810,6 +810,190 @@ fn stock_x87_disasm_records() -> io::Result<()> {
     compare_x87_disasm_records(Path::new("/usr/sbin/clamd"), STOCK_MISS)
 }
 
+fn compare_data_disasm_records(executable: &Path, miss: &str) -> io::Result<()> {
+    let mut cases = Vec::new();
+    let mut add = |instruction: &[u8], operation: u16, flags: [u8; 2], args: [[u8; 10]; 2]| {
+        let mut receipt = b"receipt".to_vec();
+        receipt.extend((75 + instruction.len() as u32).to_le_bytes());
+        let mut record = [0; 64];
+        record[..2].copy_from_slice(&operation.to_le_bytes());
+        record[2..4].copy_from_slice(&flags);
+        record[5..15].copy_from_slice(&args[0]);
+        record[15..25].copy_from_slice(&args[1]);
+        receipt.extend(record);
+        receipt.extend(instruction);
+        cases.push((receipt, true));
+    };
+    let reg = |id| {
+        let mut record = [0; 10];
+        record[..2].copy_from_slice(&[3, id]);
+        record
+    };
+    let mem = |size, index, base, scale, displacement: u32| {
+        let mut record = [0; 10];
+        record[..5].copy_from_slice(&[4, size, index, base, scale]);
+        record[6..].copy_from_slice(&displacement.to_le_bytes());
+        record
+    };
+    let mut bit = [0; 10];
+    bit[..3].copy_from_slice(&[1, 0, 5]);
+
+    // Bit scans select a destination register and a register or memory source.
+    for (opcode, operation) in [(0xbc, 10), (0xbd, 11)] {
+        add(&[0x0f, opcode, 0xc1], operation, [0; 2], [reg(0), reg(1)]);
+        add(
+            &[0x66, 0x0f, opcode, 0xc1],
+            operation,
+            [1, 0],
+            [reg(8), reg(9)],
+        );
+        add(
+            &[0x0f, opcode, 0x4d, 8],
+            operation,
+            [0; 2],
+            [reg(1), mem(2, 5, 54, 1, 8)],
+        );
+    }
+    add(
+        &[0x0f, 0xbc, 0x44, 0x88, 16],
+        10,
+        [0; 2],
+        [reg(0), mem(2, 1, 0, 4, 16)],
+    );
+
+    // Ordinary bit-index operations with register and immediate indices.
+    for (opcode, extension, operation) in
+        [(0xa3, 4, 13), (0xab, 5, 16), (0xb3, 6, 15), (0xbb, 7, 14)]
+    {
+        add(&[0x0f, opcode, 0xd1], operation, [0; 2], [reg(1), reg(2)]);
+        add(
+            &[0x66, 0x0f, opcode, 0xd1],
+            operation,
+            [1, 0],
+            [reg(9), reg(10)],
+        );
+        add(
+            &[0x0f, opcode, 0x50, 8],
+            operation,
+            [0; 2],
+            [mem(2, 0, 54, 1, 8), reg(2)],
+        );
+        add(
+            &[0x0f, 0xba, 0xc1 | (extension << 3), 5],
+            operation,
+            [0; 2],
+            [reg(1), bit],
+        );
+        add(
+            &[0x66, 0x0f, 0xba, 0xc1 | (extension << 3), 5],
+            operation,
+            [1, 0],
+            [reg(9), bit],
+        );
+        add(
+            &[0x0f, 0xba, 0x45 | (extension << 3), 8, 5],
+            operation,
+            [0; 2],
+            [mem(2, 5, 54, 1, 8), bit],
+        );
+    }
+
+    // SETcc writes a scalar byte; the pinned SETNZ record uses the SETNO ID.
+    for (index, operation) in [
+        151, 152, 153, 154, 155, 152, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        add(
+            &[0x0f, 0x90 + index as u8, 0xc0],
+            operation,
+            [0; 2],
+            [reg(20), [0; 10]],
+        );
+    }
+    add(
+        &[0x0f, 0x94, 0x45, 8],
+        155,
+        [0; 2],
+        [mem(0, 5, 54, 1, 8), [0; 10]],
+    );
+    add(&[0x66, 0x0f, 0x94, 0xc1], 155, [1, 0], [reg(21), [0; 10]]);
+    add(
+        &[0x67, 0x0f, 0x94, 0x40, 8],
+        155,
+        [0, 1],
+        [mem(0, 11, 14, 1, 8), [0; 10]],
+    );
+
+    // Scalar exchange-add and compare-exchange data records.
+    for (byte, wide, operation) in [(0xb0, 0xb1, 47), (0xc0, 0xc1, 192)] {
+        add(&[0x0f, byte, 0xd1], operation, [0; 2], [reg(21), reg(22)]);
+        add(
+            &[0x66, 0x0f, byte, 0xd1],
+            operation,
+            [1, 0],
+            [reg(21), reg(22)],
+        );
+        add(&[0x0f, wide, 0xd1], operation, [0; 2], [reg(1), reg(2)]);
+        add(
+            &[0x66, 0x0f, wide, 0xd1],
+            operation,
+            [1, 0],
+            [reg(9), reg(10)],
+        );
+        add(
+            &[0x0f, byte, 0x50, 8],
+            operation,
+            [0; 2],
+            [mem(0, 0, 54, 1, 8), reg(22)],
+        );
+        add(
+            &[0x0f, wide, 0x50, 8],
+            operation,
+            [0; 2],
+            [mem(2, 0, 54, 1, 8), reg(2)],
+        );
+    }
+
+    let mut failure = [0xa5; 64];
+    failure[35..].fill(0);
+    for instruction in [
+        &[0x0f, 0xbc][..],
+        &[0x0f, 0xba, 0xe1][..],
+        &[0x0f, 0x94, 0x45][..],
+    ] {
+        let mut receipt = b"receipt".to_vec();
+        receipt.extend(u32::MAX.to_le_bytes());
+        receipt.extend(failure);
+        receipt.extend(instruction);
+        cases.push((receipt, true));
+    }
+    let cases = cases
+        .iter()
+        .map(|(data, found)| (data.as_slice(), *found))
+        .collect::<Vec<_>>();
+    run_program(
+        executable,
+        &scalar::disasm_record(),
+        "BytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n",
+        &cases,
+        miss,
+    )
+}
+
+#[test]
+fn barnacle_data_disasm_records() -> io::Result<()> {
+    compare_data_disasm_records(Path::new(env!("CARGO_BIN_EXE_barnacle")), PARTIAL_MISS)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd"]
+fn stock_data_disasm_records() -> io::Result<()> {
+    verify_stock()?;
+    compare_data_disasm_records(Path::new("/usr/sbin/clamd"), STOCK_MISS)
+}
+
 fn compare_frame_pointer_integers(executable: &Path, miss: &str) -> io::Result<()> {
     run_program(
         executable,
