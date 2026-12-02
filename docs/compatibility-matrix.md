@@ -93,6 +93,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | Extended patterns, `.ndb` | main, daily | 101,744 active rules compile. Raw object comparisons cover offsets, ranges, and match counts. [Body signature coverage](body-patterns.md) |
 | Legacy content patterns, `.db` | none | Local `name=pattern` records use the generic body matcher. Paired tests cover literals, bounded gaps, ignored and disabled rows, and competing `.ndb` matches. [Legacy content tests](../tests/legacy_body_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Self-protection patterns, `.sdb` | none | Eligible local SDB records select the generation's early raw scan. Paired controls cover ordinary ZIP and HTML. Other parser interactions remain unqualified. [Self-protection tests](../tests/self_protection_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
+| Local YARA literals, `.yar .yara` | none | Ordinary case-sensitive ASCII literals with simple conditions use the logical matcher. Paired tests cover prefix names, ignores, competing rules, and ZIP members. [YARA tests](../tests/yara_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Logical patterns, `.ldb` | main, daily | All 312,303 eligible logical records load from the pinned feed. Paired tests cover expressions, metadata, nested objects, and competing matches. [Logical signature coverage](body-patterns.md#local-logical-signatures) |
 | PE section hashes, `.mdb .msb` | main, daily | Local scans check PE32 and PE32+ sections after raw matches and before PE overlay scans and bytecode hooks. The existing `ScanPE` option controls this stage. [Section hash tests](../tests/section_profile.rs) |
 | PE import-table hashes, `.imp` | none | Local named PE32 imports use a separate MD5, SHA-1, and SHA-256 index. Paired controls cover exact sizes, wildcards, and scan precedence. Other import-table forms remain unqualified. [Import hash tests](../tests/import_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
@@ -116,7 +117,16 @@ Barnacle bounds local documents at 16 MiB and 64 XML levels.
 It rejects unqualified XML forms, invalid active digests, and archive IOC members.
 It never fetches external XML references.
 
-The pinned loader also recognizes `.pwdb .cud` and build-dependent `.yar .yara`.
+The pinned Debian build supports YARA.
+Barnacle loads local rules with printable ASCII string literals and either named string conditions or `all of them` and `any of them`.
+Named conditions can combine strings with AND and OR and parentheses.
+The loader accepts comments and checks ignores against the original rule identifier.
+It reports findings with the stock `YARA.` prefix.
+The loader bounds each database at 4 MiB, each literal at 4096 bytes, and each rule at 64 strings.
+It rejects other rule syntax, including modifiers, escaped strings, metadata, includes, imports, and archive members.
+This subset does not implement a general YARA interpreter.
+
+The pinned loader also recognizes `.pwdb .cud`.
 The frozen official archives contain none of these members. Track local-format qualification under [#10](https://github.com/yavosh/barnacle/issues/10).
 [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c) · [Signature formats](https://docs.clamav.net/manual/Signatures.html)
 

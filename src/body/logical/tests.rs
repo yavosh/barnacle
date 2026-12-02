@@ -144,3 +144,46 @@ fn invalid_or_unsupported_active_rules_have_located_errors() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn yara_unqualified_conditions_and_duplicate_names_reject_loading() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("receipt.yara");
+    let second = dir.path().join("other.yar");
+    let load = |paths: &[(&Path, bool)]| {
+        LogicalIndex::load_with(paths, 213, &IgnoreSet::default(), |p| File::open(p))
+    };
+    std::fs::write(
+        &path,
+        r#"rule Receipt { strings: $a = "Receipt for paper" condition: filesize > 16 and $a }"#,
+    )?;
+    let error = load(&[(&path, false)]).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert!(error.to_string().contains("receipt.yara"));
+    let literal = r#"rule Receipt { strings: $a = "Receipt for paper" condition: $a }"#;
+    std::fs::write(&path, literal)?;
+    std::fs::write(&second, literal)?;
+    assert_eq!(load(&[(&path, false)])?.rule_count(), 1);
+    let error = load(&[(&path, false), (&second, false)]).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("other.yar"));
+    Ok(())
+}
+
+#[test]
+fn yara_named_conditions_reject_unused_declarations() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("receipt.yara");
+    std::fs::write(
+        &path,
+        r#"rule Receipt { strings: $paper = "Receipt for paper" $pens = "Receipt for pens" condition: $pens }"#,
+    )?;
+    let error = LogicalIndex::load_with(&[(&path, false)], 213, &IgnoreSet::default(), |p| {
+        File::open(p)
+    })
+    .err()
+    .expect("unused YARA string");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("unreferenced YARA string"));
+    Ok(())
+}

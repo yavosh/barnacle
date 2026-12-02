@@ -9,12 +9,14 @@ use super::{ObjectContext, Offset, Pattern, Rule, SearchIndex, Target, invalid, 
 use crate::IgnoreSet;
 use crate::bytecode::{LogicalInput, MAX_MEMBER_BYTES, Program};
 use crate::objects::Layer;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::time::Duration;
+
+mod yara;
 
 const MAX_LINE: usize = 32768;
 const MAX_CHILDREN: usize = 64;
@@ -209,12 +211,27 @@ impl LogicalIndex {
         mut open: impl FnMut(&Path) -> io::Result<R>,
     ) -> io::Result<Self> {
         let mut builder = Builder::default();
+        let mut yara_names = HashSet::new();
         let mut bytecode = HashMap::new();
         let mut pdf_bytecode = Vec::new();
         let mut pe_bytecode = Vec::new();
         let mut pe_unpackers = Vec::new();
         let mut pe_prefilters = Vec::new();
         for &(path, official) in paths {
+            if path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("yar") || ext.eq_ignore_ascii_case("yara")
+            }) {
+                let file = open(path)
+                    .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+                yara::load(file, path, &mut yara_names, |name, record| {
+                    // Stock checks the original identifier for both ignore fields.
+                    if ignored.matches(name, name) {
+                        return Ok(());
+                    }
+                    builder.add(record, official, flevel, &IgnoreSet::default(), None)
+                })?;
+                continue;
+            }
             let pua = path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("ldu"))

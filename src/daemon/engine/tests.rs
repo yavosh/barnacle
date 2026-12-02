@@ -1013,3 +1013,45 @@ fn stock_openioc_hashes_across_generations() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+fn stock_yara_literals_across_generations() -> io::Result<()> {
+    const YARA: &str = "YARA.ProfileStationery.UNOFFICIAL";
+    const WHOLE: &str = "Profile.YaraWhole.UNOFFICIAL";
+    let later =
+        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let receipt = b"Warehouse stationery receipt: paper clips";
+    let exact = b"Library stationery receipt: paper clips";
+    let other = b"Warehouse stationery receipt: pencils";
+    let archive = zip::zip(&[("receipt.txt", receipt)], true, false, false)?;
+    let yara = r#"rule ProfileStationery {
+        strings:
+            $receipt = "stationery receipt"
+            $item = "paper clips"
+        condition:
+            all of them
+    }"#;
+    for (daily, version) in [
+        (None, PINNED_VERSION),
+        (Some(later.as_path()), LATER_VERSION),
+    ] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.write("receipt.yara", yara);
+        f.write("receipt.hdb", rule(exact, "Profile.YaraWhole"));
+        f.config.disable_cache = true;
+        let cases: &[(&[u8], Option<&str>)] = &[
+            (receipt, Some(YARA)),
+            (&archive, Some(YARA)),
+            (exact, Some(WHOLE)),
+            (other, None),
+        ];
+        compare_verified_controls(
+            &f,
+            version,
+            "DisableCache yes\nBytecode yes\nBytecodeUnsigned no\nHeuristicScanPrecedence no\n",
+            cases,
+        )?;
+    }
+    Ok(())
+}

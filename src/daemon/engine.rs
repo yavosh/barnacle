@@ -305,7 +305,8 @@ impl Generation {
                 }
                 "hdb" | "hsb" | "ioc" | "db" | "ndb" | "ndu" | "sdb" | "ldb" | "ldu" | "ign"
                 | "ign2" | "fp" | "sfp" | "idb" | "mdb" | "msb" | "imp" | "cdb" | "zmd" | "rmd"
-                | "ftm" | "pdb" | "wdb" | "gdb" | "crb" | "hdu" | "hsu" | "mdu" | "msu" | "cfg" => {
+                | "ftm" | "pdb" | "wdb" | "gdb" | "crb" | "hdu" | "hsu" | "mdu" | "msu" | "cfg"
+                | "yar" | "yara" => {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
@@ -329,7 +330,7 @@ impl Generation {
         for (path, official) in &paths {
             let group = match extension(path).as_str() {
                 "db" | "ndb" | "ndu" | "sdb" => &mut body_paths,
-                "ldb" | "ldu" | "cbc" => &mut logical_paths,
+                "ldb" | "ldu" | "cbc" | "yar" | "yara" => &mut logical_paths,
                 "mdb" | "msb" | "mdu" | "msu" => &mut section_paths,
                 "imp" => &mut import_paths,
                 "cdb" | "zmd" | "rmd" => &mut metadata_paths,
