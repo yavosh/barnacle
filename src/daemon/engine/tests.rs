@@ -1,6 +1,10 @@
 use super::*;
 use barnacle::body::ObjectContext;
 use md5::{Digest, Md5};
+use sha2::Sha256;
+
+#[path = "../../../examples/compat_oracle/daemon.rs"]
+mod stock;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -328,22 +332,39 @@ fn verified_archives_load_enabled_pua() {
     ));
 }
 
-#[test]
-#[ignore = "set BARNACLE_CVD_DIR to the verified FreshClam snapshot"]
-fn verified_archives_coexist_with_local_sources() {
+const MIXED_BYTES: &[u8] = b"local mixed generation";
+const MIXED_LOGICAL: &[u8] = b"local logical snapshot receipt";
+
+fn mixed_fixture(oversized: &[u8]) -> Fixture {
     let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap());
+    let snapshot = snapshot.canonicalize().unwrap();
     let mut f = Fixture::new();
-    for (name, _, _) in cvd::PINNED {
-        std::os::unix::fs::symlink(snapshot.join(name), f.config.database_directory.join(name))
-            .unwrap();
+    for (name, length, expected) in cvd::PINNED {
+        let path = snapshot.join(name);
+        let mut file = File::open(&path).unwrap().take(length + 1);
+        let mut digest = Sha256::new();
+        let mut total = 0;
+        let mut block = [0; 64 * 1024];
+        loop {
+            let count = file.read(&mut block).unwrap();
+            if count == 0 {
+                break;
+            }
+            digest.update(&block[..count]);
+            total += count as u64;
+        }
+        let actual: String = digest
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(total, length, "{name}");
+        assert_eq!(actual, expected, "{name}");
+        std::os::unix::fs::symlink(path, f.config.database_directory.join(name)).unwrap();
     }
-    let bytes = b"local mixed generation";
-    f.write("local.hdb", rule(bytes, "Mixed"));
+    f.write("local.hdb", rule(MIXED_BYTES, "Mixed"));
     f.write("local.pdb", "H:example.com\n");
-    let oversized = b"warehouse receipt\n".repeat(96);
-    f.write("local.fp", rule(&oversized, "Receipt"));
-    let mut unlisted = oversized.clone();
-    unlisted[0] = b'W';
+    f.write("local.fp", rule(oversized, "Receipt"));
     f.config.objects.max_scan_size = 1024;
     f.config.objects.alert_exceeds_max = true;
     f.write(
@@ -352,8 +373,51 @@ fn verified_archives_coexist_with_local_sources() {
     );
     f.write(
         "local.ldb",
-        "MixedLogical;Target:0;0;6c6f63616c206c6f676963616c20736e617073686f742072656365697074\n",
+        concat!(
+            "MixedLogical;Target:0;0;6c6f63616c206c6f676963616c20736e617073686f742072656365697074\n",
+            "MixedOtherLogical;Target:0;0;736e617073686f742072656365697074\n",
+            "MixedNestedLogical;Engine:81-255,Target:0,Container:CL_TYPE_GZ;0&1=2;6e6573746564206c6f676963616c206c6564676572;72656365697074\n",
+            "MixedNormalizedLogical;Engine:81-255,Target:7;0;6e6f726d616c697a6564206c6f676963616c206c6564676572\n",
+        ),
     );
+    f
+}
+
+fn mixed_logical_cases() -> Vec<(Vec<u8>, Option<&'static str>)> {
+    let mut cases = vec![
+        (MIXED_LOGICAL.to_vec(), Some("MixedLogical.UNOFFICIAL")),
+        (
+            b"local mixed generation, local logical snapshot receipt".to_vec(),
+            Some("MixedBody.UNOFFICIAL"),
+        ),
+        (
+            b"NORMALIZED  LOGICAL LEDGER".to_vec(),
+            Some("MixedNormalizedLogical.UNOFFICIAL"),
+        ),
+    ];
+    for (payload, name) in [
+        (
+            b"nested logical ledger receipt receipt".as_slice(),
+            Some("MixedNestedLogical.UNOFFICIAL"),
+        ),
+        (b"nested logical ledger receipt".as_slice(), None),
+    ] {
+        cases.push((payload.to_vec(), None));
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(payload).unwrap();
+        cases.push((gzip.finish().unwrap(), name));
+    }
+    cases
+}
+
+#[test]
+#[ignore = "set BARNACLE_CVD_DIR to the verified FreshClam snapshot"]
+fn verified_archives_coexist_with_local_sources() {
+    let oversized = b"warehouse receipt\n".repeat(96);
+    let mut f = mixed_fixture(&oversized);
+    let bytes = MIXED_BYTES;
+    let mut unlisted = oversized.clone();
+    unlisted[0] = b'W';
     let mut db = Generation::load(&f.config).unwrap();
     assert!(matches!(
         db.scan_checked(oversized.as_slice(), || Ok(())).unwrap(),
@@ -362,7 +426,7 @@ fn verified_archives_coexist_with_local_sources() {
     let limit = db.scan(unlisted.as_slice()).unwrap().unwrap();
     assert_eq!(limit.name, Limit::MaxScanSize.signature());
     assert!(db.version().starts_with("ClamAV 1.4.3/28187/"));
-    let local = hash_reader(&bytes[..])
+    let local = hash_reader(bytes)
         .unwrap()
         .lookup(|a, d, s| db.index.lookup(a, d, s))
         .unwrap();
@@ -391,7 +455,7 @@ fn verified_archives_coexist_with_local_sources() {
         Some("MixedBody.UNOFFICIAL")
     );
     // The pinned archives add 80 indexed CBC prefilters to 312,303 logical records.
-    assert_eq!(db.logical.rule_count(), 312_384);
+    assert_eq!(db.logical.rule_count(), 312_387);
     assert_eq!(db.logical.pdf_hooks().unwrap().programs.len(), 2);
     assert_eq!(db.logical.pe_hooks().unwrap().programs.len(), 2);
     assert_eq!(db.logical.pe_hooks().unwrap().unpackers.len(), 6);
@@ -401,7 +465,7 @@ fn verified_archives_coexist_with_local_sources() {
     assert!(db.file_magic.is_some());
     assert!(db.phishing.is_some());
     assert!(db.certificates.is_some());
-    let logical_control = b"local logical snapshot receipt";
+    let logical_control = MIXED_LOGICAL;
     assert_eq!(
         db.logical
             .first_match_checked(
@@ -420,14 +484,22 @@ fn verified_archives_coexist_with_local_sources() {
         Some("MixedLogical.UNOFFICIAL")
     );
     assert!(matches!(
-        db.scan_checked(&logical_control[..], || Ok(())).unwrap(),
+        db.scan_checked(logical_control, || Ok(())).unwrap(),
         ScanResult::Incomplete
     ));
-    assert!(db.scan(&bytes[..]).unwrap().is_none());
+    assert!(db.scan(bytes).unwrap().is_none());
     // Qualify traversal with this attached generation without changing the production CVD gate.
     // This override is confined to the ignored test; misses still remain incomplete.
     db.partial_only = false;
     db.needs_hashes = db.has_hash_rules;
+    for (case, (payload, expected)) in mixed_logical_cases().into_iter().enumerate() {
+        let actual = match db.scan_checked(payload.as_slice(), || Ok(())).unwrap() {
+            ScanResult::Found(hit) => Some(hit.name),
+            ScanResult::Incomplete => None,
+            ScanResult::Skipped => panic!("logical fixture {case} was skipped"),
+        };
+        assert_eq!(actual.as_deref(), expected, "logical fixture {case}");
+    }
     let mail = concat!(
         "From: sender@example.net\nTo: recipient@example.org\nSubject: Receipt\n",
         "MIME-Version: 1.0\nContent-Type: text/html; charset=us-ascii\n\n",
@@ -477,7 +549,7 @@ fn verified_archives_coexist_with_local_sources() {
         hashes.md5_hex(),
         hash_reader(unlisted.as_slice()).unwrap().md5_hex()
     );
-    assert_eq!(disabled.logical.rule_count(), 312_304);
+    assert_eq!(disabled.logical.rule_count(), 312_307);
     assert!(disabled.logical.pdf_hooks().is_none());
     assert!(disabled.logical.pe_hooks().is_none());
     drop(disabled);
@@ -485,4 +557,41 @@ fn verified_archives_coexist_with_local_sources() {
     fs::remove_file(f.config.database_directory.join("bytecode.cvd")).unwrap();
     f.write("bytecode.cvd", "unverified archive");
     assert!(Generation::load(&f.config).is_err());
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1 and BARNACLE_CVD_DIR"]
+fn stock_verified_archive_logical_controls() -> io::Result<()> {
+    let package = std::process::Command::new("dpkg-query")
+        .args(["-W", "-f=${Version}", "clamav-daemon"])
+        .output()?;
+    assert!(package.status.success());
+    assert_eq!(package.stdout, b"1.4.3+dfsg-1");
+    let f = mixed_fixture(&b"warehouse receipt\n".repeat(96));
+    let socket = f.root.path().join("socket");
+    let config = f.root.path().join("clamd.conf");
+    fs::write(
+        &config,
+        format!(
+            "Foreground yes\nDatabaseDirectory {}\nLocalSocket {}\nTemporaryDirectory {}\nSelfCheck 0\nMaxScanSize {}\nAlertExceedsMax yes\nDetectPUA no\nBytecode yes\nDisableCache no\n",
+            f.config.database_directory.display(),
+            socket.display(),
+            f.config.temporary_directory.display(),
+            f.config.objects.max_scan_size,
+        ),
+    )?;
+    let _daemon = stock::Daemon::start(Path::new("/usr/sbin/clamd"), &config, &socket)?;
+    assert_eq!(
+        stock::unix_request(&socket, b"zVERSION\0")?,
+        "ClamAV 1.4.3/28187/Wed Nov 18 06:28:39 2026\0"
+    );
+    for (case, (payload, expected)) in mixed_logical_cases().into_iter().enumerate() {
+        let reply = stock::unix_request(&socket, &stock::stream_frame(&payload)?)?;
+        let expected = match expected {
+            Some(name) => format!("stream: {name} FOUND\0"),
+            None => "stream: OK\0".into(),
+        };
+        assert_eq!(reply, expected, "logical fixture {case}");
+    }
+    Ok(())
 }

@@ -135,6 +135,23 @@ With PUA disabled, stock loads 312,303 logical records from the pinned `main.ldb
 The inventory applies the pinned functionality level and ignore lists.
 It counts 1,459,845 extended patterns, 1,208 PCRE subsignatures, 111 image fuzzy hashes, and one byte comparison.
 PCRE appears in 1,186 records. Group counts appear in 3,724 records.
+The inventory counts each expression feature once per eligible record. A record can use several features.
+Reproduce the expression and target counts from the verified snapshot.
+
+```sh
+python3 -B scripts/logical_inventory.py "$snapshot_dir"
+```
+
+| Expression feature | Records |
+| --- | ---: |
+| AND (`&`) | 306,612 |
+| OR (`\|`) | 8,907 |
+| Parenthesized group | 9,703 |
+| Equal count (`=`) | 180 |
+| Greater-than count (`>`) | 4,143 |
+| Less-than count (`<`) | 13 |
+| Distinct subsignature count (`,`) | 3,678 |
+
 Barnacle compiled all 1,186 PCRE-bearing records in one local index on macOS.
 The test preserved offsets, triggers, and sibling patterns and replaced the rule names.
 
@@ -148,17 +165,61 @@ The test preserved offsets, triggers, and sibling patterns and replaced the rule
 | `IconGroup1` | 52 |
 | `IconGroup2` | 28 |
 
-The feed includes generic, executable, document, graphics, mail, and normalized text targets.
+The target inventory includes these eligible records.
+
+| Target | Records |
+| --- | ---: |
+| Generic | 3,026 |
+| PE | 297,076 |
+| OLE2 | 5,212 |
+| HTML | 389 |
+| Mail | 177 |
+| Graphics | 60 |
+| ELF | 4,033 |
+| Normalized text | 768 |
+| Mach-O | 1,311 |
+| PDF | 128 |
+| Flash | 94 |
+| Java | 29 |
+
 Patterns use absolute, end-of-file, entry-point, section, and PE version-info offsets.
 Unsupported active subsignatures, offsets, and target attributes fail loading with a source location.
 The generation loader verifies the pinned CVD digests before reading the logical and icon members.
 The verified snapshot test loads all 312,303 eligible logical records and 222 icon records into one generation.
 The loaded logical index and pinned clamd both name the local control `MixedLogical.UNOFFICIAL`.
 
+### Verified-generation comparisons
+
+The [verified archive test](../src/daemon/engine/tests.rs) attaches all three pinned archives and four local logical rules.
+It tests the scan pipeline behind the official-generation gate without changing production behavior.
+The stock comparison uses Debian 13 arm64 clamd `1.4.3+dfsg-1`, the same archives and local rules, and its default detection settings.
+Both use `MaxScanSize 1024`, `AlertExceedsMax yes`, and the default cache setting.
+
+| Control | Stock clamd | Barnacle test pipeline |
+| --- | --- | --- |
+| Raw receipt matching two logical rules | `MixedLogical.UNOFFICIAL` | Same finding |
+| Receipt matching a body and logical rule | `MixedBody.UNOFFICIAL` | Same finding |
+| Uppercase text with repeated spaces | `MixedNormalizedLogical.UNOFFICIAL` | Same finding |
+| Gzip child with two receipt occurrences | `MixedNestedLogical.UNOFFICIAL` | Same finding |
+| Gzip child with one receipt occurrence | OK | Incomplete |
+| Both nested controls without the gzip parent | OK | Incomplete |
+
+Run the verified generation tests serially and the paired logical tests in the pinned reference environment.
+
+```sh
+BARNACLE_CVD_DIR="$snapshot_dir" cargo test --release --locked --bin barnacle verified_archive -- --ignored --test-threads 1
+cargo test --release --locked --test 'logical_*' -- --include-ignored
+```
+
+The five logical integration suites cover expression counts, offsets, PCRE, ancestry, byte comparisons, image hashes, and PE icons.
+Unsupported active syntax fails the load with its source location.
+Missing executable layout cannot satisfy an entry-point or section-count condition.
+When missing match evidence makes the winning rule uncertain, Barnacle reports an error rather than a clean verdict.
+
 One Linux ARM64 run with one CPU, 2 GiB RAM, and no swap measured 599 MiB at readiness and 718 MiB peak during startup.
 A serial reload peaked at 1,231 MiB. The cgroup measurements include file-backed pages.
 
-Official database scans still report incomplete coverage. [Issue #3](https://github.com/yavosh/barnacle/issues/3)
+Official database scans still report incomplete coverage until the remaining detection families and precedence are qualified. [Bytecode and heuristics](https://github.com/yavosh/barnacle/issues/4) · [Auxiliary signatures](https://github.com/yavosh/barnacle/issues/10)
 
 ### Local benchmark
 
