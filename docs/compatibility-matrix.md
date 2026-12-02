@@ -163,7 +163,10 @@ Import-table rules use hash-first records and allow wildcard sizes without a fun
 The PE32 import stage follows section hashes, overlay checks, and the `PE_ALL` hook.
 It precedes native PE heuristics. `ScanPE` and the PE import module setting control it.
 The pinned stock scanner does not reach this stage for PE32+.
-Barnacle hashes bounded ordinary named imports. Active rules with other import-table forms return an incomplete scan.
+Barnacle hashes bounded ordinary named imports.
+Paired controls also cover ordinary dotted vendor DLL names with nonempty name components.
+The pinned engine retains the full dotted library name in this qualified form.
+Other name and import-table forms remain unqualified and return an incomplete scan when import rules are active.
 Ordinal imports and unqualified library or function names are not supported.
 [PE import hash tests](../tests/import_profile.rs)
 
