@@ -94,6 +94,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | Logical patterns, `.ldb` | main, daily | All 312,303 eligible logical records load from the pinned feed. Paired tests cover expressions, metadata, nested objects, and competing matches. [Logical signature coverage](body-patterns.md#local-logical-signatures) |
 | PE section hashes, `.mdb .msb` | main, daily | Local scans check PE32 and PE32+ sections after raw matches and before PE overlay scans and bytecode hooks. The existing `ScanPE` option controls this stage. [Section hash tests](../tests/section_profile.rs) |
 | Container metadata, `.cdb` | main, daily | Stock loads 120 ZIP rules and 13 RAR rules after ignores. Paired tests cover ZIP header order, member positions, size ranges, and competing findings. [ZIP metadata tests](../tests/container_metadata_profile.rs) |
+| Legacy container metadata, `.zmd .rmd` | none | Local legacy ZIP rules use the same metadata matcher and add exact member CRC checks. Paired tests use ordinary stored ZIPs and ZIPs with data descriptors. [Legacy metadata tests](../tests/container_metadata_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | PE certificates, `.crb` | main, daily | Barnacle loads 22 revocations and eight trust rules from the verified archives. Paired tests cover RSA signatures, certificate chains, revocation, legacy timestamps, tampering, and embedded PE scan scope. [Certificate tests](../tests/authenticode_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Signed Windows catalogs, `.cat` | none | Local catalogs can add PE and CAB digests. Paired tests cover trust, member order, tampering, and `DisableCertCheck`. [Catalog tests](../tests/catalog_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | PE icons, `.idb` | daily | Local icon-group rules use PE resources and preserve rule precedence. [PE icon comparisons](../tests/logical_pe_icons.rs) |
@@ -103,7 +104,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
 | Generation metadata, `.info` | main, daily, bytecode | Authenticate CVD and CLD archives before activation. Paired tests cover startup, rollback, and reload between signed bytecode versions 339 and 19 with bytecode disabled in the historical profile. Paired reloads also cover daily v28187 to v28197 as a CVD and a FreshClam-generated CLD. [Reload verification](benchmarks/database-reload.md) [Update tests](../tests/verified_archive_updates.rs) · [#11](https://github.com/yavosh/barnacle/issues/11) |
 
-The pinned loader also recognizes `.sdb .imp .zmd .rmd .ioc .pwdb .cud` and build-dependent `.yar .yara`.
+The pinned loader also recognizes `.sdb .imp .ioc .pwdb .cud` and build-dependent `.yar .yara`.
 The frozen official archives contain none of these members. Track local-format qualification under [#10](https://github.com/yavosh/barnacle/issues/10).
 [ClamAV 1.4.3 database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c) · [Signature formats](https://docs.clamav.net/manual/Signatures.html)
 
@@ -121,6 +122,19 @@ The section index uses resident memory. Full-daemon memory and throughput qualif
 ZIP metadata matches use the central and local headers before extraction.
 When stock retries in physical ZIP order, Barnacle checks each local header before scanning its member.
 The pinned `.cdb` loader ignores the reserved CRC and Res2 fields. Conditional ignores hash the signature name.
+Legacy `.zmd` and `.rmd` records use exact member sizes and positions, with no functionality-level fields.
+Nonzero legacy CRCs constrain the match. Zero and wildcard CRCs do not constrain it.
+The stock loader validates the legacy compression-method and depth fields but does not use them when matching.
+Conditional ignores hash the name token for legacy metadata, too.
+Unqualified numeric and CRC encodings fail to load with located errors.
+The same local legacy metadata and `.db` body controls match stock with daily v28187 and v28197 attached.
+They compare metadata priority over body patterns, standalone body detections, and no-finding controls.
+Barnacle keeps its production official-feed gate. The test-only matcher reports incomplete when stock returns OK.
+
+```sh
+BARNACLE_CVD_DIR="$snapshot_dir" BARNACLE_LATER_DAILY_CVD="$later_daily" cargo test --release --locked --bin barnacle stock_legacy_metadata_across_generations -- --ignored
+```
+
 The pinned Debian build has no UnRAR module, so its RAR rules produce no metadata findings.
 Active rules for other containers or wildcard types return a load error until those metadata events are supported.
 

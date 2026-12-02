@@ -710,6 +710,63 @@ fn stock_verified_archive_heuristic_precedence() -> io::Result<()> {
     Ok(())
 }
 
+const LATER_VERSION: &str = "ClamAV 1.4.3/28197/Mon Nov 30 06:27:54 2026";
+
+fn verified_fixture_with_daily(later: Option<&Path>) -> io::Result<Fixture> {
+    let f = verified_fixture();
+    if let Some(later) = later {
+        fs::remove_file(f.config.database_directory.join("daily.cvd"))?;
+        link_verified_archive(
+            &f,
+            later,
+            "daily.cvd",
+            23_445_922,
+            "10cace362f256252e103cf9f32ad2733fb6bdd8aaaa5ea3ae8d9a341c8a771a8",
+        );
+    }
+    Ok(f)
+}
+
+fn compare_verified_controls(
+    f: &Fixture,
+    version: &str,
+    options: &str,
+    cases: &[(&[u8], Option<&str>)],
+) -> io::Result<()> {
+    {
+        let (_daemon, socket) = start_verified_stock(f, options, version)?;
+        for (payload, expected) in cases {
+            let reply = expected.map_or_else(
+                || "stream: OK\0".to_owned(),
+                |name| format!("stream: {name} FOUND\0"),
+            );
+            assert_eq!(
+                stock::unix_request(&socket, &stock::stream_frame(payload)?)?,
+                reply,
+                "stock {version}"
+            );
+        }
+    }
+    let mut db = Generation::load(&f.config)?;
+    assert_eq!(db.version(), version);
+    assert!(matches!(
+        db.scan_checked(cases[0].0, || Ok(()))?,
+        ScanResult::Incomplete
+    ));
+    // Qualify the loaded matcher without enabling production scans of the official feed.
+    db.partial_only = false;
+    db.needs_hashes = db.has_hash_rules;
+    for (payload, expected) in cases {
+        let actual = match db.scan_checked(*payload, || Ok(()))? {
+            ScanResult::Found(hit) => Some(hit.name),
+            ScanResult::Incomplete => None,
+            ScanResult::Skipped => panic!("verified control skipped"),
+        };
+        assert_eq!(actual.as_deref(), *expected, "Barnacle {version}");
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
 fn stock_url_hashes_across_generations() -> io::Result<()> {
@@ -734,21 +791,11 @@ fn stock_url_hashes_across_generations() -> io::Result<()> {
     let negative = mail("calendar", "");
     let invoice_hash = digest(b"example.net/invoice");
     let help_hash = digest(b"example.net/help");
-    for (updated, version) in [
-        (false, PINNED_VERSION),
-        (true, "ClamAV 1.4.3/28197/Mon Nov 30 06:27:54 2026"),
+    for (daily, version) in [
+        (None, PINNED_VERSION),
+        (Some(later.as_path()), LATER_VERSION),
     ] {
-        let mut f = verified_fixture();
-        if updated {
-            fs::remove_file(f.config.database_directory.join("daily.cvd"))?;
-            link_verified_archive(
-                &f,
-                &later,
-                "daily.cvd",
-                23_445_922,
-                "10cace362f256252e103cf9f32ad2733fb6bdd8aaaa5ea3ae8d9a341c8a771a8",
-            );
-        }
+        let mut f = verified_fixture_with_daily(daily)?;
         f.write(
             "receipt.pdb",
             format!("S1:F:{invoice_hash}\nS1:F:{help_hash}\n"),
@@ -761,42 +808,55 @@ fn stock_url_hashes_across_generations() -> io::Result<()> {
         f.config.disable_cache = true;
         let options = "DisableCache yes\nBytecode yes\nBytecodeUnsigned no\nHeuristicScanPrecedence no\nPhishingScanURLs yes\n";
         let cases = [
-            (&positive, Some(HASH)),
-            (&competing, Some(BODY)),
-            (&allowed, None),
-            (&negative, None),
+            (positive.as_bytes(), Some(HASH)),
+            (competing.as_bytes(), Some(BODY)),
+            (allowed.as_bytes(), None),
+            (negative.as_bytes(), None),
         ];
-        {
-            let (_daemon, socket) = start_verified_stock(&f, options, version)?;
-            for (payload, expected) in cases {
-                let expected = expected.map_or_else(
-                    || "stream: OK\0".to_owned(),
-                    |name| format!("stream: {name} FOUND\0"),
-                );
-                assert_eq!(
-                    stock::unix_request(&socket, &stock::stream_frame(payload.as_bytes())?)?,
-                    expected,
-                    "stock {version}"
-                );
-            }
-        }
-        let mut db = Generation::load(&f.config)?;
-        assert_eq!(db.version(), version);
-        assert!(matches!(
-            db.scan_checked(positive.as_bytes(), || Ok(()))?,
-            ScanResult::Incomplete
-        ));
-        // Qualify the loaded matcher without enabling production scans of the official feed.
-        db.partial_only = false;
-        db.needs_hashes = db.has_hash_rules;
-        for (payload, expected) in cases {
-            let actual = match db.scan_checked(payload.as_bytes(), || Ok(()))? {
-                ScanResult::Found(hit) => Some(hit.name),
-                ScanResult::Incomplete => None,
-                ScanResult::Skipped => panic!("URL hash control skipped"),
-            };
-            assert_eq!(actual.as_deref(), expected, "Barnacle {version}");
-        }
+        compare_verified_controls(&f, version, options, &cases)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+fn stock_legacy_metadata_across_generations() -> io::Result<()> {
+    const METADATA: &str = "Profile.LegacyMetadata.UNOFFICIAL";
+    const BODY: &str = "Profile.LegacyBody.UNOFFICIAL";
+    let later =
+        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let receipt = b"ordinary warehouse stationery receipt";
+    let other = b"ordinary library stationery receipt";
+    let archive = zip::zip(&[("receipt.txt", receipt)], false, false, false)?;
+    let other_name = zip::zip(&[("note.txt", receipt)], false, false, false)?;
+    let other_content = zip::zip(&[("receipt.txt", other)], false, false, false)?;
+    let mut crc = flate2::Crc::new();
+    crc.update(receipt);
+    let crc = crc.sum();
+    let pattern: String = receipt.iter().map(|b| format!("{b:02x}")).collect();
+    let cases: &[(&[u8], Option<&str>)] = &[
+        (&archive, Some(METADATA)),
+        (receipt, Some(BODY)),
+        (&other_name, Some(BODY)),
+        (&other_content, None),
+    ];
+    for (daily, version) in [
+        (None, PINNED_VERSION),
+        (Some(later.as_path()), LATER_VERSION),
+    ] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.write(
+            "receipt.zmd",
+            format!("Profile.LegacyMetadata:0:^receipt[.]txt$:*:*:{crc:08x}:*:1:*\n"),
+        );
+        f.write("receipt.db", format!("Profile.LegacyBody={pattern}\n"));
+        f.config.disable_cache = true;
+        compare_verified_controls(
+            &f,
+            version,
+            "DisableCache yes\nBytecode yes\nBytecodeUnsigned no\nHeuristicScanPrecedence no\n",
+            cases,
+        )?;
     }
     Ok(())
 }

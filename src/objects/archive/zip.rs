@@ -443,6 +443,7 @@ fn local_metadata(
         name,
         compressed,
         expanded: u32_at(head, 22),
+        crc: u32_at(head, 14),
         encrypted: flags & 1 != 0,
         position,
     })? {
@@ -525,6 +526,7 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
                     name,
                     compressed: sizes.0,
                     expanded: sizes.1,
+                    crc: u32_at(head, 16),
                     encrypted: u16_at(head, 8) & 1 != 0,
                     position: visited,
                 })? {

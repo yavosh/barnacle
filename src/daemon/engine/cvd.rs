@@ -348,9 +348,9 @@ impl Extraction<'_> {
                     let (written, digest) = copy_member(&mut file, io::sink())?;
                     (None, written, digest)
                 }
-                "hdb" | "hsb" | "db" | "ndb" | "ldb" | "idb" | "cdb" | "crb" | "ftm" | "pdb"
-                | "wdb" | "mdb" | "msb" | "ign" | "ign2" | "fp" | "sfp" | "cfg" | "hdu" | "hsu"
-                | "mdu" | "msu" | "ndu" | "ldu"
+                "hdb" | "hsb" | "db" | "ndb" | "ldb" | "idb" | "cdb" | "zmd" | "rmd" | "crb"
+                | "ftm" | "pdb" | "wdb" | "mdb" | "msb" | "ign" | "ign2" | "fp" | "sfp" | "cfg"
+                | "hdu" | "hsu" | "mdu" | "msu" | "ndu" | "ldu"
                     if kind != Kind::Bytecode || name == "last.hdb" =>
                 {
                     let (written, digest) = copy_member(&mut file, File::create_new(&path)?)?;
