@@ -211,7 +211,11 @@ fn manifest<'a>(
     if Header::parse(first, None)? != *outer {
         return Err(invalid("local CUD header differs from manifest"));
     }
-    let supported = [format!("{stem}.hdb"), format!("{stem}.ndb")];
+    let supported = [
+        format!("{stem}.hdb"),
+        format!("{stem}.hsb"),
+        format!("{stem}.ndb"),
+    ];
     let mut entries = HashMap::new();
     let mut total = 0u64;
     for line in lines {

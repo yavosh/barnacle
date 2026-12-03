@@ -112,7 +112,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | File type magic, `.ftm` | daily | Barnacle loads 187 fixed file rules, 67 pattern rules, and two partition rules from the verified daily archive. Paired tests cover selected destinations and decoded children. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Dynamic settings, `.cfg` | daily | The pinned archive keeps stock module defaults at functionality level 213. Barnacle supports overrides for ZIP and PDF parsing and PE import hashes. [Module settings](#dynamic-module-settings) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [#4](https://github.com/yavosh/barnacle/issues/4) |
-| Local unsigned archives, `.cud` | none | Barnacle loads ordinary sigtool-generated local CUD archives containing HDB and NDB members. Paired tests cover unofficial names, local rule competition, and generation replacement. [CUD tests](../tests/cud_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
+| Local unsigned archives, `.cud` | none | Barnacle loads ordinary sigtool-generated local CUD archives containing HDB, HSB, and NDB members. Paired tests cover SHA-1 and SHA-256 exact and wildcard hashes, unofficial names, local rule competition, and generation replacement. [CUD tests](../tests/cud_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Generation metadata, `.info` | main, daily, bytecode | Authenticate CVD and CLD archives before activation. Paired tests cover startup, rollback, and reload between signed bytecode versions 339 and 19 with bytecode disabled in the historical profile. Paired reloads also cover daily v28187 to v28197 as a CVD and a FreshClam-generated CLD. [Reload verification](benchmarks/database-reload.md) [Update tests](../tests/verified_archive_updates.rs) · [#11](https://github.com/yavosh/barnacle/issues/11) |
 
 OpenIOC support extracts hash text from ordinary UTF-8 documents with nested AND and OR indicators.
@@ -144,6 +144,12 @@ CUD cannot select the official database version or replace an official archive.
 Barnacle rejects the reserved main, daily, and bytecode archive names.
 It ignores local CUD sources with `OfficialDatabaseOnly` enabled.
 It bounds the archive at 16 MiB compressed and 64 MiB expanded.
+The HSB member uses the existing local whole-file hash parser.
+Pinned stock comparisons cover exact and wildcard SHA-1 and SHA-256 records and exact-size precedence.
+The tests also cover wrong sizes, local name ignores, MD5 allowlist hits, and immutable generation replacement.
+A failed reload with an unsupported member keeps the active HDB and HSB rules.
+The signed-feed comparison includes an HSB rule in each verified daily generation.
+`OfficialDatabaseOnly yes` excludes that rule together with the rest of the local archive.
 Other CUD member families remain unqualified and prevent activation.
 Signed CVD and CLD verification remains unchanged.
 
