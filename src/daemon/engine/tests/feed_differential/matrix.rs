@@ -145,6 +145,18 @@ impl Profile {
         }
     }
 
+    fn expected_distinct(&self) -> qualification::DistinctCounts {
+        if self.bytecode && matches!(self.limit, ProfileLimit::None) {
+            qualification::DistinctCounts {
+                pdf: 2,
+                pe_unpacker: 1,
+                ..qualification::DistinctCounts::default()
+            }
+        } else {
+            qualification::DistinctCounts::default()
+        }
+    }
+
     fn includes(&self, case: &Case) -> bool {
         matches!(self.limit, ProfileLimit::None)
             || matches!(
@@ -211,11 +223,16 @@ fn signed_feed_profile_matrix() -> io::Result<()> {
             let mut db = Generation::load(&f.config)?;
             assert_eq!(db.version(), version);
             assert!(db.partial_only);
+            qualification::take_distinct();
             let gated = cases
                 .iter()
                 .map(|case| reported(db.scan_checked(case.bytes.as_slice(), || Ok(()))))
                 .collect::<Vec<_>>();
             assert!(gated.iter().all(|outcome| *outcome == Outcome::Incomplete));
+            assert_eq!(
+                qualification::take_distinct(),
+                qualification::DistinctCounts::default()
+            );
             // The official production gate remains in place outside this test.
             db.partial_only = false;
             db.needs_hashes = db.has_hash_rules;
@@ -257,14 +274,21 @@ fn signed_feed_profile_matrix() -> io::Result<()> {
                     profile.name, case.name
                 );
             }
+            let distinct = qualification::take_distinct();
             println!(
-                "{version}\t{}\tsummary={summary:?}\tinvocations={exercised:?}",
+                "{version}\t{}\tsummary={summary:?}\tinvocations={exercised:?}\tdistinct={distinct:?}",
                 profile.name
             );
             assert_eq!(
                 exercised,
                 profile.expected_counts(),
                 "{version}: {} interpreter entries for this pinned corpus",
+                profile.name
+            );
+            assert_eq!(
+                distinct,
+                profile.expected_distinct(),
+                "{version}: {} distinct executed modules",
                 profile.name
             );
         }
@@ -277,3 +301,5 @@ fn signed_feed_profile_matrix() -> io::Result<()> {
     );
     Ok(())
 }
+
+mod bytecode_only;

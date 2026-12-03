@@ -255,6 +255,66 @@ No input was derived from malware rule patterns.
 This matrix does not exercise PE_ALL or full-feed logical bytecode.
 The production partial gate remains mandatory.
 
+### Distinct executed modules
+
+The opt-in qualification feature also counts distinct interpreter entries by hook category.
+It deduplicates each module using a private opaque digest identity.
+Only aggregate counts leave the observer; it does not report module identities or contents.
+Each profile resets the distinct counts before scanning.
+The normal production build does not include this instrumentation.
+
+The representative full signed-feed differential records two distinct PDF modules and one distinct PE unpacker module in each generation.
+It records no distinct logical or PE_ALL module entries.
+The bytecode-disabled controls record zero entries.
+The expanded profile matrix also asserts these distinct counts for each enabled full profile.
+Its bytecode-disabled and limit profiles assert zero distinct entries.
+
+The separate [signed-bytecode-only profile](../src/daemon/engine/tests/feed_differential/matrix/bytecode_only.rs) authenticates only `bytecode.cvd` v339.
+It omits the main and daily archives so earlier ordinary database rules cannot win.
+Both engines use the preceding reference options, with default encrypted-document alerts disabled.
+The profile compares bytecode enabled and disabled using 42 harmless ordinary files.
+It adds a signed ledger PE and an [independent compiled receipt GUI](../tests/fixtures/pe/README.md) to the 40-file matrix corpus.
+The EICAR controls use only the canonical standardized test file, directly and inside ordinary ZIP containers.
+The test uses genuine stock and Barnacle eligibility; it never invokes a module directly.
+
+```sh
+BARNACLE_CVD_DIR=/path/to/28187-snapshot \
+cargo test --release --locked --features qualification --bin barnacle signed_bytecode_only_coverage -- --ignored --nocapture
+```
+
+Pinned Debian clamd and the qualified Barnacle pipeline agree on all 84 cases.
+
+| Profile | Cases | Exact findings | Internal misses | Incomplete | Disagreements | Errors | Skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bytecode enabled | 42 | 3 | 39 | 0 | 0 | 0 | 0 |
+| Bytecode disabled | 42 | 0 | 42 | 0 | 0 | 0 | 0 |
+| **Total** | **84** | **3** | **81** | **0** | **0** | **0** | **0** |
+
+The enabled positive controls report `Eicar-Signature`.
+The production gate still reports incomplete for all 84 inputs.
+The test asserts both the exact internal outcomes and the public result mapping.
+
+| Profile | Logical entries | PDF Pre | PDF Parsed | PDF PostDump | PDF End | PE unpacker entries | PE_ALL entries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bytecode enabled | 3 | 16 | 16 | 40 | 10 | 3 | 0 |
+| Bytecode disabled | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+| Hook category | Distinct enabled modules | Engine-eligible modules |
+| --- | ---: | ---: |
+| Logical | 1 | 72 |
+| PDF | 2 | 2 |
+| PE unpacker | 1 | 6 |
+| PE_ALL | 0 | 2 |
+
+All disabled-profile distinct counts are zero.
+These counts show actual interpreter entry, not every instruction or branch executing.
+This qualification applies to the pinned Debian reference.
+Other platforms retain explicit errors for unqualified environment metadata.
+The full signed feed still has no observed logical module entries.
+PE_ALL and most logical and PE unpacker modules remain unexercised by this ordinary corpus.
+No input targets a malware signature.
+Do not infer complete official-feed coverage or change the production gate from these results.
+
 ## Supported execution
 
 The Rust interpreter executes logical bytecode with typed integer locals, arithmetic, comparisons, casts, branches, and loops.
