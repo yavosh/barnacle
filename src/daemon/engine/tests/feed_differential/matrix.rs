@@ -243,6 +243,19 @@ fn signed_feed_profile_matrix() -> io::Result<()> {
                     profile.name,
                     case.name
                 );
+                let expected_reported = match &internal {
+                    Outcome::Found(name) => Outcome::Found(name.clone()),
+                    Outcome::Miss => Outcome::Incomplete,
+                    other => panic!(
+                        "{version}: {} {} unexpected internal outcome {other:?}",
+                        profile.name, case.name
+                    ),
+                };
+                assert_eq!(
+                    reported, expected_reported,
+                    "{version}: {} {} reported outcome",
+                    profile.name, case.name
+                );
             }
             println!(
                 "{version}\t{}\tsummary={summary:?}\tinvocations={exercised:?}",
