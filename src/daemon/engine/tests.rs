@@ -1127,3 +1127,6 @@ fn stock_local_cud_across_generations() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(feature = "qualification")]
+mod feed_differential;

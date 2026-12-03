@@ -404,6 +404,12 @@ impl Program {
         timeout: Duration,
         mut check: impl FnMut() -> io::Result<()>,
     ) -> io::Result<PdfHookResult<'_>> {
+        #[cfg(feature = "qualification")]
+        super::qualification::record(
+            scan.pdf.as_ref().map(|context| context.phase),
+            self.is_pe_all_hook(),
+            self.is_pe_unpacker(),
+        );
         let mut function = &self.functions[0];
         let mut locals = Frame::new(&function.slots);
         locals.module_globals = &self.module_globals;

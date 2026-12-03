@@ -6,6 +6,9 @@ use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::Path;
 
+#[cfg(feature = "qualification")]
+pub mod qualification;
+
 mod output;
 pub(crate) use output::{Output, OutputLimits};
 mod program;

@@ -81,6 +81,124 @@ The production Barnacle daemon still returns incomplete before matching a CVD ge
 BARNACLE_CVD_DIR=/path/to/snapshot cargo test --locked --test bytecode_reference verified_eicar_logical_rule -- --ignored
 ```
 
+## Full signed-feed differential corpus
+
+The [opt-in qualification test](../src/daemon/engine/tests/feed_differential.rs) compares the actual loaded signed-feed pipeline with pinned Debian clamd.
+Both engines use the signed main archive and bytecode v339.
+The test changes only the daily archive between two verified generations.
+It checks the package version, exact daily generation, archive size, and SHA-256 before scanning.
+
+| Archive | Version | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| `main.cvd` | Pinned snapshot | 89,072,577 | `0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365` |
+| `daily.cvd` | 28187 | 23,450,852 | `423f7774182bfbc82b50c7796c68a93f8b1817ef7ebbc88d7def444bc2c8f35b` |
+| `daily.cvd` | 28197 | 23,445,922 | `10cace362f256252e103cf9f32ad2733fb6bdd8aaaa5ea3ae8d9a341c8a771a8` |
+| `bytecode.cvd` | 339 | 281,702 | `6d4aa01f219e988060fc419f495d07f27e0cdf1a2cccc065971da922c76f7ffb` |
+
+The test uses only these signed archives, with no additional local signatures.
+It compares clamd 1.4.3+dfsg-1, using `ForceInterpreter` and `BytecodeUnsigned no`.
+Both engines enable bytecode, disable caching, exclude PUA, and use deferred heuristic precedence.
+The profile limits files to 100 MiB, scans to 400 MiB, recursion to 17, and file count to 10,000.
+It sets the bytecode timeout to 10,000 ms and disables the overall scan timeout.
+The stock daemon uses a private Unix socket and disables automatic database checks.
+
+Run the test in the pinned Debian environment with both verified archive paths.
+Use a disposable network-disabled container with one vCPU and 2 GB of memory.
+The opt-in feature records non-content interpreter invocation counters on the scanning thread.
+It does not change the production gate or the daemon protocol.
+
+```sh
+BARNACLE_CVD_DIR=/path/to/28187-snapshot \
+BARNACLE_LATER_DAILY_CVD=/path/to/28197/daily.cvd \
+cargo test --release --locked --features qualification --bin barnacle signed_feed_differential -- --ignored --nocapture
+```
+
+The corpus explicitly selects 26 harmless fixtures.
+It covers plain and UTF-8 receipts, HTML, XML, mail, stored and deflated ZIP, gzip, and tar.
+It includes one ordinary qpdf document, four macro-free office packages, and three legacy XLS files.
+It also covers JPEG, PNG, TIFF, Java class data, XAR, an ordinary compiled ledger PE, and Mach-O data objects.
+The positive controls are the canonical EICAR test file and a normal ZIP containing that same file.
+Do not execute the test files.
+
+The initial run produced the following results.
+
+| Daily version | Cases | Exact findings | Internal misses | Internal incomplete | Disagreements | Errors | Skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 28187 | 26 | 2 | 23 | 1 | 0 | 0 | 0 |
+| 28197 | 26 | 2 | 23 | 1 | 0 | 0 | 0 |
+| **Total** | **52** | **4** | **46** | **2** | **0** | **0** | **0** |
+
+The production gate returns incomplete for all 52 scans.
+Only the test exercises the matching pipeline past that gate.
+An internal miss is not a production clean result.
+The test fails on uncovered cases, mismatches, errors, or skips. It records them separately.
+
+Both stock generations and the qualified pipeline report `Eicar-Test-Signature` for both positive controls.
+An earlier rule wins before logical bytecode runs.
+The separate signed bytecode-only EICAR test above supplies logical execution evidence, not this full-feed test.
+
+The invocation counters are identical for the two daily generations.
+
+| Interpreter category | Invocations per generation |
+| --- | ---: |
+| PDF Pre | 2 |
+| PDF Parsed | 2 |
+| PDF PostDump | 8 |
+| PDF End | 0 |
+| PE unpacker | 1 |
+| PE_ALL | 0 |
+| Logical | 0 |
+
+These are interpreter entries, not loaded module counts or proof that all instructions ran.
+The ordinary qpdf object-stream document accounts for the single incomplete outcome in each generation.
+Its PDF hook metadata cannot establish the complete flag word.
+The hook finish stage therefore reports incomplete rather than assume an END outcome.
+The paired `Bytecode no` diagnostic yields a stock miss and an internal miss for this document in both generations.
+It exercises no interpreter entries.
+The [ordinary qpdf metadata probe](../tests/bytecode_reference.rs) isolates the flag query using harmless diagnostic bytecode.
+Stock runs PRE, PARSED, and four POSTDUMP calls with flags zero. Stock does not run END.
+Before the proof, Barnacle ran PRE, then reported unsupported PDF flags rather than guess the next phase's metadata.
+The initial ignored probe failed for that reason.
+
+```sh
+cargo test --release --locked --test bytecode_reference ordinary_qpdf_hook_metadata -- --ignored --nocapture
+```
+
+The ordinary qpdf proof validates the complete supported layout before qualifying its two metadata dictionaries.
+It bounds the document and combined proof decompression to 64 KiB, also subject to the remaining scan budget.
+It accepts at most 256 cross-reference entries and checks cancellation during verification.
+The proof verifies ordinary direct Flate streams, physical object boundaries, packed directory members, and cross-reference rows.
+The supported decoder and ordinary PDF parser still extract and scan the same objects.
+Other metadata stays unknown. The proof does not reset unknown flags.
+
+The independent [qpdf control](../tests/fixtures/pdf/qpdf-object-stream-generated.pdf) uses qpdf 12.4.2.
+Generate it from the existing ordinary PDF with:
+
+```sh
+qpdf --object-streams=generate --deterministic-id tests/fixtures/pdf/open/ordinary.pdf /tmp/qpdf-object-stream-generated.pdf
+qpdf --check /tmp/qpdf-object-stream-generated.pdf
+```
+
+Its SHA-256 is `eb11c3a421a3719b172537fabd8c01da7df5794a0a1301951a8c6720055da8a6`.
+The original qpdf fixture SHA-256 is `ff4bade39a324df942689af30ab7f26a8def5a7a3af7cb423d786955102f0b2a`.
+The local phase probe verifies the exact flag word and physical object count on both documents.
+Both engines now agree on each phase's flag word and object count.
+The count is zero in PRE and four in PARSED and POSTDUMP.
+Barnacle still reports incomplete at the daemon boundary, where a matcher miss cannot produce a clean verdict.
+
+The full corpus rerun after the bounded proof passes in both verified daily generations.
+
+| Daily version | Cases | Exact findings | Internal misses | Internal incomplete | Disagreements | Errors | Skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 28187 | 26 | 2 | 24 | 0 | 0 | 0 | 0 |
+| 28197 | 26 | 2 | 24 | 0 | 0 | 0 | 0 |
+| **Total** | **52** | **4** | **48** | **0** | **0** | **0** | **0** |
+
+Both bytecode-disabled PDF diagnostics still agree.
+The interpreter invocation counts and production partial gate remain unchanged.
+The proof applies only to the tested ordinary stream profile.
+This corpus does not establish complete official-feed detection coverage.
+
 ## Supported execution
 
 The Rust interpreter executes logical bytecode with typed integer locals, arithmetic, comparisons, casts, branches, and loops.

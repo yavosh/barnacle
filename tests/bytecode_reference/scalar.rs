@@ -1929,3 +1929,34 @@ pub fn pdf_phase_mask() -> String {
         }],
     )
 }
+
+pub fn pdf_ordinary_metadata() -> String {
+    program(
+        258,
+        "Local.Receipt.PdfOrdinaryMetadata",
+        &[callable(&[32, 32]), callable(&[32])],
+        &[
+            (DEBUG_UINT, 69, "debug_print_uint"),
+            (77, 70, "pdf_get_obj_num"),
+            (78, 70, "pdf_get_flags"),
+            (87, 70, "pdf_get_phase"),
+        ],
+        format!("G{}{}{}@\x60", number(0), number(1), number(0)),
+        &[Function {
+            args: 0,
+            slots: &[32, 32, 32, 32],
+            blocks: &[vec![
+                call(0, 87, &[]),
+                call(1, 78, &[]),
+                op(32, 0, 8, &[number(0), immediate(16, 4)]),
+                op(32, 2, 12, &[number(0), number(1)]),
+                op(32, 2, 12, &[number(2), immediate(0x5100_0000, 4)]),
+                call(3, DEBUG_UINT, &[number(2)]),
+                call(1, 77, &[]),
+                op(32, 2, 12, &[number(1), immediate(0x5200_0000, 4)]),
+                call(3, DEBUG_UINT, &[number(2)]),
+                ret(),
+            ]],
+        }],
+    )
+}
