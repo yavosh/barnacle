@@ -1,0 +1,6 @@
+#!/bin/sh
+# The original Rust driver starts this proxy. Docker has already placed the
+# actual scanner in its own capped cgroup. Forward its log as the child log.
+set -eu
+printf 'start\n' > /control/start.fifo
+exec cat /control/log.fifo

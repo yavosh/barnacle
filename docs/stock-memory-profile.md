@@ -1,10 +1,73 @@
 # Profile clamd memory on the reference guest
 
-Logical signatures had the largest measured memory cost. Omitting them reduced ready anonymous memory by 690.4 MiB. Mapping the PE section hash table saved about 179 MiB, but warm digest throughput at concurrency one fell 5.73%.
+Logical signatures have the largest measured memory cost in both profiles. Omitting them reduced ready anonymous memory by 688.1 MiB in the latest container refresh. The original guest measured 690.4 MiB. Mapping the PE section hash table saved about 179 MiB, but warm digest throughput at concurrency one fell 5.73%.
 
-The reference is Debian arm64 `clamav-daemon` 1.4.3+dfsg-1 on one vCPU and 2 GiB RAM without swap. The scanner cgroup has a 1,400 MiB soft limit and a 1,536 MiB hard limit. Clean-file caching is enabled. The verified database snapshots are main 63, daily 28187, and bytecode 339. [Archive digests](whole-file-hashes.md#reproduce-the-pinned-generation) · [Reference daemon configuration](hash-benchmark-run.md#prepare-the-disk-image)
+The original reference is Debian arm64 `clamav-daemon` 1.4.3+dfsg-1 on one vCPU and 2 GiB RAM without swap. The scanner cgroup has a 1,400 MiB soft limit and a 1,536 MiB hard limit. Clean-file caching is enabled. The verified database snapshots are main 63, daily 28187, and bytecode 339. [Archive digests](whole-file-hashes.md#reproduce-the-pinned-generation) · [Reference daemon configuration](hash-benchmark-run.md#prepare-the-disk-image)
 
-## Stock with the complete signed feed
+## December 2026 stock profile refresh
+
+The December 3 refresh uses Debian clamd 1.4.3+dfsg-1 and verified main v63, daily v28197, and bytecode v339.
+All three archive signatures and their recorded SHA-256 digests were verified. [Daily archive digest](benchmarks/database-reload.md)
+The corpus is identical to the original profile: 4,096 requests per pass and 352,325,632 bytes before reuse.
+
+The original fresh guest was unavailable. This refresh uses isolated ARM64 Docker containers on OrbStack with kernel `7.2.12-orbstack-00394-gbecdd6130068`.
+The scanner and driver occupy separate cgroups on the same pinned CPU. The scanner has 1,536 MiB and zero swap.
+The driver has a 512 MiB limit and zero swap. The scanner has no `memory.high` limit.
+Each trial uses a fresh scanner container, but it does not reset the shared guest or host caches.
+The scanner has the same default cache and serial reload settings as the original profile.
+Three runs at each concurrency alternate the starting concurrency. The following figures are medians.
+
+### Complete signed feed
+
+At four concurrent requests, stock used **995.8 MiB** at warm idle. At concurrency one, it used **973.6 MiB**.
+Across the three four-request trials, warm idle ranged from 981.7 to 1,107.2 MiB.
+File-backed charges ranged from 0.6 to 119.1 MiB, reflecting shared cache and reclaim behavior.
+These container measurements do not replace the frozen fresh-guest release baseline or establish a memory reduction.
+
+The table shows four-request medians. Cold means the first pass after scanner readiness, not a fresh guest boot.
+Memory and disk-read figures are MiB.
+
+| Stage | Current | Anonymous | File-backed | Lifetime peak | Cumulative disk reads | Cumulative major faults |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ready | 1,075.5 | 955.9 | 119.3 | 1,075.5 | 11.8 | 25 |
+| Cold scans, largest sampled current | 1,118.7 | 998.2 | 120.1 | 1,118.7 | 11.9 | 25 |
+| Warm idle | 995.8 | 987.9 | 0.9 | 1,120.0 | 11.9 | 25 |
+| Reload pass, largest sampled current | 1,114.5 | 1,004.3 | 109.2 | 1,120.0 | 11.9 | 25 |
+| Reload request to activation, largest sampled current | 1,095.7 | 986.4 | 108.9 | 1,120.0 | 11.9 | 25 |
+| Activation observed | 1,093.4 | 983.9 | 108.8 | 1,120.0 | 11.9 | 25 |
+
+| Requests in flight | Pass | Files/s | p95 (ms) |
+| ---: | --- | ---: | ---: |
+| 1 | Cold | 201.9 | 12.09 |
+| 1 | Warm | 2,733.6 | 0.71 |
+| 1 | During reload | 79.5 | 10.66 |
+| 4 | Cold | 191.3 | 53.10 |
+| 4 | Warm | 2,457.1 | 3.71 |
+| 4 | During reload | 74.4 | 53.90 |
+
+All 73,728 timed uploads returned clean. Median readiness was 3.88 s at concurrency one and 3.94 s at concurrency four.
+Median reload activation was 32.89 s and 33.68 s, respectively. Every reload activated while requests remained in flight.
+The highest lifetime peak was 1,123.2 MiB across the four-request trials.
+[Stage readings](benchmarks/stock-profile-docker-stages.csv) · [Pass timings](benchmarks/stock-profile-docker-passes.csv) · [Measurement metadata](benchmarks/stock-profile-docker-metadata.txt) · [Docker reproduction](../scripts/bench/stock_profile_docker/README.md)
+
+### Family costs
+
+The refresh also runs three readiness trials for each extracted-family profile.
+The table subtracts each omission profile's median from the all-family median. Values are MiB.
+
+| Family omitted | Anonymous saving | Paired anonymous range | File-backed saving | Total saving |
+| --- | ---: | ---: | ---: | ---: |
+| Logical signatures | 688.1 | 688.1–688.1 | 87.7 | 776.2 |
+| PE section hashes | 177.1 | 177.1–177.1 | 159.7 | 337.5 |
+| Whole-file hashes | 51.5 | 51.4–51.5 | 36.4 | 88.2 |
+| Body patterns | 41.2 | 41.2–41.2 | 23.6 | 65.0 |
+| Container metadata, icons, and URL rules | 11.2 | 11.2–11.2 | 0.1 | 11.4 |
+
+All extracted families used 996.5 MiB of anonymous memory and 1,305.4 MiB total at readiness.
+The fixed base used 10.5 MiB of anonymous memory. Logical signatures remain the largest measured marginal cost.
+The section-storage experiment below retains its original measurements. It has not been repeated in this refresh.
+
+## Original fresh-guest stock profile
 
 At four concurrent requests, stock used **1,127.8 MiB** at warm idle. Anonymous pages accounted for 986.8 MiB and file-backed pages for 132.8 MiB. At concurrency one, warm idle was 1,114.0 MiB. The table shows medians of three independent boots at concurrency four. All memory and disk-read figures are MiB.
 

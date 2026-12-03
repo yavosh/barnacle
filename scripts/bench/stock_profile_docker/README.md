@@ -1,0 +1,42 @@
+# Reproduce the Docker stock profile
+
+Use an existing Debian 13 arm64 image with `clamav-daemon=1.4.3+dfsg-1` and `sigtool`.
+Use Docker with cgroup v2 and the cgroupfs driver. The scanner and driver both use CPU 0.
+Build `stock_profile` and `hash_bench` for Linux arm64 in release mode.
+
+```sh
+cargo build --release --locked --example stock_profile --example hash_bench
+```
+
+Place the verified archives in `snapshot_dir` as `main.cvd`, `daily.cvd`, and `bytecode.cvd`.
+The preparation script checks versions through their exact SHA-256 digests and verifies the archive signatures.
+It prepares the original 4,096-request corpus and checks its SHA-256 digest.
+Use a new output directory. The host needs Bash, Python 3.9 or later, `shasum`, and Docker.
+
+```sh
+harness=scripts/bench/stock_profile_docker
+"$harness/prepare.sh" "$image" "$linux_release_examples_dir" "$snapshot_dir" \
+  scripts/bench/select_profile_db.sh "$output_dir"
+"$harness/run-series.sh" "$output_dir" full
+"$harness/run-series.sh" "$output_dir" diagnostic
+python3 "$harness/summarize.py" "$output_dir"
+```
+
+Run one series at a time. The full series runs six trials, alternating the initial concurrency between one and four.
+The diagnostic series rotates seven ready-only profiles over three repetitions.
+Each trial uses a fresh disposable scanner container and a separate driver container.
+The scanner has a 1,536 MiB hard limit. The driver has a 512 MiB hard limit. Both disable swap.
+A private Docker volume connects the Unix socket, start signal, and daemon log.
+The original Rust driver uses a launcher shim to start the daemon in its assigned container.
+The driver reads the scanner's actual cgroup statistics through a read-only cgroup namespace.
+Only the writable `cgroup.procs` mailbox is synthetic. No kernel cgroup membership is changed by the shim.
+
+The scripts create no privileged containers and disable container networking.
+They remove only each trial's disposable scanner container and control volume.
+The output contains the raw JSON, stage and pass CSVs, resource-limit checks, image ID, and input digests.
+
+This profile does not reproduce the original fresh one-vCPU VM.
+Docker's shared guest kernel and host page caches can affect memory charges and disk reads.
+Each trial clones or copies its database inputs to separate files without flushing shared caches.
+The cold pass starts with a fresh scanner and clean-file result cache, not a cold host page cache.
+Docker's standard resource flags do not set the historical `memory.high` limit.

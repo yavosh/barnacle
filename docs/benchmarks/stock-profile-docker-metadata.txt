@@ -1,0 +1,25 @@
+Date: 2026-12-03 (Asia/Nicosia)
+Host: macOS 27.2.1 (26B131), arm64
+Docker guest: Linux 7.2.12-orbstack-00394-gbecdd6130068, aarch64
+Docker guest reported vCPUs: 10
+Docker guest reported memory: 16818991104 bytes
+Cgroup: v2, cgroupfs
+Image: sha256:ec58da8b850d4a14a055dd07901d0e4921ec9758be95493cceee0878b2f5d0ac (arm64)
+Debian clamav-daemon: 1.4.3+dfsg-1
+Stock VERSION: ClamAV 1.4.3/28197/Mon Nov 30 06:27:54 2026
+Main: 63, SHA-256 0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365
+Daily: 28197, SHA-256 10cace362f256252e103cf9f32ad2733fb6bdd8aaaa5ea3ae8d9a341c8a771a8
+Bytecode: 339, SHA-256 6d4aa01f219e988060fc419f495d07f27e0cdf1a2cccc065971da922c76f7ffb
+Stock sigtool verification: OK for all three archives
+Corpus: 352325632 bytes, SHA-256 ceb040d353d99e018381733c3331f2cffe2f4f8489e400865823d562aaad199d
+stock_profile executable SHA-256: 3e0d020309e08f888e38e23007f65284705e1b305d217a54f85d2bf0cb6d7fa9
+hash_bench executable SHA-256: 5a95851f6f7868f7b8a71db04de3151654cda06a2105c15a7378b872ef2b5a08
+clamd.conf SHA-256: 31b17e086c0d9c4e2ec732f1e26164467f8e3dc7092b0a4d841021e46db2eacf
+Scanner: memory.max=1610612736, memory.high=max, memory.swap.max=0, cpuset.cpus.effective=0
+Driver: memory.max=536870912, memory.high=max, memory.swap.max=0, cpuset.cpus.effective=0
+Validated on all 27 trials. Both containers network none, standard capabilities, no privileged mode.
+Full trial order: 1/4, 4/1, 1/4. All 6 trial reports complete, 73,728 timed uploads clean.
+Diagnostic trial order: all, base, omit-section, omit-logical, omit-body, omit-whole, omit-other; rotate one place per repetition. All 21 ready reports complete.
+Limits differ from historical fresh VM: no memory.high soft cap, no guest 1-vCPU or 2-GiB boot limit. Scanner and driver affinity and hard caps enforced individually.
+Shared guest/host caches are not flushed. Separate per-trial APFS clones provide unique files but do not guarantee cold disk reads or stable cgroup file ownership/reclaim. The cold pass denotes a fresh scanner and result cache.
+Ready-only diagnostic profiles use extracted main/daily members with signed bytecode, not signed full-feed cache semantics.
