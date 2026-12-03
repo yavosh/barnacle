@@ -42,7 +42,7 @@ pub(super) fn load(
 
 #[derive(Clone, Copy)]
 enum Literal<'a> {
-    Text(&'a str),
+    Text(&'a str, bool),
     Hex(&'a str),
 }
 
@@ -151,7 +151,11 @@ impl<'a> Parser<'a> {
         {
             return Err(unsupported());
         }
-        Ok(Literal::Text(literal))
+        let nocase = self.peek()? == Some("nocase");
+        if nocase {
+            self.expect("nocase")?;
+        }
+        Ok(Literal::Text(literal, nocase))
     }
 
     fn rule(&mut self) -> io::Result<(&'a str, String)> {
@@ -211,9 +215,12 @@ impl<'a> Parser<'a> {
         for (_, literal) in strings {
             record.push(';');
             match literal {
-                Literal::Text(text) => {
+                Literal::Text(text, nocase) => {
                     for byte in text.bytes() {
                         write!(record, "{byte:02x}").expect("writing to a String cannot fail");
+                    }
+                    if nocase {
+                        record.push_str("::i");
                     }
                 }
                 Literal::Hex(bytes) => {
