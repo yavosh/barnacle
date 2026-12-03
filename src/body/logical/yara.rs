@@ -41,6 +41,12 @@ pub(super) fn load(
 }
 
 #[derive(Clone, Copy)]
+enum Literal<'a> {
+    Text(&'a str),
+    Hex(&'a str),
+}
+
+#[derive(Clone, Copy)]
 struct Parser<'a> {
     rest: &'a str,
 }
@@ -108,6 +114,46 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn literal(&mut self) -> io::Result<Literal<'a>> {
+        let token = self.take()?;
+        if token == "{" {
+            let (bytes, rest) = self
+                .rest
+                .split_once('}')
+                .ok_or_else(|| invalid("unterminated YARA fixed hex literal"))?;
+            self.rest = rest;
+            // Only fixed hex pairs and stock's ordinary hex whitespace qualify.
+            if !bytes.bytes().all(|byte| {
+                byte.is_ascii_hexdigit() || matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+            }) {
+                return Err(unsupported());
+            }
+            let mut count = 0;
+            for pair in bytes.split_ascii_whitespace() {
+                if pair.len() != 2 || count == MAX_LITERAL {
+                    return Err(unsupported());
+                }
+                count += 1;
+            }
+            if count < 2 {
+                return Err(unsupported());
+            }
+            return Ok(Literal::Hex(bytes));
+        }
+        let literal = token
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .ok_or_else(unsupported)?;
+        if !(2..=MAX_LITERAL).contains(&literal.len())
+            || !literal
+                .bytes()
+                .all(|byte| (b' '..=b'~').contains(&byte) && byte != b'\\')
+        {
+            return Err(unsupported());
+        }
+        Ok(Literal::Text(literal))
+    }
+
     fn rule(&mut self) -> io::Result<(&'a str, String)> {
         self.expect("rule")?;
         let name = self.take()?;
@@ -117,7 +163,7 @@ impl<'a> Parser<'a> {
         self.expect("{")?;
         self.expect("strings")?;
         self.expect(":")?;
-        let mut strings = Vec::<(&str, &str)>::new();
+        let mut strings = Vec::<(&str, Literal<'_>)>::new();
         loop {
             let token = self.take()?;
             if token == "condition" {
@@ -133,18 +179,7 @@ impl<'a> Parser<'a> {
                 ));
             }
             self.expect("=")?;
-            let literal = self
-                .take()?
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .ok_or_else(unsupported)?;
-            if !(2..=MAX_LITERAL).contains(&literal.len())
-                || !literal
-                    .bytes()
-                    .all(|byte| (b' '..=b'~').contains(&byte) && byte != b'\\')
-            {
-                return Err(unsupported());
-            }
+            let literal = self.literal()?;
             strings.push((id, literal));
         }
         if strings.is_empty() {
@@ -175,8 +210,17 @@ impl<'a> Parser<'a> {
         let mut record = format!("YARA.{name};Target:0;{expression}");
         for (_, literal) in strings {
             record.push(';');
-            for byte in literal.bytes() {
-                write!(record, "{byte:02x}").expect("writing to a String cannot fail");
+            match literal {
+                Literal::Text(text) => {
+                    for byte in text.bytes() {
+                        write!(record, "{byte:02x}").expect("writing to a String cannot fail");
+                    }
+                }
+                Literal::Hex(bytes) => {
+                    for pair in bytes.split_ascii_whitespace() {
+                        record.push_str(pair);
+                    }
+                }
             }
         }
         Ok((name, record))
@@ -186,7 +230,7 @@ impl<'a> Parser<'a> {
     // the result to the ordinary logical expression compiler.
     fn expression(
         &mut self,
-        strings: &[(&str, &str)],
+        strings: &[(&str, Literal<'_>)],
         depth: usize,
         terms: &mut usize,
         referenced: &mut u64,
@@ -201,7 +245,7 @@ impl<'a> Parser<'a> {
 
     fn conjunction(
         &mut self,
-        strings: &[(&str, &str)],
+        strings: &[(&str, Literal<'_>)],
         depth: usize,
         terms: &mut usize,
         referenced: &mut u64,
@@ -216,7 +260,7 @@ impl<'a> Parser<'a> {
 
     fn atom(
         &mut self,
-        strings: &[(&str, &str)],
+        strings: &[(&str, Literal<'_>)],
         depth: usize,
         terms: &mut usize,
         referenced: &mut u64,

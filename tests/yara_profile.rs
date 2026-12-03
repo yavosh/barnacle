@@ -283,3 +283,127 @@ fn stock_yara_literals() -> io::Result<()> {
     assert_eq!(package.stdout, b"1.4.3+dfsg-1");
     exercise(Path::new("/usr/sbin/clamd"), "OK")
 }
+
+fn exercise_fixed_hex(executable: &Path, miss: &str) -> io::Result<()> {
+    const FIXED: &[u8] = b"RCPT\x00\x07\x00\x2a";
+    const QUANTITY: &[u8] = b"QTY\x00\x04\x00\x08";
+    const NOTEBOOKS: &[u8] = b"NBK\x00\x03\x00\x0a";
+    const ORDER: &[u8] = b"ORDR\x00\x05";
+    const AMOUNT: &[u8] = b"AMT\x00\x96";
+    const IGNORED: &[u8] = b"IGNR\x00\x01";
+    let rules = r#"
+rule ReceiptHex {
+    strings:
+        $record = { 52 43 50 54 00 07 00 2a }
+    condition:
+        $record
+}
+rule ReceiptMixedAnd {
+    strings:
+        $label = "Receipt quantity"
+        $fields = {
+            51 54 59 00
+            04 00 08
+        }
+    condition:
+        $label and $fields
+}
+rule ReceiptMixedOr {
+    strings:
+        $label = "Receipt notebooks"
+        $fields = { 4E 42 4b 00 03 00 0A }
+    condition:
+        any of them
+}
+rule ReceiptAllHex {
+    strings:
+        $order = { 4f 52 44 52 00 05 }
+        $amount = { 41 4D 54 00 96 }
+    condition:
+        all of them
+}
+rule ReceiptHexIgnored {
+    strings:
+        $record = { 49 47 4e 52 00 01 }
+    condition:
+        $record
+}
+"#;
+    let combined = [b"Receipt quantity".as_slice(), QUANTITY].concat();
+    let order = [ORDER, AMOUNT].concat();
+    let whole = [FIXED, b"Office receipt hash"].concat();
+    let body = [FIXED, b"Office receipt body"].concat();
+    let hdb = format!(
+        "{}:{}:Receipt.WholeHex\n",
+        hex(&Md5::digest(&whole)),
+        whole.len()
+    );
+    let ndb = format!("Receipt.BodyHex:0:*:{}\n", hex(b"Office receipt body"));
+    let archive = zip::zip(&[("receipt.bin", FIXED)], true, false, false)?;
+    compare(
+        executable,
+        miss,
+        rules,
+        "yar",
+        &[
+            ("receipt.hdb", &hdb),
+            ("receipt.ndb", &ndb),
+            ("receipt.ign2", "ReceiptHexIgnored\n"),
+        ],
+        "",
+        &[
+            ("fixed binary receipt", FIXED, Some("YARA.ReceiptHex")),
+            ("different receipt quantity", b"RCPT\x00\x07\x00\x2b", None),
+            (
+                "mixed text and hex",
+                &combined,
+                Some("YARA.ReceiptMixedAnd"),
+            ),
+            ("only text in conjunction", b"Receipt quantity", None),
+            ("only binary fields in conjunction", QUANTITY, None),
+            (
+                "text alternative",
+                b"Receipt notebooks",
+                Some("YARA.ReceiptMixedOr"),
+            ),
+            (
+                "fixed bytes alternative",
+                NOTEBOOKS,
+                Some("YARA.ReceiptMixedOr"),
+            ),
+            ("both fixed records", &order, Some("YARA.ReceiptAllHex")),
+            ("one fixed record missing", ORDER, None),
+            ("ignored hex rule", IGNORED, None),
+            (
+                "whole-file hash precedence",
+                &whole,
+                Some("Receipt.WholeHex"),
+            ),
+            ("body precedence", &body, Some("Receipt.BodyHex")),
+            (
+                "ordinary binary ZIP member",
+                &archive,
+                Some("YARA.ReceiptHex"),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn barnacle_yara_fixed_hex() -> io::Result<()> {
+    exercise_fixed_hex(
+        Path::new(env!("CARGO_BIN_EXE_barnacle")),
+        "Incomplete scan: unsupported detection coverage. ERROR",
+    )
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1"]
+fn stock_yara_fixed_hex() -> io::Result<()> {
+    let package = Command::new("dpkg-query")
+        .args(["-W", "-f=${Version}", "clamav-daemon"])
+        .output()?;
+    assert!(package.status.success());
+    assert_eq!(package.stdout, b"1.4.3+dfsg-1");
+    exercise_fixed_hex(Path::new("/usr/sbin/clamd"), "OK")
+}

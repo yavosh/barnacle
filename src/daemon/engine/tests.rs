@@ -1020,17 +1020,27 @@ fn stock_openioc_hashes_across_generations() -> io::Result<()> {
 #[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
 fn stock_yara_literals_across_generations() -> io::Result<()> {
     const YARA: &str = "YARA.ProfileStationery.UNOFFICIAL";
+    const BINARY: &str = "YARA.ProfileReceiptBinary.UNOFFICIAL";
     const WHOLE: &str = "Profile.YaraWhole.UNOFFICIAL";
     let later =
         PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
     let receipt = b"Warehouse stationery receipt: paper clips";
     let exact = b"Library stationery receipt: paper clips";
     let other = b"Warehouse stationery receipt: pencils";
+    let binary = b"Receipt item total:\x00\x2a\x00";
+    let other_binary = b"Receipt item total:\x00\x2b\x00";
     let archive = zip::zip(&[("receipt.txt", receipt)], true, false, false)?;
     let yara = r#"rule ProfileStationery {
         strings:
             $receipt = "stationery receipt"
             $item = "paper clips"
+        condition:
+            all of them
+    }
+    rule ProfileReceiptBinary {
+        strings:
+            $tag = "Receipt item total"
+            $number = { 00 2A 00 }
         condition:
             all of them
     }"#;
@@ -1047,6 +1057,8 @@ fn stock_yara_literals_across_generations() -> io::Result<()> {
             (&archive, Some(YARA)),
             (exact, Some(WHOLE)),
             (other, None),
+            (binary, Some(BINARY)),
+            (other_binary, None),
         ];
         compare_verified_controls(
             &f,
