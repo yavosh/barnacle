@@ -407,3 +407,139 @@ fn stock_yara_fixed_hex() -> io::Result<()> {
     assert_eq!(package.stdout, b"1.4.3+dfsg-1");
     exercise_fixed_hex(Path::new("/usr/sbin/clamd"), "OK")
 }
+
+fn exercise_nocase(executable: &Path, miss: &str) -> io::Result<()> {
+    let rules = r#"
+rule ReceiptFolded {
+    strings:
+        $label = "Receipt for Paper Clips" nocase
+    condition:
+        $label
+}
+rule ReceiptExactPens {
+    strings:
+        $label = "Receipt for Pens"
+    condition:
+        $label
+}
+rule ReceiptFoldedPens {
+    strings:
+        $label = "Receipt for Pens" nocase
+    condition:
+        $label
+}
+rule ReceiptFoldedAnd {
+    strings:
+        $label = "Receipt quantity" nocase
+        $code = "Stationery Code 42"
+    condition:
+        $label and $code
+}
+rule ReceiptFoldedAny {
+    strings:
+        $label = "Receipt notebooks" nocase
+        $code = "Office Order 17"
+    condition:
+        any of them
+}
+"#;
+    let upper = b"RECEIPT FOR PAPER CLIPS";
+    let whole = b"RECEIPT FOR PAPER CLIPS Office hash receipt";
+    let body = b"Receipt for paper clips Office body receipt";
+    let hdb = format!(
+        "{}:{}:Receipt.WholeFolded\n",
+        hex(&Md5::digest(whole)),
+        whole.len()
+    );
+    let ndb = format!("Receipt.BodyFolded:0:*:{}\n", hex(b"Office body receipt"));
+    let archive = zip::zip(&[("receipt.txt", upper)], true, false, false)?;
+    compare(
+        executable,
+        miss,
+        rules,
+        "yara",
+        &[("receipt.hdb", &hdb), ("receipt.ndb", &ndb)],
+        "",
+        &[
+            (
+                "ordinary title label",
+                b"Receipt for Paper Clips",
+                Some("YARA.ReceiptFolded"),
+            ),
+            (
+                "ordinary upper-case label",
+                upper,
+                Some("YARA.ReceiptFolded"),
+            ),
+            (
+                "ordinary lower-case label",
+                b"receipt for paper clips",
+                Some("YARA.ReceiptFolded"),
+            ),
+            ("different receipt label", b"Receipt for folders", None),
+            (
+                "case-sensitive earlier rule",
+                b"Receipt for Pens",
+                Some("YARA.ReceiptExactPens"),
+            ),
+            (
+                "folded rule and case-sensitive coexistence",
+                b"Receipt for pens",
+                Some("YARA.ReceiptFoldedPens"),
+            ),
+            (
+                "combined conditions",
+                b"Receipt quantity Stationery Code 42",
+                Some("YARA.ReceiptFoldedAnd"),
+            ),
+            (
+                "ordinary upper-case label with exact code",
+                b"RECEIPT QUANTITY Stationery Code 42",
+                Some("YARA.ReceiptFoldedAnd"),
+            ),
+            ("conjunction missing code", b"Receipt quantity", None),
+            (
+                "case-sensitive companion remains exact",
+                b"Receipt quantity Stationery code 42",
+                None,
+            ),
+            (
+                "folded alternative",
+                b"RECEIPT NOTEBOOKS",
+                Some("YARA.ReceiptFoldedAny"),
+            ),
+            (
+                "exact alternative",
+                b"Office Order 17",
+                Some("YARA.ReceiptFoldedAny"),
+            ),
+            ("exact alternative does not fold", b"Office order 17", None),
+            (
+                "whole-file hash precedence",
+                whole,
+                Some("Receipt.WholeFolded"),
+            ),
+            ("body precedence", body, Some("Receipt.BodyFolded")),
+            ("ordinary ZIP member", &archive, Some("YARA.ReceiptFolded")),
+        ],
+    )
+}
+
+#[test]
+fn barnacle_yara_nocase() -> io::Result<()> {
+    exercise_nocase(
+        Path::new(env!("CARGO_BIN_EXE_barnacle")),
+        "Incomplete scan: unsupported detection coverage. ERROR",
+    )
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1"]
+fn stock_yara_nocase() -> io::Result<()> {
+    let package = Command::new("dpkg-query")
+        .args(["-W", "-f=${Version}", "clamav-daemon"])
+        .output()?;
+    assert!(package.status.success());
+    assert_eq!(package.stdout, b"1.4.3+dfsg-1");
+    exercise_nocase(Path::new("/usr/sbin/clamd"), "OK")
+}

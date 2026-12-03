@@ -211,3 +211,28 @@ fn yara_fixed_hex_requires_bounded_byte_pairs() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn yara_nocase_only_qualifies_text_literals() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("receipt.yara");
+    let load = |literal: &str| {
+        std::fs::write(
+            &path,
+            format!("rule Receipt {{ strings: $label = {literal} condition: $label }}"),
+        )?;
+        LogicalIndex::load_with(&[(&path, false)], 213, &IgnoreSet::default(), |p| {
+            File::open(p)
+        })
+    };
+    assert_eq!(load(r#""Receipt for pens" nocase"#)?.rule_count(), 1);
+    for literal in [
+        r#""Receipt for pens" nocase nocase"#,
+        "{ 52 43 50 54 } nocase",
+    ] {
+        let error = load(literal).err().expect("unqualified modifier");
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("receipt.yara"));
+    }
+    Ok(())
+}
