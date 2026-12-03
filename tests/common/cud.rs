@@ -5,7 +5,13 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub fn build_cud(root: &Path, version: u32, hashes: &str, body: &str) -> io::Result<PathBuf> {
+pub fn build_cud(
+    root: &Path,
+    version: u32,
+    hashes: &str,
+    body: &str,
+    hsb: &str,
+) -> io::Result<PathBuf> {
     fs::create_dir(root)?;
     // A local fixture only. Do not use a distributed or signed database.
     fs::write(
@@ -15,6 +21,7 @@ pub fn build_cud(root: &Path, version: u32, hashes: &str, body: &str) -> io::Res
     fs::create_dir(root.join("empty"))?;
     fs::write(root.join("receipt.hdb"), hashes)?;
     fs::write(root.join("receipt.ndb"), body)?;
+    fs::write(root.join("receipt.hsb"), hsb)?;
     generate_cud(root, version)
 }
 

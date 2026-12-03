@@ -8,6 +8,8 @@ mod zip;
 
 use daemon::{Daemon, stream_frame, unix_request};
 use md5::{Digest, Md5};
+use sha1::Sha1;
+use sha2::Sha256;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -22,6 +24,13 @@ fn hex(bytes: &[u8]) -> String {
 
 fn hash(bytes: &[u8], name: &str) -> String {
     format!("{}:{}:{name}\n", hex(&Md5::digest(bytes)), bytes.len())
+}
+
+fn sha_hash(digest: &[u8], size: Option<usize>, name: &str) -> String {
+    match size {
+        Some(size) => format!("{}:{size}:{name}\n", hex(digest)),
+        None => format!("{}:*:{name}:73\n", hex(digest)),
+    }
 }
 
 fn body(bytes: &[u8], name: &str) -> String {
@@ -41,6 +50,54 @@ fn build(root: &Path, version: u32, name: &str) -> io::Result<PathBuf> {
         ]
         .concat(),
         &body(b"Receipt for pens", "Receipt.ArchiveBody"),
+        &[
+            sha_hash(
+                &Sha1::digest(b"Receipt for erasers"),
+                Some(b"Receipt for erasers".len()),
+                "Receipt.ArchiveSHA1",
+            ),
+            sha_hash(
+                &Sha1::digest(b"Receipt for clips"),
+                None,
+                "Receipt.ArchiveSHA1Wildcard",
+            ),
+            sha_hash(
+                &Sha256::digest(b"Receipt for paper"),
+                Some(b"Receipt for paper".len()),
+                &format!("{name}.SHA256"),
+            ),
+            sha_hash(
+                &Sha256::digest(b"Receipt for binders"),
+                None,
+                "Receipt.ArchiveSHA256Wildcard",
+            ),
+            sha_hash(
+                &Sha1::digest(b"Receipt for boxes"),
+                None,
+                "Receipt.ArchiveBoxWildcard",
+            ),
+            sha_hash(
+                &Sha1::digest(b"Receipt for boxes"),
+                Some(b"Receipt for boxes".len()),
+                "Receipt.ArchiveBoxExact",
+            ),
+            sha_hash(
+                &Sha256::digest(b"Receipt for stamps"),
+                Some(b"Receipt for stamps".len() + 1),
+                "Receipt.ArchiveWrongSize",
+            ),
+            sha_hash(
+                &Sha256::digest(b"Receipt for rulers"),
+                Some(b"Receipt for rulers".len()),
+                "Receipt.ArchiveSHAIgnored",
+            ),
+            sha_hash(
+                &Sha1::digest(b"Receipt for crayons"),
+                Some(b"Receipt for crayons".len()),
+                "Receipt.ArchiveSHAAllowed",
+            ),
+        ]
+        .concat(),
     )
 }
 
@@ -78,10 +135,17 @@ fn exercise(executable: &Path, miss: &str, candidate: bool) -> io::Result<()> {
         db.join("local.ndb"),
         body(b"Receipt for notebooks", "Receipt.LocalBody"),
     )?;
-    fs::write(db.join("local.ign2"), "Receipt.ArchiveIgnored\n")?;
+    fs::write(
+        db.join("local.ign2"),
+        "Receipt.ArchiveIgnored\nReceipt.ArchiveSHAIgnored\n",
+    )?;
     fs::write(
         db.join("local.fp"),
-        hash(b"Receipt for folders", "Receipt.LocalAllowlist"),
+        [
+            hash(b"Receipt for folders", "Receipt.LocalAllowlist"),
+            hash(b"Receipt for crayons", "Receipt.LocalSHAAllowlist"),
+        ]
+        .concat(),
     )?;
     let config = root.path().join("clamd.conf");
     let socket = root.path().join("sock");
@@ -142,6 +206,46 @@ fn exercise(executable: &Path, miss: &str, candidate: bool) -> io::Result<()> {
             b"Receipt for folders",
             miss,
         ),
+        (
+            "archive SHA1 exact",
+            b"Receipt for erasers",
+            "Receipt.ArchiveSHA1.UNOFFICIAL FOUND",
+        ),
+        (
+            "archive SHA1 wildcard",
+            b"Receipt for clips",
+            "Receipt.ArchiveSHA1Wildcard.UNOFFICIAL FOUND",
+        ),
+        (
+            "archive SHA256 exact",
+            b"Receipt for paper",
+            "Receipt.ArchiveFirst.SHA256.UNOFFICIAL FOUND",
+        ),
+        (
+            "archive SHA256 wildcard",
+            b"Receipt for binders",
+            "Receipt.ArchiveSHA256Wildcard.UNOFFICIAL FOUND",
+        ),
+        (
+            "archive SHA1 exact before wildcard",
+            b"Receipt for boxes",
+            "Receipt.ArchiveBoxExact.UNOFFICIAL FOUND",
+        ),
+        (
+            "archive SHA256 mismatched size",
+            b"Receipt for stamps",
+            miss,
+        ),
+        (
+            "local ignore applies to SHA256 archive name",
+            b"Receipt for rulers",
+            miss,
+        ),
+        (
+            "local MD5 allowlist applies to SHA1 archive hit",
+            b"Receipt for crayons",
+            miss,
+        ),
         ("unmatched receipt", b"Receipt for envelopes", miss),
         (
             "ordinary ZIP member",
@@ -158,6 +262,12 @@ fn exercise(executable: &Path, miss: &str, candidate: bool) -> io::Result<()> {
         b"Receipt for pencils",
         "Receipt.ArchiveFirst.UNOFFICIAL FOUND",
     )?;
+    expect(
+        &socket,
+        "archive SHA256 remains active before reload",
+        b"Receipt for paper",
+        "Receipt.ArchiveFirst.SHA256.UNOFFICIAL FOUND",
+    )?;
     assert_eq!(unix_request(&socket, b"zRELOAD\0")?, "RELOADING\0");
     let frame = stream_frame(b"Receipt for pencils")?;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -170,6 +280,12 @@ fn exercise(executable: &Path, miss: &str, candidate: bool) -> io::Result<()> {
         assert!(Instant::now() < deadline, "new local CUD was not activated");
         thread::sleep(Duration::from_millis(25));
     }
+    expect(
+        &socket,
+        "archive SHA256 replacement activated",
+        b"Receipt for paper",
+        "Receipt.ArchiveSecond.SHA256.UNOFFICIAL FOUND",
+    )?;
     expect(
         &socket,
         "local rules remain active after reload",
@@ -211,6 +327,12 @@ fn exercise(executable: &Path, miss: &str, candidate: bool) -> io::Result<()> {
             "unqualified CUD cannot replace active generation",
             b"Receipt for pencils",
             "Receipt.ArchiveSecond.UNOFFICIAL FOUND",
+        )?;
+        expect(
+            &socket,
+            "failed reload keeps current archive SHA256",
+            b"Receipt for paper",
+            "Receipt.ArchiveSecond.SHA256.UNOFFICIAL FOUND",
         )?;
     }
     Ok(())
