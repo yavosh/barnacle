@@ -25,7 +25,7 @@ See the [compatibility matrix](docs/compatibility-matrix.md) for qualified featu
 | --- | --- | --- |
 | Signature coverage | Official-feed scans still report incomplete coverage. Remaining local formats, unsupported rule forms, and full-feed detection precedence need qualification. | [Auxiliary signatures and precedence](https://github.com/yavosh/barnacle/issues/10) |
 | Bytecode and heuristics | Qualify remaining bytecode operations, hook interactions, and heuristic outcomes against the pinned feed. | [Bytecode and heuristics](https://github.com/yavosh/barnacle/issues/4) |
-| Executable unpacking | Test more UPX releases and compiler outputs. Match stock handling of unusual UPX streams and add the remaining PE unpackers. | [UPX releases](https://github.com/yavosh/barnacle/issues/24) · [Compiler coverage](https://github.com/yavosh/barnacle/issues/25) · [Other unpackers](https://github.com/yavosh/barnacle/issues/26) · [UPX stream handling](https://github.com/yavosh/barnacle/issues/27) |
+| Executable unpacking | Ordinary UPX 3.96, 4.2.4, and 5.3.1 fixtures match stock. More compiler outputs and remaining PE unpackers need qualification. | [Qualified UPX releases](https://github.com/yavosh/barnacle/issues/24) · [Compiler coverage](https://github.com/yavosh/barnacle/issues/25) · [Other unpackers](https://github.com/yavosh/barnacle/issues/26) · [UPX stream handling](https://github.com/yavosh/barnacle/issues/27) |
 | Production qualification | Test existing clients and Depot upload flows. Measure full-daemon memory, throughput, and p95 latency against stock. | [Release qualification](https://github.com/yavosh/barnacle/issues/12) · [Release criteria](docs/clamd-roadmap.md#release-criteria) |
 
 Follow detailed compatibility and overall release readiness in the project tracker. [Compatibility matrix](docs/compatibility-matrix.md) · [Drop-in replacement](https://github.com/yavosh/barnacle/issues/5)
@@ -38,7 +38,7 @@ See the [offline matcher guide](docs/whole-file-hashes.md), [benchmark protocol]
 
 Use the [Rust compatibility runner](docs/compatibility/replay.md) to compare a candidate daemon with the pinned Debian clamd.
 
-The [stock memory profile](docs/stock-memory-profile.md) measures clamd during scans and reloads and compares signature-family storage costs.
+The [stock memory profile](docs/stock-memory-profile.md) includes the December 2026 container refresh and the original fresh-guest measurements.
 
 ## License
 
