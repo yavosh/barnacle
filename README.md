@@ -6,16 +6,25 @@ Barnacle is an independent Rust implementation of `clamd`, the ClamAV scanning d
 The goal is a drop-in replacement that works with existing clients, configuration, and ClamAV signature databases.
 Barnacle builds as a single executable. It aims to use less memory while matching stock scan throughput and p95 latency.
 
-Barnacle can report findings from whole-file hashes, body patterns, logical signatures, and selected archive and file checks.
-Findings use the ClamAV signature name. Scans that require unsupported coverage return an incomplete-scan error.
-Use stock `clamd` for production scan verdicts while the gaps below remain. [Body signature coverage](docs/body-patterns.md)
+## Current implementation
+
+The compatibility reference is Debian 13 arm64, with ClamAV 1.4.3+dfsg-1.
+
+- The daemon supports tested Unix and TCP clients, command framing, session handling, reloads, and local logging.
+- Whole-file hashes, body patterns, and logical signatures report ClamAV signature names. Selected bytecode, heuristic, and object checks also produce findings.
+- The daemon authenticates CVD and CLD archives and validates each generation. Failed reloads preserve the active generation.
+- Paired tests cover legacy patterns and metadata, PE import hashes, OpenIOC, and selected YARA and CUD formats.
+
+Scans that require unsupported coverage return an incomplete-scan error.
+Use stock `clamd` for production scan verdicts while the gaps below remain.
+See the [compatibility matrix](docs/compatibility-matrix.md) for qualified features and the [body signature coverage](docs/body-patterns.md).
 
 ## Current gaps
 
 | Area | Remaining work | Tracking |
 | --- | --- | --- |
-| Official signature databases | Barnacle loads file type, mail URL, PE certificate, and optional PUA rules from verified archives. Official-feed scans still report incomplete coverage. Additional URL formats remain open. | [Auxiliary signatures and precedence](https://github.com/yavosh/barnacle/issues/10) |
-| Bytecode and heuristics | Verify remaining bytecode hooks and heuristic outcomes against the pinned ClamAV feed. | [Bytecode and heuristics](https://github.com/yavosh/barnacle/issues/4) |
+| Signature coverage | Official-feed scans still report incomplete coverage. Remaining local formats, unsupported rule forms, and full-feed detection precedence need qualification. | [Auxiliary signatures and precedence](https://github.com/yavosh/barnacle/issues/10) |
+| Bytecode and heuristics | Qualify remaining bytecode operations, hook interactions, and heuristic outcomes against the pinned feed. | [Bytecode and heuristics](https://github.com/yavosh/barnacle/issues/4) |
 | Executable unpacking | Test more UPX releases and compiler outputs. Match stock handling of unusual UPX streams and add the remaining PE unpackers. | [UPX releases](https://github.com/yavosh/barnacle/issues/24) · [Compiler coverage](https://github.com/yavosh/barnacle/issues/25) · [Other unpackers](https://github.com/yavosh/barnacle/issues/26) · [UPX stream handling](https://github.com/yavosh/barnacle/issues/27) |
 | Production qualification | Test existing clients and Depot upload flows. Measure full-daemon memory, throughput, and p95 latency against stock. | [Release qualification](https://github.com/yavosh/barnacle/issues/12) · [Release criteria](docs/clamd-roadmap.md#release-criteria) |
 
