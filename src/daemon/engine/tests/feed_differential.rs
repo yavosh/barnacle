@@ -282,3 +282,5 @@ fn signed_feed_differential() -> io::Result<()> {
     );
     Ok(())
 }
+
+mod matrix;

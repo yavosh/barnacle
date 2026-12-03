@@ -199,6 +199,62 @@ The interpreter invocation counts and production partial gate remain unchanged.
 The proof applies only to the tested ordinary stream profile.
 This corpus does not establish complete official-feed detection coverage.
 
+### Signed-feed profile matrix
+
+The [profile matrix](../src/daemon/engine/tests/feed_differential/matrix.rs) extends the same verified corpus to 40 ordinary fixtures.
+It adds the independent qpdf control, a classic PDF, and three ordinary encrypted PDF controls.
+It also adds XZ, data-only ELF and Mach-O objects, ordinary DMG and UDF images, and example-domain HTML mail.
+The remaining controls are a nested receipt ZIP and ZIP containers with an encrypted PDF.
+One ZIP includes the canonical EICAR test file as a second member.
+
+The matrix tests every combination of `Bytecode`, `HeuristicAlerts`, and `HeuristicScanPrecedence`.
+All eight profiles enable `AlertEncryptedDoc` and use the full 40-file corpus.
+Two additional profiles enable `AlertExceedsMax` and set either `MaxRecursion 1` or `MaxFiles 1`.
+They each scan a plain receipt, stored and deflated ZIPs, nested ZIP, and the XZ control.
+The two limit profiles enable bytecode and heuristic alerts, use deferred precedence, and disable encrypted-document alerts.
+Other settings and archive verification match the preceding differential suite.
+
+```sh
+BARNACLE_CVD_DIR=/path/to/28187-snapshot \
+BARNACLE_LATER_DAILY_CVD=/path/to/28197/daily.cvd \
+cargo test --release --locked --features qualification --bin barnacle signed_feed_profile_matrix -- --ignored --nocapture
+```
+
+Both signed daily generations pass all ten profiles on the one-vCPU, 2 GB reference.
+The test asserts exact stock outcomes and the actual matching pipeline's verdicts.
+It also asserts interpreter entry counts for every profile.
+
+| Daily version | Profiles | Cases | Exact findings | Internal misses | Incomplete | Disagreements | Errors | Skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 28187 | 10 | 330 | 50 | 280 | 0 | 0 | 0 | 0 |
+| 28197 | 10 | 330 | 50 | 280 | 0 | 0 | 0 | 0 |
+| **Total** | **20** | **660** | **100** | **560** | **0** | **0** | **0** | **0** |
+
+Each full profile has five exact findings and 35 internal misses.
+Both limit profiles report their exact `Heuristics.Limits.Exceeded.*` names on all five controls.
+The password-protected PDF and its ZIP report `Heuristics.Encrypted.PDF`.
+The ordinary openable encrypted documents miss.
+The two standard EICAR controls report `Eicar-Test-Signature`.
+The ZIP with both positive controls confirms the configured precedence, with both engines reporting the same finding.
+All 660 production gate responses remain incomplete.
+
+The counts for each full profile are identical across the two daily generations.
+The enabled-bytecode counts are also identical for both `HeuristicAlerts` settings.
+
+| Profile | PDF Pre | PDF Parsed | PDF PostDump | PDF End | PE unpacker | PE_ALL | Logical |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bytecode enabled, deferred precedence | 16 | 16 | 40 | 10 | 1 | 0 | 0 |
+| Bytecode enabled, immediate precedence | 16 | 10 | 28 | 4 | 1 | 0 | 0 |
+| Bytecode disabled | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Either limit profile | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+The ordinary encrypted PDFs supply genuine PDF END execution evidence.
+The full feed still selects an earlier EICAR rule before logical bytecode runs.
+The separate signed bytecode-only EICAR comparison supplies logical execution evidence.
+No input was derived from malware rule patterns.
+This matrix does not exercise PE_ALL or full-feed logical bytecode.
+The production partial gate remains mandatory.
+
 ## Supported execution
 
 The Rust interpreter executes logical bytecode with typed integer locals, arithmetic, comparisons, casts, branches, and loops.
