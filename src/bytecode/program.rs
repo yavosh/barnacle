@@ -25,6 +25,8 @@ const MAX_CALL_DEPTH: usize = 64;
 
 #[derive(Debug)]
 pub struct Program {
+    #[cfg(feature = "qualification")]
+    identity: super::qualification::ModuleIdentity,
     hook: u64,
     trigger: Box<str>,
     functions: Vec<Function>,
@@ -247,6 +249,8 @@ impl Program {
             return Err(unsupported("conditional PDF hook match counters"));
         }
         Ok(Some(Self {
+            #[cfg(feature = "qualification")]
+            identity: super::qualification::ModuleIdentity::new(contents),
             hook,
             trigger: trigger.into(),
             uses_match_offsets,
@@ -406,6 +410,7 @@ impl Program {
     ) -> io::Result<PdfHookResult<'_>> {
         #[cfg(feature = "qualification")]
         super::qualification::record(
+            self.identity,
             scan.pdf.as_ref().map(|context| context.phase),
             self.is_pe_all_hook(),
             self.is_pe_unpacker(),

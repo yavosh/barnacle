@@ -198,11 +198,16 @@ fn signed_feed_differential() -> io::Result<()> {
         let mut db = Generation::load(&f.config)?;
         assert_eq!(db.version(), version);
         assert!(db.partial_only);
+        qualification::take_distinct();
         let gated = cases
             .iter()
             .map(|case| reported(db.scan_checked(case.bytes.as_slice(), || Ok(()))))
             .collect::<Vec<_>>();
         assert!(gated.iter().all(|outcome| *outcome == Outcome::Incomplete));
+        assert_eq!(
+            qualification::take_distinct(),
+            qualification::DistinctCounts::default()
+        );
 
         // Exercise the actual matcher with the verified signed feed in this test only.
         db.partial_only = false;
@@ -226,7 +231,10 @@ fn signed_feed_differential() -> io::Result<()> {
             summary.record(&stock, &internal);
             total.record(&stock, &internal);
         }
-        println!("{version}\tsummary={summary:?}\tinvocations={exercised:?}");
+        let distinct = qualification::take_distinct();
+        println!(
+            "{version}\tsummary={summary:?}\tinvocations={exercised:?}\tdistinct={distinct:?}"
+        );
         assert_eq!(
             exercised,
             qualification::Counts {
@@ -240,6 +248,15 @@ fn signed_feed_differential() -> io::Result<()> {
             },
             "{version}: expected interpreter invocations for the pinned corpus"
         );
+        assert_eq!(
+            distinct,
+            qualification::DistinctCounts {
+                pdf: 2,
+                pe_unpacker: 1,
+                ..qualification::DistinctCounts::default()
+            },
+            "{version}: distinct executed modules for the pinned corpus"
+        );
         drop(db);
 
         // Isolate ordinary PDF traversal from signed bytecode hook metadata.
@@ -252,8 +269,13 @@ fn signed_feed_differential() -> io::Result<()> {
         };
         let mut db = Generation::load(&f.config)?;
         assert!(db.partial_only);
+        qualification::take_distinct();
         let gated = reported(db.scan_checked(pdf.bytes.as_slice(), || Ok(())));
         assert_eq!(gated, Outcome::Incomplete);
+        assert_eq!(
+            qualification::take_distinct(),
+            qualification::DistinctCounts::default()
+        );
         db.partial_only = false;
         db.needs_hashes = db.has_hash_rules;
         let (reported, internal, counts) = qualified_scan(&db, pdf.bytes.as_slice());
@@ -261,6 +283,10 @@ fn signed_feed_differential() -> io::Result<()> {
             "{version}\tpdf diagnostic Bytecode=no\tstock={stock:?}\tgated={gated:?}\treported={reported:?}\tinternal={internal:?}\tinvocations={counts:?}"
         );
         diagnostic.record(&stock, &internal);
+        assert_eq!(
+            qualification::take_distinct(),
+            qualification::DistinctCounts::default()
+        );
         assert_eq!(
             counts,
             qualification::Counts::default(),
