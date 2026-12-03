@@ -187,3 +187,27 @@ fn yara_named_conditions_reject_unused_declarations() -> io::Result<()> {
     assert!(error.to_string().contains("unreferenced YARA string"));
     Ok(())
 }
+
+#[test]
+fn yara_fixed_hex_requires_bounded_byte_pairs() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("receipt.yara");
+    let load = |text: &str| {
+        std::fs::write(&path, text)?;
+        LogicalIndex::load_with(&[(&path, false)], 213, &IgnoreSet::default(), |p| {
+            File::open(p)
+        })
+    };
+    let rule = |bytes: &str| {
+        format!("rule Receipt {{ strings: $record = {{ {bytes} }} condition: $record }}")
+    };
+    assert_eq!(load(&rule("52 43 50 54 00 07"))?.rule_count(), 1);
+    for bytes in ["52 4G".to_owned(), "52 435".to_owned(), "52 ".repeat(4097)] {
+        let error = load(&rule(&bytes))
+            .err()
+            .expect("unqualified fixed hex literal");
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("receipt.yara"));
+    }
+    Ok(())
+}
