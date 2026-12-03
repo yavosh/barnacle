@@ -2,7 +2,7 @@
 use super::PdfPhase;
 use std::cell::Cell;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Counts {
     pub logical: u32,
     pub pdf_pre: u32,

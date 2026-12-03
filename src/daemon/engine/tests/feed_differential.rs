@@ -227,6 +227,19 @@ fn signed_feed_differential() -> io::Result<()> {
             total.record(&stock, &internal);
         }
         println!("{version}\tsummary={summary:?}\tinvocations={exercised:?}");
+        assert_eq!(
+            exercised,
+            qualification::Counts {
+                logical: 0,
+                pdf_pre: 2,
+                pdf_parsed: 2,
+                pdf_post_dump: 8,
+                pdf_end: 0,
+                pe_all: 0,
+                pe_unpacker: 1,
+            },
+            "{version}: expected interpreter invocations for the pinned corpus"
+        );
         drop(db);
 
         // Isolate ordinary PDF traversal from signed bytecode hook metadata.
@@ -248,6 +261,11 @@ fn signed_feed_differential() -> io::Result<()> {
             "{version}\tpdf diagnostic Bytecode=no\tstock={stock:?}\tgated={gated:?}\treported={reported:?}\tinternal={internal:?}\tinvocations={counts:?}"
         );
         diagnostic.record(&stock, &internal);
+        assert_eq!(
+            counts,
+            qualification::Counts::default(),
+            "{version}: Bytecode=no must not enter the interpreter"
+        );
     }
     println!("total={total:?}\tpdf-diagnostic={diagnostic:?}");
     assert_eq!(
