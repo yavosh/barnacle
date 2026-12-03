@@ -2353,3 +2353,64 @@ fn stock_bytecode_environment() -> io::Result<()> {
     verify_stock()?;
     compare_environment(Path::new("/usr/sbin/clamd"), STOCK_MISS)
 }
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1"]
+fn ordinary_qpdf_hook_metadata() -> io::Result<()> {
+    let package = std::process::Command::new("dpkg-query")
+        .args(["-W", "-f=${Version}", "clamav-daemon"])
+        .output()?;
+    assert!(package.status.success());
+    assert_eq!(package.stdout, b"1.4.3+dfsg-1");
+    let fixtures = [
+        include_bytes!("fixtures/pdf/qpdf-object-stream.pdf").as_slice(),
+        include_bytes!("fixtures/pdf/qpdf-object-stream-generated.pdf").as_slice(),
+    ];
+    for (executable, miss) in [
+        (Path::new("/usr/sbin/clamd"), STOCK_MISS),
+        (Path::new(env!("CARGO_BIN_EXE_barnacle")), PARTIAL_MISS),
+    ] {
+        let root = tempfile::tempdir()?;
+        fs::create_dir(root.path().join("db"))?;
+        fs::write(
+            root.path().join("db/phase.cbc"),
+            scalar::pdf_ordinary_metadata(),
+        )?;
+        let (_daemon, socket) = start(
+            root.path(),
+            executable,
+            "Debug yes\nBytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n",
+        )?;
+        let mut log = fs::File::open(root.path().join("clamd.log"))?;
+        use std::io::{Seek, SeekFrom};
+        for (index, pdf) in fixtures.into_iter().enumerate() {
+            log.seek(SeekFrom::End(0))?;
+            let reply = unix_request(&socket, &stream_frame(pdf)?)?;
+            let mut trace = String::new();
+            log.read_to_string(&mut trace)?;
+            let values: Vec<u32> = trace
+                .as_bytes()
+                .windows(10)
+                .filter_map(|field| std::str::from_utf8(field).ok()?.parse::<u32>().ok())
+                .filter(|n| matches!(*n >> 24, 0x51 | 0x52))
+                .collect();
+            let phases: Vec<_> = values
+                .iter()
+                .filter(|n| *n >> 24 == 0x51)
+                .map(|n| ((n >> 16) & 255, n & 0xffff))
+                .collect();
+            let counts: Vec<_> = values
+                .iter()
+                .filter(|n| *n >> 24 == 0x52)
+                .map(|n| n & 0xffff)
+                .collect();
+            println!(
+                "{executable:?} qpdf {index}: phases={phases:?} counts={counts:?} reply={reply:?}"
+            );
+            assert_eq!(reply, miss);
+            assert_eq!(phases, [(4, 0), (1, 0), (2, 0), (2, 0), (2, 0), (2, 0)]);
+            assert_eq!(counts, [0, 4, 4, 4, 4, 4]);
+        }
+    }
+    Ok(())
+}

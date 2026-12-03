@@ -7,6 +7,8 @@ use crate::bytecode::{PdfHookContext, PdfHookObject, PdfPhase};
 use memchr::memmem;
 use std::io;
 
+mod ordinary;
+
 pub(super) struct Hooks<'a> {
     parent: &'a [u8],
     start: usize,
@@ -14,6 +16,7 @@ pub(super) struct Hooks<'a> {
     physical_end: usize,
     flags: Option<u32>,
     known_nonzero: bool,
+    ordinary: Option<ordinary::Layout>,
 }
 
 impl<'a> Hooks<'a> {
@@ -26,7 +29,52 @@ impl<'a> Hooks<'a> {
             physical_end: 0,
             flags,
             known_nonzero: flags.is_some_and(|v| v != 0),
+            ordinary: None,
         }
+    }
+
+    /// Recognize ordinary object and cross-reference streams only after proving their layout.
+    pub fn qualify_ordinary(&mut self, sink: &mut dyn ChildSink) -> io::Result<()> {
+        if self.start == 0 && self.flags == Some(0) {
+            self.ordinary = ordinary::verify(self.parent, sink.remaining(), || sink.check())?;
+        }
+        Ok(())
+    }
+
+    pub fn ordinary_header_end(&self, body: usize) -> Option<usize> {
+        Some(self.ordinary.as_ref()?.metadata(body)?.header_end)
+    }
+
+    pub fn ordinary_flate_start(
+        &self,
+        object: &super::Object<'_>,
+        encoded: &[u8],
+    ) -> Option<FlateStart> {
+        let metadata = self.ordinary.as_ref()?.metadata(object.start)?;
+        if !self.can_verify_object()
+            || (object.object_stream, object.xref)
+                != match metadata.kind {
+                    ordinary::Kind::Object => (true, false),
+                    ordinary::Kind::Xref => (false, true),
+                }
+            || object.extra_stream_lf
+            || !std::ptr::eq(encoded, self.parent.get(metadata.encoded.clone())?)
+        {
+            return None;
+        }
+        Some(FlateStart {
+            lone_cr: false,
+            retry: false,
+            direct_trim: None,
+        })
+    }
+
+    pub fn ordinary_object(&self, object: &super::Object<'_>) -> bool {
+        object.object_stream
+            && object.directory.is_none()
+            && object
+                .stream_bytes()
+                .is_some_and(|encoded| self.ordinary_flate_start(object, encoded).is_some())
     }
 
     pub fn run(
@@ -195,7 +243,14 @@ impl<'a> Hooks<'a> {
         }
         // The tokenizer skips comments. Stock's raw dictionary scan can still
         // recognize names in those bytes, so the exact flags are unknown.
-        if self.flags.is_some() && contains(&data[start..end - 6], b"%", || sink.check())? {
+        // For a proved ordinary stream, the complete dictionary ends before
+        // its validated binary payload. Other objects retain the conservative check.
+        let comment_end = self
+            .ordinary
+            .as_ref()
+            .and_then(|layout| layout.header_end(start, end))
+            .unwrap_or(end - 6);
+        if self.flags.is_some() && contains(&data[start..comment_end], b"%", || sink.check())? {
             self.unknown_flags();
         }
         self.physical_end = end;

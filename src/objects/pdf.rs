@@ -580,6 +580,9 @@ fn parse<'a>(
             start: input.pos,
             ..Object::default()
         };
+        let ordinary_header_end = hooks
+            .as_ref()
+            .and_then(|hooks| hooks.ordinary_header_end(obj.start));
         let mut has_opening = false;
         let mut standard_filter = false;
         let mut saw_filter = false;
@@ -602,6 +605,7 @@ fn parse<'a>(
             if let Some(hooks) = hooks.as_deref_mut()
                 && !matches!(tok, b"/Filter" | b"/Contents")
                 && !hooks::passive_token(tok)
+                && !ordinary_header_end.is_some_and(|end| input.pos <= end)
             {
                 hooks.unknown_flags();
             }
@@ -744,6 +748,7 @@ fn parse<'a>(
         if let Some(hooks) = hooks.as_deref_mut() {
             hooks.physical(obj.id, obj.start, input.pos, sink)?;
         }
+        let mut ordinary_metadata = false;
         if saw_filter
             && obj.filters.as_slice() == [Filter::Flate]
             && let Some(encoded) = obj.stream_bytes()
@@ -751,7 +756,12 @@ fn parse<'a>(
                 || lone_cr_opening
                 || filters::invalid_zlib_header(encoded))
         {
-            obj.flate_start = hooks::flate_start(&data[obj.start..input.pos - 6], encoded);
+            let known = hooks
+                .as_ref()
+                .and_then(|hooks| hooks.ordinary_flate_start(&obj, encoded));
+            ordinary_metadata = known.is_some();
+            obj.flate_start =
+                known.or_else(|| hooks::flate_start(&data[obj.start..input.pos - 6], encoded));
         }
         if let Some(hooks) = hooks.as_deref_mut() {
             if saw_filter && (obj.flate_start.is_none() || !hooks.can_verify_object()) {
@@ -761,8 +771,8 @@ fn parse<'a>(
                 hooks.filter_dictionary(&data[obj.start..input.pos], &dictionary);
             }
             if obj.unsupported
-                || obj.object_stream
-                || obj.xref
+                || (obj.object_stream || obj.xref || ordinary_header_end.is_some())
+                    && !ordinary_metadata
                 || standard_filter
                 || encrypt_entry
                 || dictionary.depth != 0
@@ -843,6 +853,9 @@ pub(super) fn extract(
             return Ok(result);
         }
     }
+    if let Some(hooks) = &mut hooks {
+        hooks.qualify_ordinary(sink)?;
+    }
     let data = &data[start..];
 
     let Some(mut pdf) = parse(
@@ -894,6 +907,7 @@ pub(super) fn extract(
         if obj.object_stream
             && obj.directory.is_none()
             && let Some(hooks) = &mut hooks
+            && !hooks.ordinary_object(&obj)
         {
             hooks.unknown_objects();
         }

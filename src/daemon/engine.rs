@@ -582,7 +582,16 @@ impl Generation {
     pub(super) fn scan_checked(
         &self,
         reader: impl Read,
+        alive: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<ScanResult> {
+        self.scan_checked_observed(reader, alive, |_| {})
+    }
+
+    fn scan_checked_observed(
+        &self,
+        reader: impl Read,
         mut alive: impl FnMut() -> io::Result<()>,
+        observe: impl FnOnce(&Verdict),
     ) -> io::Result<ScanResult> {
         let mut input = ScanInput {
             reader: reader.take(root_read_limit(self.objects.max_file_size)),
@@ -597,7 +606,7 @@ impl Generation {
             (io::copy(&mut input, &mut io::sink())?, None)
         };
         let object = input.object;
-        self.scan_prepared(size, hashes, alive, |visit| {
+        self.scan_prepared(size, hashes, alive, observe, |visit| {
             object
                 .expect("active matcher owns an object snapshot")
                 .with_bytes(visit)
@@ -613,10 +622,10 @@ impl Generation {
         if self.needs_hashes && !self.exceeds_file_size(size) {
             return object.with_bytes(|bytes| {
                 let hashes = FileHashes::from_bytes_checked(bytes, &mut alive)?;
-                self.scan_prepared(size, Some(hashes), alive, |visit| visit(bytes))
+                self.scan_prepared(size, Some(hashes), alive, |_| {}, |visit| visit(bytes))
             });
         }
-        self.scan_prepared(size, None, alive, |visit| object.with_bytes(visit))
+        self.scan_prepared(size, None, alive, |_| {}, |visit| object.with_bytes(visit))
     }
 
     fn exceeds_file_size(&self, size: u64) -> bool {
@@ -628,6 +637,7 @@ impl Generation {
         size: u64,
         hashes: Option<FileHashes>,
         mut alive: impl FnMut() -> io::Result<()>,
+        observe: impl FnOnce(&Verdict),
         with_bytes: impl FnOnce(&mut dyn FnMut(&[u8]) -> io::Result<Verdict>) -> io::Result<Verdict>,
     ) -> io::Result<ScanResult> {
         alive()?;
@@ -767,7 +777,9 @@ impl Generation {
             }
             return Ok(self.limit_result(Limit::MaxScanTime, hashes));
         }
-        Ok(match verdict? {
+        let verdict = verdict?;
+        observe(&verdict);
+        Ok(match verdict {
             Verdict::Found(name) => ScanResult::Found(Detection { name, hashes }),
             Verdict::Incomplete | Verdict::Miss | Verdict::Handlers { .. } => {
                 ScanResult::Incomplete

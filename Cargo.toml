@@ -6,6 +6,10 @@ description = "Experimental Rust scanner for ClamAV signatures"
 license = "MIT"
 publish = false
 
+[features]
+# Non-content counters for opt-in signed-feed qualification tests.
+qualification = []
+
 [dependencies]
 md-5 = { version = "0.11", features = ["oid"] }
 sha1 = { version = "0.11", features = ["oid"] }
