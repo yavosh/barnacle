@@ -142,7 +142,7 @@ Both also match an outer PE hash before processing a nested PE resource.
 `ScanPE no` disables nested PE extraction. `MaxEmbeddedPE` includes an exact-size resource, and zero disables the size cap.
 [ELF comparisons](../tests/object_macho.rs) · [Embedded PE comparisons](../tests/object_embedded.rs)
 
-Barnacle unpacks UPX 4.2.4 PE32 executables that use NRV2B, NRV2D, or NRV2E.
+Barnacle unpacks qualified UPX 3.96, 4.2.4, and 5.3.1 PE32 files that use NRV2B, NRV2D, or NRV2E.
 Before decoding, stock rounds the UPX0 and UPX1 virtual sizes up to 0x1000 and adds them.
 It checks that sum against `MaxFileSize` and the remaining `MaxScanSize`. Barnacle applies the same check.
 Barnacle rebuilds only the layout that the tests verify. It scans the rebuilt image as a child object.
@@ -156,8 +156,61 @@ Barnacle returns incomplete coverage when any other NRV decoder reaches an end m
 It also returns incomplete coverage when the declared decoder does not yield exactly the declared sizes.
 The same applies when the last `PE\0\0` in the decompressed data is not a valid PE32 header.
 For some of these files, stock builds a different image, scans the raw decompressed data, or decodes nothing.
-Barnacle does not unpack LZMA streams, DLL stubs, PE32+ files, or other UPX versions.
+Barnacle does not unpack LZMA streams, DLL stubs, PE32+ files, or unqualified UPX versions.
 Stock did not unpack the LZMA, DLL, or PE32+ fixtures either. [UPX comparisons](../tests/object_upx.rs)
+
+The [official-release comparison](../src/objects/upx/standard_tests.rs) covers the ordinary layout from UPX 3.96 and 5.3.1.
+It compares the default and three NRV compression methods on two harmless local programs against Debian clamd 1.4.3+dfsg-1.
+All 16 rebuilt children match stock byte for byte.
+Both engines report the same limit finding with a 32 KiB `MaxFileSize` or `MaxScanSize`.
+They also agree for `MaxRecursion 1` and `MaxFiles 1`. These cases use `AlertExceedsMax yes`.
+The original PE32 alignment, stream, size, and rebuild checks remain unchanged.
+
+The comparison used the official ARM64 Linux release archives.
+Their SHA-256 digests are:
+
+| Archive | SHA-256 |
+| --- | --- |
+| `upx-3.96-arm64_linux.tar.xz` | `a075eccc7fd84ed46dff50692e1869e42b1bd6fc25a81f651b9a13c1146476fc` |
+| `upx-5.3.1-arm64_linux.tar.xz` | `e227cff8f0458b9754c9fa8747d094237b34be0ad5466d6fc89d7cee542963a8` |
+
+Reproduce the comparison using the existing harmless `ledger.exe` and the `rich.c` and `rich.rc` sources in `tests/fixtures/upx`.
+Use i686 MinGW GCC 16.2.0 and GNU windres 2.47.20260726 to compile the rich program.
+The resulting input SHA-256 is `440e40babd8f9ea28e683b0a72d59c440e63305be2e2b34291440450653501e7`.
+
+```sh
+i686-w64-mingw32-windres rich.rc -O coff -o rich.res
+i686-w64-mingw32-gcc -O2 -s -mwindows -Wl,--no-insert-timestamp -o rich.exe rich.c rich.res -ladvapi32 -luser32
+```
+
+Use a disposable, network-disabled, unprivileged Linux container for the verified official UPX binaries.
+Do not run the packed executables.
+Pack each ordinary input with the default options and with `-9 --nrv2b`, `-9 --nrv2d`, and `-9 --nrv2e`.
+Save the files in a private `standard-fixtures` directory using the names in the test.
+Use pinned stock clamscan with `--leave-temps=yes` and a disposable temporary directory for each file.
+Load only the unrelated synthetic hash rule `00000000000000000000000000000000:6:Upx.Unrelated` for these extraction scans.
+Save each single reconstructed child in the sibling `stock-children` directory with a `.child` suffix.
+The ledger children have size 69,632 and MD5 `52bd7b6f5b3a2c728c73c46d48c1ac51`.
+The rich children have size 40,960 and MD5 `5227c717e29ce74e7db2068fde9cadaf`.
+
+For the daemon comparisons, load only the following synthetic local `.hdb` database.
+
+```text
+52bd7b6f5b3a2c728c73c46d48c1ac51:69632:Upx.Ledger
+5227c717e29ce74e7db2068fde9cadaf:40960:Upx.Rich
+```
+
+Set `Foreground yes`, `DisableCache yes`, `LocalSocket`, and `DatabaseDirectory`.
+Keep other scan options at their defaults except for the specified limit and `AlertExceedsMax yes` in each limit case.
+The default scans report the corresponding `.UNOFFICIAL` names.
+With `ScanPE no`, stock reports OK and Barnacle reports incomplete coverage.
+
+Run the ignored regression with the parent directory of both private fixture directories.
+The test verifies packed SHA-256, child size, child MD5, byte equality, and the four limit findings.
+
+```sh
+BARNACLE_UPX_REFERENCE_DIR=/path/to/private/reference cargo test --locked --lib official_upx_release_children -- --ignored
+```
 
 The benchmark used the 23,552-byte `rich-nrv2b.exe` and one local hash for its 73,728-byte rebuilt child.
 It used one pinned ARM64 CPU, 2 GiB of memory, no swap, and disabled scan caching.
@@ -203,7 +256,7 @@ Load `f1115e67ad8ce1425b5e945896ce4316:14458880:Workspace.Reference` as the only
 The packed fixture SHA-256 was `297ef42f6d4249288d1cab6f9f0a772a12eb8b95ea8841dae9de4749eb25edad`. [Raw measurements](benchmarks/object-upx-inventory.csv)
 
 Stock also runs FSG, MEW, Upack, Petite, PESpin, yC, WWPack, ASPack, and NsPack unpackers after its PE heuristics and bytecode hooks.
-Those stages belong to [#26](https://github.com/yavosh/barnacle/issues/26). Other UPX releases belong to [#24](https://github.com/yavosh/barnacle/issues/24). A packed executable without an earlier match returns incomplete coverage, never a clean result.
+Those stages belong to [#26](https://github.com/yavosh/barnacle/issues/26). Unqualified UPX releases belong to [#24](https://github.com/yavosh/barnacle/issues/24). A packed executable without an earlier match returns incomplete coverage, never a clean result.
 The UPX code follows the NRV bit-stream format and stock's observed output, not ClamAV source.
 The rebuilt image keeps stock's fixed DOS header and stub, so unpacked-child hashes match stock. The licensing decision in [#17](https://github.com/yavosh/barnacle/issues/17) keeps these bytes. [Reference PE pipeline](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pe.c)
 
