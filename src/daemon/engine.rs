@@ -408,6 +408,10 @@ impl Generation {
         } else {
             Feed::load_sources_with_ignores_and_pua(&hash_paths, PINNED_FLEVEL, &pua)?
         };
+        // The feed and ignore set own their data from these private snapshots.
+        for (path, _) in &hash_paths {
+            fs::remove_file(path)?;
+        }
         let partial_only = has_archive || feed.inventory.iter().any(|i| i.outside_matcher > 0);
         let has_hash_rules = !feed.rules.is_empty();
         let mut file_magic = (!magic_paths.is_empty())
@@ -448,10 +452,15 @@ impl Generation {
         } else {
             let mut sections =
                 Feed::load_section_sources_with_pua(&section_paths, PINNED_FLEVEL, &ignores, &pua)?;
+            for (path, _) in &section_paths {
+                fs::remove_file(path)?;
+            }
             let table = temp.path().join("sections.bhi");
             index::build(&table, &mut sections.rules)?;
             drop(sections);
-            Some(Index::open_memory(&table)?)
+            let index = Index::open_memory(&table)?;
+            fs::remove_file(&table)?;
+            Some(index)
         };
         let mut imports = Feed::load_import_sources(&import_paths, PINNED_FLEVEL, &ignores)?;
         let import_hashes = if settings.imports && !imports.rules.is_empty() {

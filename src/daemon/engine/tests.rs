@@ -128,6 +128,66 @@ fn reload_preserves_old_generation_and_applies_ignores_and_limits() {
 }
 
 #[test]
+fn hash_sources_preserve_originals_and_previous_generations() {
+    let f = Fixture::new();
+    let image = pe::benign_pe();
+    let mut section_only = image.clone();
+    section_only[64] = 42;
+    let whole = rule(&image, "Whole");
+    let digest = hash_reader(&image[512..]).unwrap().md5_hex();
+    let section = format!("512:{digest}:IgnoredSection\n512:{digest}:SectionBefore\n");
+    let ignores = "IgnoredSection\n";
+    f.write("local.hdb", &whole);
+    f.write("local.mdb", &section);
+    f.write("local.ign2", ignores);
+    let previous = Generation::load(&f.config).unwrap();
+    let check_originals = |section: &str| {
+        for (name, contents) in [
+            ("local.hdb", whole.as_str()),
+            ("local.mdb", section),
+            ("local.ign2", ignores),
+        ] {
+            assert_eq!(
+                fs::read_to_string(f.config.database_directory.join(name)).unwrap(),
+                contents
+            );
+        }
+    };
+    let check_findings = |generation: &Generation, section_name: &str| {
+        assert_eq!(
+            generation.scan(image.as_slice()).unwrap().unwrap().name,
+            "Whole.UNOFFICIAL"
+        );
+        assert_eq!(
+            generation
+                .scan(section_only.as_slice())
+                .unwrap()
+                .unwrap()
+                .name,
+            section_name
+        );
+    };
+    check_originals(&section);
+    assert!(!previous.changed(&f.config).unwrap());
+    check_findings(&previous, "SectionBefore.UNOFFICIAL");
+
+    let malformed = format!("{section}malformed\n");
+    f.write("local.mdb", &malformed);
+    let error = Generation::reload(&f.config).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("local.mdb:3:"));
+    check_originals(&malformed);
+    check_findings(&previous, "SectionBefore.UNOFFICIAL");
+
+    let repaired = format!("512:{digest}:IgnoredSection\n512:{digest}:SectionAfter\n");
+    f.write("local.mdb", &repaired);
+    let active = Generation::reload(&f.config).unwrap();
+    check_originals(&repaired);
+    check_findings(&active, "SectionAfter.UNOFFICIAL");
+    check_findings(&previous, "SectionBefore.UNOFFICIAL");
+}
+
+#[test]
 fn body_only_generation_hashes_for_extended_logs() {
     let mut fixture = Fixture::new();
     fixture.write("local.ndb", "Marker:0:*:616263646566\n");

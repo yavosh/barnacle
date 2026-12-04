@@ -1,0 +1,15 @@
+group,bytes
+hash_and_ignore_sources,38183980
+section_sources,167425910
+import_sources,0
+metadata_sources,14353
+allowlist_sources,54131
+file_type_sources,20097
+phishing_sources,14839
+certificate_sources,21407
+configuration_sources,424
+body_sources_already_unlinked_by_loader,23913915
+logical_disk_sources_already_unlinked_by_loader,88430218
+icon_sources_already_unlinked_by_loader,36469
+live_whole_index,40377494
+private_section_index_consumed_by_memory_open,187974429
