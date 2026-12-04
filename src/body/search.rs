@@ -681,7 +681,7 @@ pub(super) struct SearchControl<'a> {
 pub(super) enum MatchMode<'a> {
     All,
     First,
-    DeferPua(&'a mut BodyWindowStops, &'a mut dyn FnMut(&str) -> bool),
+    DeferPua(&'a mut BodyWindowStops, &'a mut dyn FnMut(u32) -> bool),
     Logical(&'a BodyWindowStops, &'a std::cell::RefCell<HashSet<u32>>),
 }
 
@@ -821,7 +821,7 @@ impl SearchIndex {
                     }
                     MatchMode::DeferPua(stops, defer) => {
                         for (order, hit) in hits.into_iter().flatten() {
-                            if !defer(&rules[hit.rule_id as usize].name) {
+                            if !defer(hit.rule_id) {
                                 return Ok(Some(hit));
                             }
                             if order.ac {

@@ -112,3 +112,4 @@ The existing ordinary signed-feed differential passed against both verified dail
 | Signed bytecode only | 84 | 3 | 81 | 0 | 0 | 0 | 0 |
 
 The qualification tests assert the production gate still returns incomplete. See the [signed-feed regression method](../bytecode.md#full-signed-feed-differential-corpus). The [full-daemon preflight](full-daemon-preflight.md) still fails full equivalence. Keep stock authoritative until complete detection parity and equivalent full workloads are verified.
+The [resident rule follow-up](resident-memory.md) measures capacity shrinking and shared rule layout.

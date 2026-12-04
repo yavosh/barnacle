@@ -52,7 +52,6 @@ pub struct BodyInventory {
 }
 
 struct Rule {
-    name: Box<str>,
     target: Target,
     offset: Offset,
     pattern: Pattern,
@@ -71,6 +70,7 @@ pub struct BodyMatch {
 pub struct BodyIndex {
     pub inventory: Vec<BodyInventory>,
     rules: Vec<Rule>,
+    names: Vec<Box<str>>,
     search: SearchIndex,
     has_pua_ac: bool,
 }
@@ -125,6 +125,7 @@ impl BodyIndex {
         mut open: impl FnMut(&Path) -> io::Result<File>,
     ) -> io::Result<Self> {
         let mut rules = Vec::new();
+        let mut names = Vec::new();
         let mut inventory = Vec::with_capacity(paths.len());
         // Stock balances its static matcher prefixes separately for generic and PE roots.
         let mut occupied = [HashSet::new(), HashSet::new()];
@@ -186,10 +187,11 @@ impl BodyIndex {
                     &mut occupied,
                 )
                 .map_err(located)?;
-                if let Some(rule) = rule {
+                if let Some((name, rule)) = rule {
                     u32::try_from(rules.len())
                         .map_err(|_| located(invalid("too many body rules")))?;
                     rules.push(rule);
+                    names.push(name);
                 }
             }
             if number == 1 {
@@ -201,9 +203,11 @@ impl BodyIndex {
         let search = SearchIndex::build(&rules)?;
         let has_pua_ac = rules
             .iter()
-            .any(|rule| rule.bm_prefix.is_none() && crate::is_pua_name(&rule.name));
+            .zip(&names)
+            .any(|(rule, name)| rule.bm_prefix.is_none() && crate::is_pua_name(name));
         Ok(Self {
             rules,
+            names,
             search,
             has_pua_ac,
             inventory,
@@ -231,7 +235,7 @@ impl BodyIndex {
         self.rules.len()
     }
     pub fn name(&self, id: u32) -> &str {
-        &self.rules[id as usize].name
+        &self.names[id as usize]
     }
 
     /// Emit each rule occurrence using the pinned matcher's offsets. Counts can be
@@ -293,12 +297,13 @@ impl BodyIndex {
         check: impl FnMut() -> io::Result<()>,
         mut defer: impl FnMut(&str) -> bool,
     ) -> io::Result<Option<&str>> {
+        let mut defer_by_id = |id| defer(self.name(id));
         let hit = self.search.run_ordered(
             &self.rules,
             input,
             context,
             search::SearchControl {
-                mode: search::MatchMode::DeferPua(stops, &mut defer),
+                mode: search::MatchMode::DeferPua(stops, &mut defer_by_id),
                 raw_order,
             },
             check,
@@ -325,7 +330,7 @@ fn parse_record(
     pua: Option<&PuaPolicy>,
     stats: &mut BodyInventory,
     occupied: &mut [HashSet<u16>; 2],
-) -> io::Result<Option<Rule>> {
+) -> io::Result<Option<(Box<str>, Rule)>> {
     let (name, target, offset_text, text, min, max) = if flevel.is_none() {
         let (name, text) = line
             .split_once('=')
@@ -459,11 +464,13 @@ fn parse_record(
             *stats.features.entry(label).or_default() += 1;
         }
     }
-    Ok(Some(Rule {
+    Ok(Some((
         name,
-        target,
-        offset,
-        pattern,
-        bm_prefix,
-    }))
+        Rule {
+            target,
+            offset,
+            pattern,
+            bm_prefix,
+        },
+    )))
 }

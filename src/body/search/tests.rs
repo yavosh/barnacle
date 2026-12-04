@@ -16,7 +16,6 @@ fn seed_prefers_a_byte_change_over_rare_padding() -> io::Result<()> {
 
 fn rule(text: &str, nocase: bool) -> io::Result<Rule> {
     Ok(Rule {
-        name: "".into(),
         target: Target::Generic,
         offset: Offset::parse("*", Target::Generic)?,
         pattern: Pattern::compile_modified(text, false, nocase, false)?,
@@ -96,12 +95,17 @@ fn deferred_body_hit_hides_only_its_own_phase_and_window() -> io::Result<()> {
     std::fs::write(
         &path,
         concat!(
+            "Future:0:*:667574757265:214\n",
             "PUA.Test.Card:0:*:63617264\n",
             "Other.BM:0:*:6e6f7465\n",
             "Other.AC:0:*:6d656d6f??626f6f6b\n",
         ),
     )?;
     let index = BodyIndex::load_sources(&[(&path, true)], 213, &crate::IgnoreSet::default())?;
+    assert_eq!(index.rule_count(), 3);
+    assert_eq!(index.name(0), "PUA.Test.Card");
+    assert_eq!(index.name(1), "Other.BM");
+    assert_eq!(index.name(2), "Other.AC");
     let scan = |bytes: &[u8]| {
         let mut seen = Vec::new();
         let hit = index.first_match_ordered_with_pua(

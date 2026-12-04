@@ -23,7 +23,6 @@ impl FileTypePattern {
         }
         Ok(Self {
             rule: Rule {
-                name: "".into(),
                 target: Target::Generic,
                 offset,
                 pattern,
