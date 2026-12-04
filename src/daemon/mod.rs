@@ -223,11 +223,15 @@ impl State {
             if self.stopping() {
                 return;
             }
-            Generation::reload(&self.config).map(|next| {
+            service::trim_allocator();
+            let outcome = Generation::reload(&self.config).map(|next| {
                 let next = Arc::new(next);
                 *current = next.clone();
                 next
-            })
+            });
+            // The old generation or failed replacement allocations are now released.
+            service::trim_allocator();
+            outcome
         };
         match outcome {
             Ok(next) => {
