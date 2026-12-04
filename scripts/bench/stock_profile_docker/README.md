@@ -40,3 +40,21 @@ Docker's shared guest kernel and host page caches can affect memory charges and 
 Each trial clones or copies its database inputs to separate files without flushing shared caches.
 The cold pass starts with a fresh scanner and clean-file result cache, not a cold host page cache.
 Docker's standard resource flags do not set the historical `memory.high` limit.
+
+## Compare ready-only memory
+
+Prepare a new output directory with the same verified archives and configuration.
+Build the release Barnacle executable for Linux arm64 and copy it into the output directory.
+
+```sh
+cargo build --release --locked --bin barnacle
+cp target/release/barnacle "$output_dir/bin/barnacle"
+"$harness/run-series.sh" "$output_dir" ready-pair
+python3 "$harness/summarize.py" "$output_dir"
+```
+
+The ready-pair series runs three stock and Barnacle pairs, alternating the first daemon.
+Both use the same signed feed, memory limits, CPU, and private configuration.
+The driver stops after `PING`, readiness counters, and the exact `VERSION` reply.
+It does not open the corpus or submit scans. A startup failure stops the series with its logs and scanner status.
+These results measure startup, not warm idle memory, scan throughput, or release parity.

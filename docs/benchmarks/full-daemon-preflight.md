@@ -82,5 +82,6 @@ Barnacle returned the expected incomplete-scan response for local misses and the
 The production candidate did not pass the detection-parity gate. This preflight did not change the existing coverage gate. The harmless replay covers these 38 observations, not the complete upstream regression suite.
 
 Do not compare full-daemon throughput or memory while the daemons return different verdicts. The candidate's cold, warm, and live-update performance remain unqualified. The one-vCPU, 2 GiB release baseline still needs a complete and equivalent scan workload.
+The [ready-only memory comparison](ready-memory.md) measures startup, not full-daemon performance.
 
 Depot staging, upload flows, and rollback rehearsal also remain untested in this preflight. Keep [issue #12](https://github.com/yavosh/barnacle/issues/12) open until the [release criteria](../clamd-roadmap.md#release-criteria) pass.
