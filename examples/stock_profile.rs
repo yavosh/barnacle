@@ -14,7 +14,7 @@ use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
@@ -23,9 +23,18 @@ const POLL: Duration = Duration::from_millis(20);
 const TIMEOUT: Duration = Duration::from_secs(90);
 
 fn request(socket: &Path, command: &[u8], payload: Option<&[u8]>) -> io::Result<String> {
+    request_with_timeout(socket, command, payload, TIMEOUT)
+}
+
+fn request_with_timeout(
+    socket: &Path,
+    command: &[u8],
+    payload: Option<&[u8]>,
+    timeout: Duration,
+) -> io::Result<String> {
     let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     stream.write_all(command)?;
     if let Some(data) = payload {
         stream.write_all(&(data.len() as u32).to_be_bytes())?;
@@ -152,14 +161,146 @@ fn replay(
     )
 }
 
+const INITIAL: &str = "ClamAV 1.4.3/28187/Wed Nov 18 06:28:39 2026";
+const UPDATED: &str = "ClamAV 1.4.3/28197/Mon Nov 30 06:27:54 2026";
+
+fn transient(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::TimedOut
+            | ErrorKind::WouldBlock
+            | ErrorKind::ConnectionReset
+            | ErrorKind::BrokenPipe
+    )
+}
+
+fn wait_for_replacement(daemon: &mut Daemon, socket: &Path) -> io::Result<f64> {
+    let began = Instant::now();
+    expect(socket, b"zRELOAD\0", None, "RELOADING")?;
+    let poll_timeout = Duration::from_millis(500);
+    while began.elapsed() < TIMEOUT {
+        if daemon.child.try_wait()?.is_some() {
+            return Err(io::Error::other("scanner exited during idle reload"));
+        }
+        match request_with_timeout(socket, b"zPING\0", None, poll_timeout) {
+            Ok(reply) if reply == "PONG" => {
+                match request_with_timeout(socket, b"zVERSION\0", None, poll_timeout) {
+                    Ok(version) if version == UPDATED => {
+                        return Ok(began.elapsed().as_secs_f64() * 1000.);
+                    }
+                    Ok(version) if version == INITIAL => {}
+                    Ok(_) => return Err(io::Error::other("unexpected reload version")),
+                    Err(error) if transient(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(_) => return Err(io::Error::other("unexpected reload PING reply")),
+            Err(error) if transient(&error) => {}
+            Err(error) => return Err(error),
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Err(io::Error::other("idle reload activation timed out"))
+}
+
+fn replace_private_daily(trial: &Path) -> io::Result<()> {
+    if trial != Path::new("/trial")
+        || fs::read_to_string(trial.join("disposable-reload"))? != "private trial\n"
+    {
+        return Err(io::Error::other("expected disposable trial directory"));
+    }
+    let staged = trial.join("replacement/daily.cvd");
+    let destination = trial.join("db/daily.cvd");
+    if !fs::symlink_metadata(trial.join("replacement"))?
+        .file_type()
+        .is_dir()
+        || !fs::symlink_metadata(trial.join("db"))?.file_type().is_dir()
+        || !fs::symlink_metadata(&staged)?.file_type().is_file()
+        || !fs::symlink_metadata(&destination)?.file_type().is_file()
+        || fs::metadata(&staged)?.len() != 23_445_922
+        || fs::metadata(&destination)?.len() != 23_450_852
+    {
+        return Err(io::Error::other(
+            "expected pinned ordinary private daily archives",
+        ));
+    }
+    fs::rename(staged, destination)
+}
+
+fn idle_reload(
+    daemon: &mut Daemon,
+    socket: &Path,
+    group: &Path,
+    trial: &Path,
+    report: &mut Value,
+) -> io::Result<()> {
+    if report["version"] != INITIAL {
+        return Err(io::Error::other("expected initial version"));
+    }
+    replace_private_daily(trial)?;
+    let begin = Counters::read(group)?;
+    report["stages"]["reload_begin"] = begin.json();
+    let done = AtomicBool::new(false);
+    let (activation, (mut peak, samples, sample_error)) = thread::scope(|scope| {
+        let sampler = scope.spawn(|| {
+            let mut peak = begin.clone();
+            let mut samples = 1;
+            let mut sample_error = None;
+            while !done.load(Ordering::Relaxed) {
+                match Counters::read(group) {
+                    Ok(sample) => {
+                        samples += 1;
+                        if sample.current > peak.current {
+                            peak = sample;
+                        }
+                    }
+                    Err(error) => {
+                        sample_error = Some(error);
+                        break;
+                    }
+                }
+                thread::sleep(POLL);
+            }
+            (peak, samples, sample_error)
+        });
+        let activation = wait_for_replacement(daemon, socket);
+        done.store(true, Ordering::Relaxed);
+        let samples = sampler
+            .join()
+            .map_err(|_| io::Error::other("reload sampler panicked"))?;
+        Ok::<_, io::Error>((activation, samples))
+    })?;
+    report["stages"]["reload_active_peak"] = peak.json();
+    report["reload_sample_count"] = json!(samples);
+    let elapsed = activation?;
+    if let Some(error) = sample_error {
+        return Err(error);
+    }
+    let activated = Counters::read(group)?;
+    if activated.current > peak.current {
+        peak = activated.clone();
+    }
+    report["stages"]["reload_active_peak"] = peak.json();
+    report["stages"]["reload_activation"] = activated.json();
+    report["reload_activation_ms"] = json!(elapsed);
+    report["activated_version"] = json!(UPDATED);
+    thread::sleep(Duration::from_secs(10));
+    expect(socket, b"zPING\0", None, "PONG")?;
+    expect(socket, b"zVERSION\0", None, UPDATED)?;
+    report["stages"]["reload_settled"] = Counters::read(group)?.json();
+    Ok(())
+}
+
 fn run() -> io::Result<Value> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [mode, config, socket, group, file, concurrency] = args.as_slice() else {
         return Err(io::Error::other(
-            "usage: stock_profile full|ready CONFIG SOCKET SCANNER_CGROUP CORPUS 1|4",
+            "usage: stock_profile full|ready|idle-reload CONFIG SOCKET SCANNER_CGROUP INPUT 1|4",
         ));
     };
-    if mode != "ready" && mode != "full" {
+    if mode != "ready" && mode != "full" && mode != "idle-reload" {
         return Err(io::Error::other("unsupported profiling mode"));
     }
     let concurrency = match concurrency.to_str() {
@@ -167,6 +308,9 @@ fn run() -> io::Result<Value> {
         Some("4") => 4,
         _ => return Err(io::Error::other("concurrency must be 1 or 4")),
     };
+    if mode == "idle-reload" && concurrency != 1 {
+        return Err(io::Error::other("idle reload requires concurrency 1"));
+    }
     let package = Command::new("dpkg-query")
         .args(["-W", "-f=${Version}", "clamav-daemon"])
         .output()?;
@@ -179,7 +323,7 @@ fn run() -> io::Result<Value> {
     let socket = Path::new(socket);
     let before = Counters::read(group)?;
     let start = Instant::now();
-    let daemon = Daemon::start(Path::new(config), socket, group)?;
+    let mut daemon = Daemon::start(Path::new(config), socket, group)?;
     let startup_ms = start.elapsed().as_secs_f64() * 1000.;
     let ready = Counters::read(group)?;
     let version = request(socket, b"zVERSION\0", None)?;
@@ -189,6 +333,13 @@ fn run() -> io::Result<Value> {
     let mut report = json!({"mode":mode.to_str(),"package":"1.4.3+dfsg-1","concurrency":concurrency,"version":version,"startup_ms":startup_ms,
         "stages":{"before_start":before.json(),"ready":ready.json()}, "passes":{}});
     if mode == "ready" {
+        return Ok(report);
+    }
+    if mode == "idle-reload" {
+        if let Err(error) = idle_reload(&mut daemon, socket, group, Path::new(file), &mut report) {
+            println!("{report}");
+            return Err(error);
+        }
         return Ok(report);
     }
     let mut file = File::open(file)?;
@@ -296,4 +447,27 @@ fn run() -> io::Result<Value> {
 fn main() -> io::Result<()> {
     println!("{}", run()?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_reload_refuses_non_disposable_paths() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        fs::create_dir(root.join("db"))?;
+        fs::create_dir(root.join("replacement"))?;
+        fs::write(root.join("disposable-reload"), "private trial\n")?;
+        fs::write(root.join("db/daily.cvd"), b"old fixture")?;
+        fs::write(root.join("replacement/daily.cvd"), b"new fixture")?;
+        assert!(replace_private_daily(root).is_err());
+        assert_eq!(fs::read(root.join("db/daily.cvd"))?, b"old fixture");
+        assert_eq!(
+            fs::read(root.join("replacement/daily.cvd"))?,
+            b"new fixture"
+        );
+        Ok(())
+    }
 }

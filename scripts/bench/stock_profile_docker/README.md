@@ -58,3 +58,25 @@ Both use the same signed feed, memory limits, CPU, and private configuration.
 The driver stops after `PING`, readiness counters, and the exact `VERSION` reply.
 It does not open the corpus or submit scans. A startup failure stops the series with its logs and scanner status.
 These results measure startup, not warm idle memory, scan throughput, or release parity.
+
+## Compare idle reloads
+
+Use the initial daily archive v28187 and the replacement daily archive v28197.
+The preparation script verifies both daily files and the unchanged main and bytecode archives.
+Use a new output directory. It contains only disposable copies, not the original databases.
+
+```sh
+cargo build --release --locked --bin barnacle --example stock_profile
+"$harness/prepare-idle.sh" "$image" target/release "$initial_snapshot" "$next_daily_cvd" "$output_dir"
+"$harness/run-series.sh" "$output_dir" idle-pair
+python3 "$harness/summarize.py" "$output_dir"
+```
+
+The idle-pair series runs three alternating stock and Barnacle pairs with serial reloads.
+The scanner reads its private database directory through a read-only mount.
+The driver atomically renames the staged daily file inside that private trial directory.
+It sends only `PING`, `VERSION`, and `RELOAD`. It verifies the exact initial and replacement versions.
+The driver samples scanner memory during reload and again ten seconds after activation.
+A failed trial stops the series with its private logs and scanner status; do not increase the limit.
+The lifetime peak includes startup. Samples of active current memory can miss brief peaks.
+These results do not measure traffic, warm scan behavior, or full release parity.
