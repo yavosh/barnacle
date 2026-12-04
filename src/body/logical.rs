@@ -1447,7 +1447,6 @@ fn parse_child(field: &str, target: Target) -> io::Result<[Option<Rule>; 2]> {
         }
         // Stock compiles ordinary logical subsignatures in its AC root, including literals.
         variants[i] = Some(Rule {
-            name: "".into(),
             target,
             offset,
             pattern,
