@@ -95,3 +95,5 @@ Run one series at a time. Stop on a failed trial and retain its private logs and
 The benchmark example passed both counter and private-path tests. The summary preserved existing stock and readiness outputs and rejected an incomplete idle pair. One additional stock-only smoke verified the final preparation and replacement path. It is not part of the measured pairs.
 
 The [full-daemon preflight](full-daemon-preflight.md) still fails full equivalence. Idle reloads do not test in-flight scan retention, rejection behavior under load, or live-update peaks with traffic. Issue [#12](https://github.com/yavosh/barnacle/issues/12) remains open.
+
+The [allocator follow-up](reload-allocator-memory.md) attributes retained anonymous pages and measures a serial reload trim.

@@ -193,7 +193,12 @@ fn wait(message: &str, mut ready: impl FnMut() -> io::Result<bool>) -> io::Resul
     Err(io::Error::new(io::ErrorKind::TimedOut, message.to_owned()))
 }
 
-fn compare(executable: &Path, historical: Option<&Path>) -> io::Result<()> {
+fn compare(
+    executable: &Path,
+    historical: Option<&Path>,
+    concurrent_reload: &str,
+    check_rollback: bool,
+) -> io::Result<()> {
     let snapshot = std::env::var_os("BARNACLE_CVD_DIR")
         .ok_or_else(|| io::Error::other("set BARNACLE_CVD_DIR to the verified snapshot"))?;
     let snapshot = Path::new(&snapshot).canonicalize()?;
@@ -265,7 +270,7 @@ fn compare(executable: &Path, historical: Option<&Path>) -> io::Result<()> {
     fs::write(
         &config,
         format!(
-            "Foreground yes\nDisableCache yes\nSelfCheck 0\nConcurrentDatabaseReload yes\n\
+            "Foreground yes\nDisableCache yes\nSelfCheck 0\nConcurrentDatabaseReload {concurrent_reload}\n\
         DatabaseDirectory {}\nLocalSocket {}\nLogFile {}\n\
         MaxScanSize 20\nMaxFileSize 64\nAlertExceedsMax yes\nBytecode {bytecode}\n",
             root.join("current").display(),
@@ -287,10 +292,26 @@ fn compare(executable: &Path, historical: Option<&Path>) -> io::Result<()> {
             {
                 return Err(io::Error::other(failure.to_owned()));
             }
-            Ok(scan(&socket, AFTER)? == "stream: OK\0")
+            match scan(&socket, AFTER) {
+                Ok(reply) => Ok(reply == "stream: OK\0"),
+                // Stock can defer requests during a serial reload.
+                Err(error)
+                    if concurrent_reload == "no"
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                {
+                    Ok(false)
+                }
+                Err(error) => Err(error),
+            }
         })?;
         assert_eq!(scan(&socket, BEFORE)?, LIMIT);
         assert_eq!(daemon::unix_request(&socket, b"zVERSION\0")?, VERSION);
+    }
+    if !check_rollback {
+        return Ok(());
     }
     // The test harness kills the foreground daemon and can leave the socket on disk.
     if socket.exists() {
@@ -313,7 +334,7 @@ fn compare(executable: &Path, historical: Option<&Path>) -> io::Result<()> {
 #[test]
 #[ignore = "requires the verified archives in BARNACLE_CVD_DIR"]
 fn barnacle_verified_archive_updates() -> io::Result<()> {
-    compare(Path::new(env!("CARGO_BIN_EXE_barnacle")), None)
+    compare(Path::new(env!("CARGO_BIN_EXE_barnacle")), None, "yes", true)
 }
 
 fn stock_daemon() -> io::Result<&'static Path> {
@@ -328,13 +349,25 @@ fn stock_daemon() -> io::Result<&'static Path> {
 #[test]
 #[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1 and BARNACLE_CVD_DIR"]
 fn stock_verified_archive_updates() -> io::Result<()> {
-    compare(stock_daemon()?, None)
+    compare(stock_daemon()?, None, "yes", true)
+}
+
+#[test]
+#[ignore = "requires the verified archives in BARNACLE_CVD_DIR"]
+fn barnacle_serial_verified_archive_updates() -> io::Result<()> {
+    compare(Path::new(env!("CARGO_BIN_EXE_barnacle")), None, "no", true)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1 and BARNACLE_CVD_DIR"]
+fn stock_serial_verified_archive_activation() -> io::Result<()> {
+    compare(stock_daemon()?, None, "no", false)
 }
 
 fn historical_update(executable: &Path) -> io::Result<()> {
     let historical = std::env::var_os("BARNACLE_HISTORICAL_BYTECODE_CVD")
         .ok_or_else(|| io::Error::other("set BARNACLE_HISTORICAL_BYTECODE_CVD to bytecode v19"))?;
-    compare(executable, Some(Path::new(&historical)))
+    compare(executable, Some(Path::new(&historical)), "yes", true)
 }
 
 #[test]

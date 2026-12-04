@@ -26,6 +26,15 @@ fn until(mut predicate: impl FnMut() -> bool) {
 
 #[test]
 fn invalid_reload_preserves_generation_then_self_check_applies_repair() -> io::Result<()> {
+    check_invalid_reload("no")
+}
+
+#[test]
+fn concurrent_reload_preserves_generation_then_self_check_applies_repair() -> io::Result<()> {
+    check_invalid_reload("yes")
+}
+
+fn check_invalid_reload(concurrent_reload: &str) -> io::Result<()> {
     let directory = tempfile::tempdir_in("/tmp")?;
     let root = directory.path();
     let db = root.join("db");
@@ -40,7 +49,7 @@ fn invalid_reload_preserves_generation_then_self_check_applies_repair() -> io::R
     fs::write(
         &config,
         format!(
-            "Foreground yes\nLocalSocket {}\nDatabaseDirectory {}\nPidFile {}\nLogFile {}\nSelfCheck 1\nConcurrentDatabaseReload no\n",
+            "Foreground yes\nLocalSocket {}\nDatabaseDirectory {}\nPidFile {}\nLogFile {}\nSelfCheck 1\nConcurrentDatabaseReload {concurrent_reload}\n",
             socket.display(),
             db.display(),
             pid.display(),
