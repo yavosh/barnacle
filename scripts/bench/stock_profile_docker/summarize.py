@@ -91,3 +91,24 @@ if any(paired.values()):
         for profile, rows in paired.items():
             print(profile, 'missing repetitions', sorted(expected - set(rows)),
                   'unexpected repetitions', sorted(set(rows) - expected))
+
+idle = {profile: {rep: record for (p, c, rep), record in records.items() if p == profile}
+        for profile in ('idle-stock', 'idle-barnacle')}
+if any(idle.values()):
+    expected = {1, 2, 3}
+    if all(set(rows) == expected for rows in idle.values()):
+        print('\nPaired idle reload measurements (MiB, seconds):')
+        for profile, trials in idle.items():
+            rows = trials.values()
+            print(profile, f'startup={med(r["startup_ms"] for r in rows)/1000:.3f}',
+                  f'activation={med(r["reload_activation_ms"] for r in rows)/1000:.3f}')
+            print('Stage, current, anon, file, lifetime peak')
+            for stage in ('ready', 'reload_begin', 'reload_active_peak', 'reload_activation', 'reload_settled'):
+                stats = [r['stages'][stage] for r in rows]
+                values = [med(s[k] for s in stats)/mib for k in ('current_bytes', 'anon_bytes', 'file_bytes', 'peak_bytes')]
+                print(stage, *(f'{v:.1f}' for v in values))
+    else:
+        print('\nPaired idle reload comparison incomplete; medians not reported.')
+        for profile, rows in idle.items():
+            print(profile, 'missing repetitions', sorted(expected - set(rows)),
+                  'unexpected repetitions', sorted(set(rows) - expected))

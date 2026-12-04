@@ -100,3 +100,4 @@ Native formatting, lint, tests, and build passed with the locked offline depende
 | Bytecode only | 84 | 3 | 81 | 0 | 0 | 0 | 0 |
 
 These aggregate [qualification outcomes](../bytecode.md#full-signed-feed-differential-corpus) preserve the production incomplete result. They do not establish complete scan parity. The [full-daemon release preflight](full-daemon-preflight.md) remains open.
+The [idle reload follow-up](idle-reload-memory.md) measures replacement activation peaks without scans.
