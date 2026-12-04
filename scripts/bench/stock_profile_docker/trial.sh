@@ -13,8 +13,15 @@ concurrency=$3
 rep=$4
 case "$concurrency" in 1|4) ;; *) exit 2 ;; esac
 case "$rep" in 1|2|3) ;; *) exit 2 ;; esac
+daemon=/usr/sbin/clamd
+scanner_args=(--entrypoint sh)
 case "$profile" in
   full) mode=full; source="$root/inputs/db" ;;
+  ready-stock|ready-barnacle)
+    mode=ready; source="$root/inputs/db"; [ "$concurrency" = 1 ]
+    [ -x "$root/bin/barnacle" ]
+    scanner_args+=(--mount "type=bind,source=$root/bin/barnacle,target=/bench/barnacle,readonly")
+    if [ "$profile" = ready-barnacle ]; then daemon=/bench/barnacle; fi ;;
   all|base|omit-section|omit-logical|omit-body|omit-whole|omit-other)
     mode=ready; source="$root/inputs/selected/$profile"; [ "$concurrency" = 1 ] ;;
   *) exit 2 ;;
@@ -48,7 +55,7 @@ docker volume create "$volume" >/dev/null
 volume_created=1
 id=$(docker run -d --name "$name" --network none \
   --memory=1536m --memory-swap=1536m --cpuset-cpus="$cpu" \
-  --entrypoint sh \
+  "${scanner_args[@]}" \
   --mount "type=volume,source=$volume,target=/control" \
   --mount "type=bind,source=$trial/db,target=/var/lib/clamav,readonly" \
   --mount "type=bind,source=$root/clamd.conf,target=/bench-config/clamd.conf,readonly" \
@@ -58,8 +65,8 @@ id=$(docker run -d --name "$name" --network none \
     : > /control/waiting
     read -r token < /control/start.fifo
     test "$token" = start
-    exec stdbuf -oL -eL /usr/sbin/clamd --config-file /bench-config/clamd.conf >/control/log.fifo 2>&1
-  ')
+    exec stdbuf -oL -eL "$1" --config-file /bench-config/clamd.conf >/control/log.fifo 2>&1
+  ' sh "$daemon")
 container_created=1
 # All benchmark counters link to the real scanner cgroup except cgroup.procs.
 # The latter is only the unchanged Rust driver's writable start mailbox.
@@ -104,16 +111,21 @@ if ! docker run --rm --network none --cgroupns host --cpuset-cpus="$cpu" \
       /tmp/scanner-counters /inputs/corpus "$concurrency"
   ' sh "$id" "$mode" "$concurrency" "$cpu" > "$trial/report.json" 2> "$trial/driver.stderr"; then
   docker logs "$name" > "$trial/scanner.stderr" 2>&1 || true
+  docker inspect "$name" --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom_killed={{.State.OOMKilled}}' > "$trial/scanner-status.txt" || true
   cat "$trial/driver.stderr" >&2
+  cat "$trial/scanner-status.txt" >&2
   exit 1
 fi
-python3 - "$trial/report.json" "$mode" "$concurrency" <<'PY'
+python3 - "$trial/report.json" "$mode" "$concurrency" "$profile" <<'PY'
 import json, pathlib, sys
-path, mode, concurrency = sys.argv[1:]
+path, mode, concurrency, profile = sys.argv[1:]
 report = json.loads(pathlib.Path(path).read_text())
 assert report['mode'] == mode and report['package'] == '1.4.3+dfsg-1'
 assert report['concurrency'] == int(concurrency)
 assert report['version'].startswith('ClamAV 1.4.3')
+if profile in ('ready-stock', 'ready-barnacle'):
+    assert report['version'] == 'ClamAV 1.4.3/28197/Mon Nov 30 06:27:54 2026', report['version']
+    assert report['passes'] == {}
 if mode == 'full':
     assert report['version'].startswith('ClamAV 1.4.3/28197/'), report['version']
     assert report['corpus_sha256'] == 'ceb040d353d99e018381733c3331f2cffe2f4f8489e400865823d562aaad199d'
