@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 const LOOKUP_COUNT: usize = 65536;
+const SYNTHETIC_LOOKUP_COUNT: usize = 262144;
 
 fn prepare_files(output: &Path) -> io::Result<()> {
     use sha3::{Shake256, digest::ExtendableOutput};
@@ -74,12 +75,17 @@ impl Trace {
                 }
                 Ok(Self::Files(file, spans))
             }
-            "digest" => {
+            "digest" | "synthetic-digest" => {
+                let count = if kind == "digest" {
+                    LOOKUP_COUNT
+                } else {
+                    SYNTHETIC_LOOKUP_COUNT
+                };
                 let bytes = std::fs::read(path)?;
-                if bytes.len() != LOOKUP_COUNT * 37 {
+                if bytes.len() != count * 37 {
                     return Err(invalid("unexpected query file size"));
                 }
-                let mut queries = Vec::with_capacity(LOOKUP_COUNT);
+                let mut queries = Vec::with_capacity(count);
                 for row in bytes.as_chunks::<37>().0 {
                     let algorithm = Algorithm::ALL
                         .get(usize::from(row[0]))
@@ -195,7 +201,7 @@ fn main() -> io::Result<()> {
     }
     let [backend, index, kind, input, concurrency] = args.as_slice() else {
         return Err(invalid(
-            "usage: hash_bench prepare-files OUTPUT | prepare OUTPUT DB... | BACKEND INDEX file|digest INPUT 1|4",
+            "usage: hash_bench prepare-files OUTPUT | prepare OUTPUT DB... | BACKEND INDEX file|digest|synthetic-digest INPUT 1|4",
         ));
     };
     let concurrency = match concurrency.as_str() {
@@ -206,6 +212,7 @@ fn main() -> io::Result<()> {
     let path = Path::new(index);
     let index = match backend.as_str() {
         "memory" => Index::open_memory(path)?,
+        "compact" => Index::open_compact_memory(path)?,
         "pread" => Index::open_pread(path)?,
         // The harness keeps an immutable index on a private disk for the entire trial.
         "mmap" => unsafe { Index::open_mapped(path)? },

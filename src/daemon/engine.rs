@@ -458,7 +458,7 @@ impl Generation {
             let table = temp.path().join("sections.bhi");
             index::build(&table, &mut sections.rules)?;
             drop(sections);
-            let index = Index::open_memory(&table)?;
+            let index = Index::open_compact_memory(&table)?;
             fs::remove_file(&table)?;
             Some(index)
         };

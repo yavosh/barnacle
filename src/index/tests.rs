@@ -38,6 +38,23 @@ fn extracted_hashes_keep_reference_order_and_check_cancellation() -> io::Result<
         let index = Index::open_pread(&path)?;
         let actual = index.match_bytes(&payload, &mut || Ok(()))?;
         let reference = hashes.lookup(|a, d, s| index.lookup(a, d, s))?;
+        let compact = Index::open_compact_memory(&path)?;
+        assert_eq!(compact.match_bytes(&payload, &mut || Ok(()))?, reference);
+        let mut candidates = Vec::new();
+        assert_eq!(
+            compact.match_bytes_with(&payload, &mut || Ok(()), |name| {
+                candidates.push(name.to_owned());
+                false
+            })?,
+            None
+        );
+        assert_eq!(
+            candidates,
+            rows[start..]
+                .iter()
+                .map(|row| row.name.clone())
+                .collect::<Vec<_>>()
+        );
         assert_eq!(actual, reference);
         assert_eq!(actual.as_ref(), rows.get(start).map(|r| &r.name));
         if start == 0 {
@@ -72,6 +89,7 @@ fn all_backends_agree_across_record_blocks() -> io::Result<()> {
     let mapped = unsafe { Index::open_mapped(&path)? };
     for index in [
         Index::open_memory(&path)?,
+        Index::open_compact_memory(&path)?,
         Index::open_pread(&path)?,
         mapped,
     ] {
@@ -130,6 +148,7 @@ fn corrupt_indexes_fail_closed_on_open() -> io::Result<()> {
         let broken = directory.path().join(format!("broken-{i}"));
         std::fs::write(&broken, damaged)?;
         assert!(Index::open_memory(&broken).is_err());
+        assert!(Index::open_compact_memory(&broken).is_err());
         assert!(Index::open_pread(&broken).is_err());
         // SAFETY: the completed damaged file remains unchanged while mapped.
         assert!(unsafe { Index::open_mapped(&broken) }.is_err());
@@ -160,6 +179,7 @@ fn reserved_exact_sizes_are_rejected() -> io::Result<()> {
         bytes[end..].copy_from_slice(&checksum);
         std::fs::write(&path, bytes)?;
         assert!(Index::open_memory(&path).is_err());
+        assert!(Index::open_compact_memory(&path).is_err());
         assert!(Index::open_pread(&path).is_err());
         // SAFETY: the test does not modify the file after writing it.
         assert!(unsafe { Index::open_mapped(&path) }.is_err());
@@ -186,5 +206,81 @@ fn truncated_positional_read_is_an_error() -> io::Result<()> {
             .kind(),
         io::ErrorKind::UnexpectedEof
     );
+    Ok(())
+}
+
+#[test]
+fn compact_memory_preserves_every_key_and_name_across_groups() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    for counts in [
+        [0u16, 0, 0],
+        [1, 0, 1],
+        [0, 65, 0],
+        [63, 65, 67],
+        [64, 64, 65],
+    ] {
+        let path = directory.path().join(format!("{counts:?}"));
+        let mut rules = Vec::new();
+        for (algorithm, count) in Algorithm::ALL.into_iter().zip(counts) {
+            for i in 0..count {
+                let mut digest = [0; 32];
+                // Each neighboring group of three names competes for one digest.
+                digest[..2].copy_from_slice(&(i / 3).to_be_bytes());
+                digest[algorithm.digest_len() - 1] = 1;
+                let size = match i % 3 {
+                    0 => None,
+                    1 => Some(1),
+                    _ => Some(u32::MAX - 1),
+                };
+                rules.push(Rule {
+                    algorithm,
+                    digest,
+                    size,
+                    name: format!(
+                        "Ledger.{algorithm:?}.{i}.{}",
+                        "é".repeat(usize::from(i % 11))
+                    ),
+                });
+            }
+        }
+        rules.reverse();
+        build(&path, &mut rules)?;
+        let reference = Index::open_memory(&path)?;
+        let compact = Index::open_compact_memory(&path)?;
+        assert!(matches!(compact.data, Storage::Compact(_)));
+        for r in &rules {
+            assert_eq!(
+                compact.lookup(r.algorithm, &r.digest, r.size)?,
+                Some(r.name.clone())
+            );
+            for size in [
+                None,
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(u32::MAX - 1),
+                Some(u32::MAX),
+            ] {
+                assert_eq!(
+                    compact.lookup(r.algorithm, &r.digest, size)?,
+                    reference.lookup(r.algorithm, &r.digest, size)?
+                );
+            }
+            let mut miss = r.digest;
+            miss[r.algorithm.digest_len() - 1] ^= 2;
+            assert_eq!(compact.lookup(r.algorithm, &miss, r.size)?, None);
+            if r.algorithm.digest_len() < 32 {
+                let mut invalid = r.digest;
+                invalid[31] = 1;
+                assert_eq!(compact.lookup(r.algorithm, &invalid, r.size)?, None);
+            }
+        }
+        for algorithm in Algorithm::ALL {
+            assert_eq!(
+                compact.lookup(algorithm, &[0; 32], None)?,
+                reference.lookup(algorithm, &[0; 32], None)?
+            );
+        }
+    }
     Ok(())
 }
