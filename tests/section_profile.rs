@@ -45,9 +45,11 @@ fn compact_section_tables_match_the_stock_winner() -> io::Result<()> {
     index::build(&table, &mut feed.rules)?;
     let image = benign_pe();
     // SAFETY: the builder's inode stays immutable in this private directory until both indexes close.
-    for index in [Index::open_memory(&table)?, unsafe {
-        Index::open_mapped(&table)?
-    }] {
+    for index in [
+        Index::open_memory(&table)?,
+        Index::open_compact_memory(&table)?,
+        unsafe { Index::open_mapped(&table)? },
+    ] {
         let lookup = |bytes: &[u8]| hash_reader(bytes)?.lookup(|a, d, s| index.lookup(a, d, s));
         assert_eq!(lookup(&image[512..])?.as_deref(), Some(WINNER));
         assert_eq!(lookup(&image)?, None);

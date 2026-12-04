@@ -1,4 +1,4 @@
-//! An immutable, checksummed whole-file hash index shared by the three lookup backends.
+//! An immutable, checksummed hash index with resident and file-backed lookup formats.
 
 use std::fs::{File, Permissions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 use crate::{Algorithm, FileHashes, Rule};
+
+mod compact;
+use compact::Compact;
 
 const MAGIC: &[u8; 8] = b"BNHASH01";
 const HEADER: usize = 16;
@@ -123,6 +126,7 @@ pub fn build(path: &Path, rules: &mut [Rule]) -> io::Result<()> {
 
 enum Storage {
     Memory(Vec<u8>),
+    Compact(Compact),
     Pread(File),
     Mapped(Mmap),
 }
@@ -140,6 +144,7 @@ impl Storage {
                 .ok_or_else(|| invalid("offset overflows"))?;
         let direct: &[u8] = match self {
             Self::Memory(data) => data,
+            Self::Compact(_) => return Err(invalid("compact index has no disk layout")),
             Self::Mapped(data) => data,
             Self::Pread(file) => {
                 let buf = &mut scratch[..len];
@@ -171,6 +176,7 @@ impl Read for Reader<'_> {
             Storage::Mapped(data) => {
                 buf[..len].copy_from_slice(&data[self.offset..self.offset + len])
             }
+            Storage::Compact(_) => return Err(invalid("compact index has no disk layout")),
         }
         self.offset += len;
         Ok(len)
@@ -204,6 +210,20 @@ impl Index {
         let bytes = std::fs::read(path)?;
         let length = bytes.len();
         Self::validate(Storage::Memory(bytes), length)
+    }
+
+    /// Validate the disk format before reducing resident record storage.
+    /// Keep the original format if the compact name table cannot represent it.
+    pub fn open_compact_memory(path: &Path) -> io::Result<Self> {
+        let mut index = Self::open_memory(path)?;
+        index.data = match index.data {
+            Storage::Memory(bytes) => match Compact::from_validated(bytes, index.count) {
+                Ok(compact) => Storage::Compact(compact),
+                Err(bytes) => Storage::Memory(bytes),
+            },
+            data => data,
+        };
+        Ok(index)
     }
 
     pub fn open_pread(path: &Path) -> io::Result<Self> {
@@ -370,6 +390,9 @@ impl Index {
         };
         let first = block * BLOCK;
         let n = (self.count - first).min(BLOCK);
+        if let Storage::Compact(data) = &self.data {
+            return data.lookup(first, n, algorithm, &target);
+        }
         let mut scratch = [0; BLOCK * RECORD];
         let bytes = self
             .data

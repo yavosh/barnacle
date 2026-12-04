@@ -98,3 +98,5 @@ The test asserts that the production signed-feed gate continues to return incomp
 The [full-daemon preflight](full-daemon-preflight.md) still fails full equivalence.
 Readiness does not establish memory during scans, throughput, or live-update performance.
 Keep stock authoritative.
+
+The [compact section follow-up](compact-section-memory.md) measures a more compact resident section index.
