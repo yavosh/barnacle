@@ -11,7 +11,7 @@ use nix::unistd::{User, geteuid, setgid, setuid};
 use super::config::{Config, invalid};
 use super::listeners::OwnedPath;
 
-// Release unused heap pages at the serial database reload boundary.
+// Release unused heap pages at database startup and serial reload boundaries.
 pub(super) fn trim_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim only releases free pages from the process allocator.

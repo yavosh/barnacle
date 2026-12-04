@@ -527,6 +527,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     service::drop_privileges(config.user.as_deref())?;
     let log = Log::open(&config)?;
     let generation = Generation::load(&config)?;
+    service::trim_allocator();
     let mut pid_file = config.pid_file.as_deref().map(PidFile::open).transpose()?;
     let listeners = listeners::open(&config)?;
     if !config.foreground {

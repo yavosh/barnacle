@@ -152,3 +152,5 @@ The disposable regression container used CPU 0, a 2 GiB hard limit, and zero swa
 The [full-daemon preflight](full-daemon-preflight.md) remains failed.
 These idle reload measurements do not qualify live-update memory under scans or full detection equivalence.
 Keep stock authoritative.
+
+The [startup trim follow-up](startup-trim-memory.md) measures the same helper after the initial generation loads.
