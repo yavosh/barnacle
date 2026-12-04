@@ -22,7 +22,7 @@ use socket2::{SockRef, Socket};
 use config::Config;
 use engine::Generation;
 use protocol::Connection;
-use service::{Log, PidFile};
+use service::{Log, LogSeverity, PidFile};
 
 struct Client {
     connection: Connection,
@@ -122,7 +122,15 @@ impl State {
         let _ = (&self.wake).write(&[1]);
     }
     fn log(&self, message: &str) {
-        if let Err(e) = self.log.lock().unwrap().write(&self.config, message) {
+        self.log_with_severity(message, LogSeverity::Info);
+    }
+    fn log_with_severity(&self, message: &str, severity: LogSeverity) {
+        if let Err(e) = self
+            .log
+            .lock()
+            .unwrap()
+            .write(&self.config, message, severity)
+        {
             eprintln!("clamd log: {e}");
         }
     }
@@ -226,9 +234,10 @@ impl State {
                 self.log("Database reloaded");
                 self.log_archive_provenance(&next);
             }
-            Err(e) => self.log(&format!(
-                "Database reload failed; keeping current generation: {e}"
-            )),
+            Err(e) => self.log_with_severity(
+                &format!("Database reload failed; keeping current generation: {e}"),
+                LogSeverity::Warning,
+            ),
         }
     }
 

@@ -125,10 +125,20 @@ impl Drop for Capture {
     }
 }
 
-fn info(message: &str, facility: i32) -> bool {
-    message.starts_with(&format!("<{}>", facility | libc::LOG_INFO))
+fn priority(message: &str, facility: i32, level: i32) -> bool {
+    message.starts_with(&format!("<{}>", facility | level))
         && message.contains(" clamd[")
         && message.contains("]: ")
+}
+
+fn info(message: &str, facility: i32) -> bool {
+    priority(message, facility, libc::LOG_INFO)
+}
+
+fn reload_failure(message: &str) -> bool {
+    message.contains("Database reload failed")
+        && (message.contains("keeping the previous instance")
+            || message.contains("keeping current generation"))
 }
 
 fn write_rule(path: &Path, name: &str) -> io::Result<()> {
@@ -222,6 +232,34 @@ fn exercise(executable: &Path) -> io::Result<()> {
             assert!(
                 fs::read_to_string(&log)?
                     .contains("instream(local): Receipt.SyslogSecond.UNOFFICIAL FOUND")
+            );
+            fs::write(&rule, "ordinary receipt rule without a digest\n")?;
+            assert_eq!(unix_request(&socket, b"zRELOAD\0")?, "RELOADING\0");
+            capture.wait(reload_failure)?;
+            {
+                let messages = capture.messages.lock().unwrap();
+                let terminal = messages
+                    .iter()
+                    .find(|message| reload_failure(message))
+                    .unwrap();
+                assert!(
+                    priority(terminal, facility, libc::LOG_WARNING),
+                    "terminal reload failure: {terminal}"
+                );
+            }
+            // Syslog can arrive before the same event reaches the local file.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !reload_failure(&fs::read_to_string(&log)?) {
+                assert!(
+                    Instant::now() < deadline,
+                    "local reload failure was not logged"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(unix_request(&socket, b"zPING\0")?, "PONG\0");
+            assert_eq!(
+                unix_request(&socket, &frame)?,
+                "stream: Receipt.SyslogSecond.UNOFFICIAL FOUND\0"
             );
         }
     }

@@ -59,7 +59,11 @@ Syslog uses the `clamd` identity with a process ID and the configured facility.
 The default facility is `LOG_LOCAL6`. Facility names are case-sensitive and validated when syslog is enabled.
 The pinned Linux tests capture ordinary daemon info messages on a private local socket.
 They cover startup, receipt detection, and reload with and without a local log file.
-Other stock message levels remain unqualified. [Syslog tests](../tests/syslog_profile.rs)
+The terminal failed database reload event uses `LOG_WARNING`, matching pinned stock.
+The daemon keeps the active generation and continues serving scans.
+Its local text log retains the existing reload-failure message.
+Earlier stock database-load diagnostics and other message levels remain unqualified.
+[Syslog tests](../tests/syslog_profile.rs)
 
 The inventory includes obsolete aliases, development options, and on-access client settings.
 The pinned parser accepts additional legacy directives, including `AllowSupplementaryGroups`, `ArchiveMaxFiles`, and `ScanOnAccess`.

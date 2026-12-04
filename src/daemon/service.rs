@@ -82,6 +82,11 @@ impl PidFile {
     }
 }
 
+pub(super) enum LogSeverity {
+    Info,
+    Warning,
+}
+
 pub(super) struct Log {
     file: Option<File>,
     syslog: bool,
@@ -137,13 +142,22 @@ impl Log {
         Ok(())
     }
 
-    pub(super) fn write(&mut self, config: &Config, message: &str) -> io::Result<()> {
+    pub(super) fn write(
+        &mut self,
+        config: &Config,
+        message: &str,
+        severity: LogSeverity,
+    ) -> io::Result<()> {
         if self.syslog {
+            let priority = match severity {
+                LogSeverity::Info => nix::libc::LOG_INFO,
+                LogSeverity::Warning => nix::libc::LOG_WARNING,
+            };
             let message = CString::new(message.trim_end_matches(['\r', '\n']).replace('\0', "\\0"))
                 .map_err(|_| invalid("invalid syslog message"))?;
             // SAFETY: the fixed format takes one valid C-string pointer. The message
             // remains alive for the duration of the synchronous libc call.
-            unsafe { nix::libc::syslog(nix::libc::LOG_INFO, c"%s".as_ptr(), message.as_ptr()) };
+            unsafe { nix::libc::syslog(priority, c"%s".as_ptr(), message.as_ptr()) };
         }
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -214,10 +228,10 @@ mod tests {
             ..Config::default()
         };
         let mut log = Log::open(&config)?;
-        log.write(&config, "before")?;
+        log.write(&config, "before", LogSeverity::Info)?;
         fs::rename(&path, &rotated)?;
         log.reopen(&config)?;
-        log.write(&config, "after")?;
+        log.write(&config, "after", LogSeverity::Warning)?;
         assert_eq!(fs::read_to_string(&rotated)?, "before\n");
         assert_eq!(fs::read_to_string(&path)?, "after\n");
         assert!(Log::open(&config).is_err());
