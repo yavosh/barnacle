@@ -79,3 +79,4 @@ The kernel peak includes charges from the scanner's startup process and database
 The shared Docker guest does not reproduce the original fresh one-vCPU, 2 GiB VM. The harness clones or copies each database file but does not flush shared caches. The guest's page-cache ownership and reclaim can affect measured file-backed charges. Both cgroups have hard limits but no `memory.high` soft limit.
 
 The [full-daemon preflight](full-daemon-preflight.md) failed full equivalence. Ready-only trials neither change the coverage gate nor test scan parity. Keep stock clamd authoritative. Measure warmed memory, throughput, p95 latency, and live-update peaks only after equivalent verdicts are available.
+The [startup peak follow-up](startup-peak.md) attributes and reduces transient private file charges.
