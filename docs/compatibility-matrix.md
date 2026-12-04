@@ -65,6 +65,13 @@ Its local text log retains the existing reload-failure message.
 Earlier stock database-load diagnostics and other message levels remain unqualified.
 [Syslog tests](../tests/syslog_profile.rs)
 
+`LogTime yes` prefixes local file messages with the stock ctime-style local timestamp and ` -> ` separator.
+The timestamp uses English weekday and month names and a space-padded day.
+Paired tests verify UTC and a fixed alternate child timezone.
+`LogTime no` leaves the local message text unchanged.
+The change does not affect syslog, stderr, or the rotation timestamp.
+[LogTime tests](../tests/logtime_profile.rs)
+
 The inventory includes obsolete aliases, development options, and on-access client settings.
 The pinned parser accepts additional legacy directives, including `AllowSupplementaryGroups`, `ArchiveMaxFiles`, and `ScanOnAccess`.
 These legacy spellings and alternate engine policies still need individual compatibility tests.

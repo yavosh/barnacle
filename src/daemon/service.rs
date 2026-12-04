@@ -1,6 +1,7 @@
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::mem::MaybeUninit;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -85,6 +86,38 @@ impl PidFile {
 pub(super) enum LogSeverity {
     Info,
     Warning,
+}
+
+fn write_log_time(file: &mut File, seconds: u64) -> io::Result<()> {
+    let seconds = nix::libc::time_t::try_from(seconds)
+        .map_err(|_| invalid("log timestamp outside time_t range"))?;
+    let mut local = MaybeUninit::<nix::libc::tm>::zeroed();
+    // SAFETY: both pointers address live storage of the required types.
+    // localtime_r fills the caller-owned, zero-initialized tm on success.
+    let local = unsafe {
+        if nix::libc::localtime_r(&seconds, local.as_mut_ptr()).is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        local.assume_init()
+    };
+    let day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        .get(local.tm_wday as usize)
+        .ok_or_else(|| invalid("invalid log weekday"))?;
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .get(local.tm_mon as usize)
+    .ok_or_else(|| invalid("invalid log month"))?;
+    let year = local
+        .tm_year
+        .checked_add(1900)
+        .filter(|year| (0..=9999).contains(year))
+        .ok_or_else(|| invalid("log year outside four-digit range"))?;
+    write!(
+        file,
+        "{day} {month} {:>2} {:02}:{:02}:{:02} {year:04} -> ",
+        local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec
+    )
 }
 
 pub(super) struct Log {
@@ -185,7 +218,7 @@ impl Log {
             return Ok(());
         };
         if config.log_time {
-            write!(file, "{} ", time.as_secs())?;
+            write_log_time(file, time.as_secs())?;
         }
         writeln!(file, "{message}")
     }
@@ -217,6 +250,14 @@ pub(super) fn detach() -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn log_time_rejects_unrepresentable_epoch() -> io::Result<()> {
+        let mut file = tempfile::tempfile()?;
+        assert!(write_log_time(&mut file, u64::MAX).is_err());
+        assert_eq!(file.metadata()?.len(), 0);
+        Ok(())
+    }
 
     #[test]
     fn reopen_switches_log_files_and_preserves_external_rotation() -> io::Result<()> {
