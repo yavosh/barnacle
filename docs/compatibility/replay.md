@@ -38,6 +38,7 @@ The partial comparison requires 22 exact stock outcomes and 16 specific incomple
 The incomplete cases include unmatched files and the full official database.
 The runner also checks the input hashes, configuration, version, signature names, framing, and client exit codes.
 Use `check` for full equivalence.
+[Full daemon release preflight](../benchmarks/full-daemon-preflight.md)
 
 ## Observe the current offline matcher
 
