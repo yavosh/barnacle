@@ -74,12 +74,20 @@ if ready['all']:
         print(profile, f'{values[0]:.1f}', f'{min(diffs):.1f}–{max(diffs):.1f}',
               f'{values[1]:.1f}', f'{values[2]:.1f}')
 
-paired = {profile: [record for (p, c, rep), record in records.items() if p == profile]
+paired = {profile: {rep: record for (p, c, rep), record in records.items() if p == profile}
           for profile in ('ready-stock', 'ready-barnacle')}
-if all(paired.values()):
-    print('\nPaired readiness measurements (MiB, startup seconds):')
-    print('Engine, repetitions, current, anon, file, peak, startup')
-    for profile, rows in paired.items():
-        stats = [row['stages']['ready'] for row in rows]
-        values = [med(s[k] for s in stats)/mib for k in ('current_bytes', 'anon_bytes', 'file_bytes', 'peak_bytes')]
-        print(profile, len(rows), *(f'{v:.1f}' for v in values), f'{med(r["startup_ms"] for r in rows)/1000:.3f}')
+if any(paired.values()):
+    expected = {1, 2, 3}
+    if all(set(rows) == expected for rows in paired.values()):
+        print('\nPaired readiness measurements (MiB, startup seconds):')
+        print('Engine, repetitions, current, anon, file, peak, startup')
+        for profile, trials in paired.items():
+            rows = trials.values()
+            stats = [row['stages']['ready'] for row in rows]
+            values = [med(s[k] for s in stats)/mib for k in ('current_bytes', 'anon_bytes', 'file_bytes', 'peak_bytes')]
+            print(profile, len(rows), *(f'{v:.1f}' for v in values), f'{med(r["startup_ms"] for r in rows)/1000:.3f}')
+    else:
+        print('\nPaired readiness comparison incomplete; medians not reported.')
+        for profile, rows in paired.items():
+            print(profile, 'missing repetitions', sorted(expected - set(rows)),
+                  'unexpected repetitions', sorted(set(rows) - expected))
