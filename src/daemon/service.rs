@@ -100,6 +100,10 @@ fn write_log_time(file: &mut File, seconds: u64) -> io::Result<()> {
         }
         local.assume_init()
     };
+    write_local_timestamp(file, &local)
+}
+
+fn write_local_timestamp(file: &mut impl Write, local: &nix::libc::tm) -> io::Result<()> {
     let day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
         .get(local.tm_wday as usize)
         .ok_or_else(|| invalid("invalid log weekday"))?;
@@ -250,6 +254,27 @@ pub(super) fn detach() -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn log_time_formats_known_local_timestamp() -> io::Result<()> {
+        let local = nix::libc::tm {
+            tm_sec: 9,
+            tm_min: 4,
+            tm_hour: 3,
+            tm_mday: 5,
+            tm_mon: 0,
+            tm_year: 126,
+            tm_wday: 1,
+            tm_yday: 4,
+            tm_isdst: 0,
+            tm_gmtoff: 0,
+            tm_zone: std::ptr::null_mut(),
+        };
+        let mut output = Vec::new();
+        write_local_timestamp(&mut output, &local)?;
+        assert_eq!(output, b"Mon Jan  5 03:04:09 2026 -> ");
+        Ok(())
+    }
 
     #[test]
     fn log_time_rejects_unrepresentable_epoch() -> io::Result<()> {
