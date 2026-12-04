@@ -315,6 +315,41 @@ PE_ALL and most logical and PE unpacker modules remain unexercised by this ordin
 No input targets a malware signature.
 Do not infer complete official-feed coverage or change the production gate from these results.
 
+### Standard qpdf document qualification
+
+The [document profile](../src/daemon/engine/tests/feed_differential/documents.rs) adds 80 ordinary-document comparisons.
+It scans 20 unmodified [qpdf 12.4.2 controls](../tests/fixtures/pdf/open/README.md) in both verified daily generations with bytecode enabled and disabled.
+The classic documents include RC4 R2 through R4, AES R4 through R6, cleartext metadata, stored streams, restricted extraction, and two attachments.
+The corpus also contains the plain and locked controls.
+It includes seven standard qpdf-generated object-stream documents, including the stored, restricted, and two-attachment versions.
+Qpdf's validity check succeeds for all 19 openable documents.
+The documented locked control requires a credential, which this test does not supply.
+The test excludes Rust-authored or modified documents and attachment-only files that qpdf reports have no pages.
+It uses the same standard full-feed settings as the representative differential.
+
+```sh
+BARNACLE_CVD_DIR=/path/to/28187-snapshot \
+BARNACLE_LATER_DAILY_CVD=/path/to/28197/daily.cvd \
+cargo test --release --locked --features qualification --bin barnacle signed_qpdf_document_qualification -- --ignored --nocapture
+```
+
+| Daily version | Bytecode | Cases | Exact findings | Internal misses | Incomplete | Disagreements | Errors | Skipped |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 28187 | yes | 20 | 0 | 20 | 0 | 0 | 0 | 0 |
+| 28187 | no | 20 | 0 | 20 | 0 | 0 | 0 | 0 |
+| 28197 | yes | 20 | 0 | 20 | 0 | 0 | 0 | 0 |
+| 28197 | no | 20 | 0 | 20 | 0 | 0 | 0 | 0 |
+| **Total** | | **80** | **0** | **80** | **0** | **0** | **0** | **0** |
+
+Both engines report no finding in every case.
+Barnacle's internal miss maps to incomplete at the daemon boundary.
+All production gate responses remain incomplete.
+Each enabled profile runs 40 PDF PRE, 40 PARSED, 112 POSTDUMP, and 38 END interpreter entries.
+These entries cover the same two distinct PDF modules as the preceding suites.
+The disabled profiles enter no modules.
+This expands ordinary document coverage, not distinct module coverage.
+The gap in full-feed logical and PE_ALL coverage remains unchanged.
+
 ## Supported execution
 
 The Rust interpreter executes logical bytecode with typed integer locals, arithmetic, comparisons, casts, branches, and loops.
