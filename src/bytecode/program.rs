@@ -242,12 +242,6 @@ impl Program {
                 _ => (),
             }
         }
-        if hook == PDF_HOOK
-            && trigger.contains(';')
-            && (uses_match_offsets || match_count_slots != 0)
-        {
-            return Err(unsupported("conditional PDF hook match counters"));
-        }
         Ok(Some(Self {
             #[cfg(feature = "qualification")]
             identity: super::qualification::ModuleIdentity::new(contents),
@@ -387,7 +381,8 @@ impl Program {
         timeout: Duration,
         check: impl FnMut() -> io::Result<()>,
     ) -> io::Result<PdfHookResult<'_>> {
-        // Stock executes the hook in a fresh context after prefilter selection.
+        // Stock's hook context has zeroed match arrays. The prefilter's
+        // temporary match metadata does not survive hook selection.
         let scan = Scan {
             input,
             counts: &[],

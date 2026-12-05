@@ -563,7 +563,10 @@ Raw logical matching enables the hook for its owning map before PDF parsing.
 Nested scans have separate eligibility state. The owner's eligibility persists across its PDF phases.
 Paired ordinary receipt PDFs cover PRE, PARSED, POSTDUMP, and the absent END phase for a flag-free document.
 The same tests cover ignored triggers, bytecode settings, and raw and extracted-child precedence.
-Other conditional trigger forms and conditional hooks querying match counters remain unsupported.
+Conditional PDF hooks can read match counts and offsets from fixed metadata slots.
+Stock uses zero-initialized hook match arrays, not the raw prefilter's match metadata.
+Paired receipt controls check these defaults at every PDF phase and across owning maps.
+Other conditional trigger forms remain unsupported.
 Unverified parser metadata remains unsupported.
 Unsupported metadata produces an explicit error when a hook queries it.
 An uncertain END phase leaves the scan incomplete. [PDF hook comparisons](../tests/bytecode_reference.rs)

@@ -1561,6 +1561,82 @@ fn stock_conditional_pdf_hooks() -> io::Result<()> {
     compare_conditional_pdf_hooks(Path::new("/usr/sbin/clamd"), STOCK_MISS)
 }
 
+fn compare_conditional_pdf_match_metadata(executable: &Path, miss: &str) -> io::Result<()> {
+    const FIRST: &str = "Receipt marker blue";
+    const SECOND: &str = "Quantity four";
+    let label = format!("{FIRST} {FIRST} {SECOND}");
+    let other_label = format!("{FIRST} {FIRST} Quantity five");
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let options = "BytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n";
+    for phase in [4, 1, 2, 3] {
+        let escaped = phase == 3;
+        let (receipt, first, size) = receipt_pdf_with_label(escaped, Some(&label));
+        // The established END miss control is the ordinary flag-free PDF.
+        let (other, other_first, other_size) = receipt_pdf_with_label(false, Some(&other_label));
+        if !escaped {
+            assert_eq!((first, size), (other_first, other_size));
+        }
+        let flag_free = receipt_pdf_with_label(false, Some(&label)).0;
+        let zip_hit = zip::zip(&[("receipt.pdf", &receipt)], true, false, false)?;
+        let zip_miss = zip::zip(
+            &[("label.txt", label.as_bytes()), ("receipt.pdf", &other)],
+            false,
+            false,
+            false,
+        )?;
+        let (offset, len, first_byte) = match phase {
+            4 => (None, 0, b'%'),
+            2 => (Some(first), 0, b'R'),
+            _ => (Some(first), size, b'%'),
+        };
+        for target in [0, 10] {
+            let hook = scalar::pdf_hook_local_metadata(scalar::PdfProbe {
+                phase,
+                flags: if escaped { 1 << 11 } else { 0 },
+                first_offset: offset,
+                first_size: len,
+                first_byte,
+                stop_pdf: false,
+            })
+            .replacen(
+                "Local.Receipt.PdfHook",
+                &format!(
+                    "Local.Receipt.PdfHook.{{}};Target:{target};0&1;{};{}",
+                    hex(FIRST.as_bytes()),
+                    hex(SECOND.as_bytes())
+                ),
+                1,
+            );
+            let mut cases = vec![
+                (receipt.as_slice(), true),
+                (other.as_slice(), false),
+                (label.as_bytes(), false),
+                (zip_hit.as_slice(), true),
+                (zip_miss.as_slice(), false),
+            ];
+            if escaped {
+                cases.push((flag_free.as_slice(), false));
+            }
+            run_program(executable, &hook, options, &cases, miss).map_err(|e| {
+                io::Error::new(e.kind(), format!("target {target}, phase {phase}: {e}"))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn barnacle_conditional_pdf_match_metadata() -> io::Result<()> {
+    compare_conditional_pdf_match_metadata(Path::new(env!("CARGO_BIN_EXE_barnacle")), PARTIAL_MISS)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd"]
+fn stock_conditional_pdf_match_metadata() -> io::Result<()> {
+    verify_stock()?;
+    compare_conditional_pdf_match_metadata(Path::new("/usr/sbin/clamd"), STOCK_MISS)
+}
+
 fn compare_compound_pdf_hooks(executable: &Path, miss: &str) -> io::Result<()> {
     const MARKERS: [&str; 3] = ["Receipt blue", "Quantity four", "Region north"];
     const OTHER: [&str; 3] = ["Receipt gray", "Quantity five", "Region south"];
