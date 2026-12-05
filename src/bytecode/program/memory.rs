@@ -111,8 +111,16 @@ fn write_int(bytes: &mut [u8], n: u64) {
     }
 }
 
-struct Storage<'a> {
+#[derive(Clone, Copy)]
+struct Registration {
     base: u32,
+    identity: u32,
+}
+
+struct Storage<'a> {
+    registration: Registration,
+    prior: Vec<Registration>,
+    formed_pointer: bool,
     slots: &'a [Slot],
     registers: Option<Vec<u64>>,
     bytes: Vec<u8>,
@@ -121,10 +129,12 @@ struct Storage<'a> {
 }
 
 impl<'a> Storage<'a> {
-    fn new(slots: &'a [Slot], base: u32) -> Self {
+    fn new(slots: &'a [Slot], registration: Registration) -> Self {
         let addressable = slots.iter().any(|slot| slot.addressable);
         Self {
-            base,
+            registration,
+            prior: Vec::new(),
+            formed_pointer: false,
             slots,
             registers: (!addressable).then(|| vec![0; slots.len()]),
             unknown_environment: None,
@@ -136,11 +146,25 @@ impl<'a> Storage<'a> {
         }
     }
 
+    fn registered_slot(&self, id: u32) -> Option<(Slot, Registration)> {
+        if self.registers.is_some() {
+            return None;
+        }
+        let registration = if id >= self.registration.base {
+            self.registration
+        } else {
+            let index = self
+                .prior
+                .partition_point(|r| r.base <= id)
+                .checked_sub(1)?;
+            self.prior[index]
+        };
+        let slot = self.slots.get((id - registration.base) as usize)?;
+        slot.addressable.then_some((*slot, registration))
+    }
+
     fn slot(&self, id: u32) -> Option<Slot> {
-        self.slots
-            .get(id.checked_sub(self.base)? as usize)
-            .copied()
-            .filter(|s| s.addressable)
+        self.registered_slot(id).map(|(slot, _)| slot)
     }
 
     fn mark_known(&mut self, range: Range<usize>) {
@@ -174,6 +198,8 @@ const MODULE_TAG: u32 = 1 << 30;
 // Stock FLEVEL 213 reserves IDs 1..=6 for host globals and ID 7 for module data.
 const FIRST_HEAP_ID: u32 = 8;
 const HEAP_OBJECT_LIMIT: usize = 4096;
+// At most this many retained registrations across all live frames.
+const LIVE_FRAME_ALIAS_LIMIT: usize = 4096;
 
 pub(super) fn module_pointer(base: usize, offset: usize) -> io::Result<u64> {
     let index = u32::try_from(base)
@@ -193,7 +219,7 @@ pub(super) struct Frame<'a> {
     pub(super) module_globals: &'a [Global],
     current: Storage<'a>,
     parents: Vec<Storage<'a>>,
-    entry_only: bool,
+    registration_id: u32,
     next_object: u32,
     heap: Vec<Allocation>,
     heap_bytes: usize,
@@ -204,9 +230,15 @@ impl<'a> Frame<'a> {
     pub(super) fn new(slots: &'a [Slot]) -> Self {
         Self {
             module_globals: &[],
-            current: Storage::new(slots, 1),
+            current: Storage::new(
+                slots,
+                Registration {
+                    base: 1,
+                    identity: u32::MAX,
+                },
+            ),
             parents: Vec::new(),
-            entry_only: true,
+            registration_id: u32::MAX,
             next_object: 1 + slots.len() as u32,
             heap: Vec::new(),
             heap_bytes: 0,
@@ -221,25 +253,58 @@ impl<'a> Frame<'a> {
         self.current.set(i, n)
     }
 
-    pub(super) fn enter(&mut self, slots: &'a [Slot], args: &[Value]) -> io::Result<()> {
+    fn register(&mut self, slots: usize) -> io::Result<Registration> {
         let base = self.next_object;
         // Retired objects never reuse their handle during the invocation.
         self.next_object = base
-            .checked_add(slots.len() as u32)
+            .checked_add(slots as u32)
             .filter(|&next| next < MODULE_TAG)
             .ok_or_else(|| unsupported("frame object identity budget"))?;
-        let mut child = Storage::new(slots, base);
+        // Stock assigns negative synthetic IDs on entry and return.
+        self.registration_id = self
+            .registration_id
+            .checked_sub(1)
+            .filter(|&id| id >= HEAP_TAG)
+            .ok_or_else(|| unsupported("frame registration identity budget"))?;
+        Ok(Registration {
+            base,
+            identity: self.registration_id,
+        })
+    }
+
+    pub(super) fn enter(&mut self, slots: &'a [Slot], args: &[Value]) -> io::Result<()> {
+        let registration = self.register(slots.len())?;
+        let mut child = Storage::new(slots, registration);
         for (i, arg) in args.iter().enumerate() {
             child.set(i, arg.get(self));
         }
         self.parents
             .push(std::mem::replace(&mut self.current, child));
-        self.entry_only = false;
         Ok(())
     }
 
-    pub(super) fn leave(&mut self) {
+    pub(super) fn leave(&mut self) -> io::Result<()> {
+        let parent = self.parents.last().expect("paired direct call frame");
+        let retain = parent.formed_pointer;
+        if retain
+            && self.parents.iter().map(|f| f.prior.len()).sum::<usize>() >= LIVE_FRAME_ALIAS_LIMIT
+        {
+            return Err(unsupported("live frame registration budget"));
+        }
+        let mut registration = self.register(if retain { parent.slots.len() } else { 0 })?;
         self.current = self.parents.pop().expect("paired direct call frame");
+        if retain {
+            // Previous handles still refer to the same live slots, but new
+            // pointers use the resumed frame's new synthetic registration.
+            self.current.prior.push(self.current.registration);
+        } else {
+            // No persistent pointer was formed under this registration.
+            // Reuse the same live object's handle range, not a retired range.
+            registration.base = self.current.registration.base;
+        }
+        self.current.registration = registration;
+        self.current.formed_pointer = false;
+        Ok(())
     }
 
     pub(super) fn allocate(&mut self, size: usize) -> io::Result<u64> {
@@ -283,14 +348,9 @@ impl<'a> Frame<'a> {
             return Ok((7u64 << 32) | (base + offset) as u64);
         }
         if id & HEAP_TAG == 0 {
-            // Stock registers the entry frame with synthetic ID -1. Calls and
-            // returns change its registration history, which we do not model.
-            if !self.entry_only {
-                return Err(unsupported("integer conversion of a frame address"));
-            }
-            let target = self
-                .current
-                .slot(id)
+            let (target, registration) = std::iter::once(&self.current)
+                .chain(self.parents.iter().rev())
+                .find_map(|f| f.registered_slot(id))
                 .ok_or_else(|| unsupported("integer conversion of an unknown frame address"))?;
             let offset = encoded as u32 as usize;
             if offset >= target.size {
@@ -301,7 +361,7 @@ impl<'a> Frame<'a> {
                 .checked_add(offset)
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(|| unsupported("frame pointer offset"))?;
-            return Ok((u64::from(u32::MAX) << 32) | u64::from(absolute));
+            return Ok((u64::from(registration.identity) << 32) | u64::from(absolute));
         }
         let allocation = id ^ HEAP_TAG;
         if self.heap.get(allocation as usize).is_none() {
@@ -315,6 +375,18 @@ impl<'a> Frame<'a> {
             .chain(self.parents.iter().rev())
             .find_map(|f| f.slot(id).map(|s| (f, s)))
             .ok_or(MemoryFault::Bounds)
+    }
+
+    fn same_object(&self, a: u32, b: u32) -> bool {
+        a == b
+            || (a < MODULE_TAG
+                && b < MODULE_TAG
+                && std::iter::once(&self.current)
+                    .chain(self.parents.iter().rev())
+                    .any(|f| match (f.registered_slot(a), f.registered_slot(b)) {
+                        (Some((_, x)), Some((_, y))) => a - x.base == b - y.base,
+                        _ => false,
+                    }))
     }
 
     fn module_object(&self, id: u32) -> Result<(&[u8], usize), MemoryFault> {
@@ -511,7 +583,7 @@ impl Address {
     fn local_pointer(&self, frame: &Frame<'_>) -> Result<(u32, i32), MemoryFault> {
         match *self {
             Self::Null => Err(MemoryFault::Null),
-            Self::Object(i) => Ok((frame.current.base + i as u32, 0)),
+            Self::Object(i) => Ok((frame.current.registration.base + i as u32, 0)),
             Self::Pointer(i) => {
                 let encoded = frame.get(i);
                 let id = (encoded >> 32) as u32;
@@ -669,6 +741,11 @@ impl MemoryOp {
                 if object & HEAP_TAG != 0 && offset < 0 {
                     return Err(MemoryFault::Bounds);
                 }
+                // Direct object accesses are transient. Only GEP from an
+                // object forms a persistent pointer under this registration.
+                if matches!(base, Address::Object(_)) {
+                    frame.current.formed_pointer = true;
+                }
                 Ok((u64::from(object) << 32) | u64::from(offset as u32))
             }
             Self::Load(source, width) => {
@@ -706,7 +783,11 @@ impl MemoryOp {
                     frame.writable(id, to)?.copy_from_slice(data);
                 } else {
                     let (from_id, from) = source.span(frame, len)?;
-                    if !overlapping && from_id == id && from.start < to.end && to.start < from.end {
+                    if !overlapping
+                        && from.start < to.end
+                        && to.start < from.end
+                        && frame.same_object(from_id, id)
+                    {
                         return Err(MemoryFault::OverlappingCopy);
                     }
                     frame.transfer(from_id, from, id, to)?;

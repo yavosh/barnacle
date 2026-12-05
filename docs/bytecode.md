@@ -359,10 +359,14 @@ Calls share the scan object's cursor and execution deadline. The interpreter bou
 The frame supports pointer arithmetic, loads, stores, byte swaps, and bounded memory operations.
 Heap and module byte-array pointer conversions use the pinned interpreter's object IDs and offsets.
 Typed copies can move module pointers through aligned pointer locals. Module data stays read-only.
-The entry frame supports pointer-to-integer conversion for a byte-pointer register into a live frame local before any direct call.
-This uses the pinned interpreter's synthetic frame ID and validated byte offset, never a native address.
-Paired receipt tests check base and interior pointers, integer differences, and repeat conversions.
-Frame address conversion during or after direct calls remains unsupported.
+Byte-pointer registers can convert live frame addresses to integers during and after direct calls.
+Each call and return advances the pinned interpreter's synthetic frame ID.
+Existing live pointers keep their registration. Newly formed pointers use the resumed frame's ID.
+Conversion uses a validated byte offset, never a native address.
+The interpreter retains at most 4,096 earlier registrations across live frames.
+Only registrations used to form persistent pointers consume this budget.
+Paired receipt tests check base and interior pointers, integer differences, repeat conversions, and nested helper calls.
+Pointers to retired frames remain inaccessible.
 Integer-to-pointer conversion remains unsupported.
 Each invocation can allocate up to 1 MiB of heap payload across at most 4,096 allocations.
 Separate bounded storage tracks which heap bytes are initialized. Memory copies use at most 4 KiB of scratch space.
