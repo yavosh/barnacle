@@ -85,3 +85,5 @@ Do not compare full-daemon throughput or memory while the daemons return differe
 The [ready-only memory comparison](ready-memory.md) measures startup, not full-daemon performance.
 
 Depot staging, upload flows, and rollback rehearsal also remain untested in this preflight. Keep [issue #12](https://github.com/yavosh/barnacle/issues/12) open until the [release criteria](../clamd-roadmap.md#release-criteria) pass.
+
+The [current release follow-up](current-memory-comparison.md) repeats this preflight and compares readiness and idle reload memory.
