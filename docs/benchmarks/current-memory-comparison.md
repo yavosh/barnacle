@@ -148,3 +148,5 @@ The partial comparison confirms these exact incomplete responses.
 They do not count as clean verdicts.
 No full-daemon throughput, warm scan memory, or live-update workload under traffic ran.
 Keep stock authoritative and issue [#12](https://github.com/yavosh/barnacle/issues/12) open until the [release criteria](../clamd-roadmap.md#release-criteria) pass.
+
+The [section sharing experiment](section-sharing-experiment.md) found substantial exact partition overlap but rejected adoption after repeated reload measurements.

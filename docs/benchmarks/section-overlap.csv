@@ -1,0 +1,2 @@
+prefix_bytes,old_nonempty,new_nonempty,union_nonempty,equal_nonempty,old_rows,new_rows,equal_rows,old_resident_bytes,new_resident_bytes,equal_resident_bytes
+1,257,257,257,254,2670542,2670539,2639243,129222684,129222539,127708414
