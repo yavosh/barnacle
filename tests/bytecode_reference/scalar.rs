@@ -268,6 +268,14 @@ pub fn pdf_hook(probe: PdfProbe) -> String {
 }
 
 pub fn pdf_hook_named(probe: PdfProbe, name: &str) -> String {
+    pdf_hook_probe(probe, name, false)
+}
+
+pub fn pdf_hook_local_metadata(probe: PdfProbe) -> String {
+    pdf_hook_probe(probe, NAME, true)
+}
+
+fn pdf_hook_probe(probe: PdfProbe, name: &str, match_metadata: bool) -> String {
     const DCONF_LEVEL: u64 = 67;
     const PDF_FLAGS: u64 = 78;
     const PDF_LOOKUP: u64 = 80;
@@ -303,6 +311,23 @@ pub fn pdf_hook_named(probe: PdfProbe, name: &str) -> String {
         checks.push(equals(2, value));
         checks.push(op(1, 1, 11, &[number(1), number(2)]));
     }
+    let mut globals = if match_metadata {
+        named_globals(0x8005, 9, 72, name)
+    } else {
+        named_globals(0, 3, 72, name)
+    };
+    if match_metadata {
+        // Inspect both literal slots and one unused slot in the fresh hook context.
+        for slot in [0, 1, 63] {
+            global_pointer(&mut globals, 67, 0x8000, slot * 4);
+            global_pointer(&mut globals, 67, 0x8005, slot * 4);
+        }
+        for index in 3..9 {
+            checks.push(op(32, 0, 39, &[pointer(index)]));
+            checks.push(equals(2, 0));
+            checks.push(op(1, 1, 11, &[number(1), number(2)]));
+        }
+    }
     checks.push(branch(1, 2, 3));
     let success = if probe.stop_pdf {
         vec![format!(
@@ -336,7 +361,7 @@ pub fn pdf_hook_named(probe: PdfProbe, name: &str) -> String {
             (PDF_OFFSET, 71, "pdf_get_offset"),
             (PDF_PHASE, 70, "pdf_get_phase"),
         ],
-        named_globals(0, 3, 72, name),
+        globals,
         &[Function {
             args: 0,
             slots: &[32, 1, 1],
