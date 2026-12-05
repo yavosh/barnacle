@@ -88,6 +88,24 @@ fn nested_scalar_records_use_recursive_layout() -> io::Result<()> {
 }
 
 #[test]
+fn record_field_requires_complete_parent_span() -> io::Result<()> {
+    let types = [Type::Struct {
+        packed: false,
+        fields: vec![8, 16],
+    }];
+    let slots = [Slot::new(69, true, 0, &types)?];
+    let mut frame = Frame::new(&slots);
+    let field = |record_size| MemoryOp::RecordField {
+        base: Address::Object(0),
+        offset: 0,
+        record_size,
+    };
+    assert!(field(3).eval(&mut frame, &[]).is_ok());
+    assert_eq!(field(4).eval(&mut frame, &[]), Err(MemoryFault::Bounds));
+    Ok(())
+}
+
+#[test]
 fn scalar_record_layout_rejects_unsupported_field_trees() -> io::Result<()> {
     let structs = |fields| Type::Struct {
         packed: false,
