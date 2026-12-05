@@ -209,3 +209,5 @@ The test asserts that the production signed-feed gate still returns incomplete.
 
 The [full-daemon preflight](full-daemon-preflight.md) still fails full equivalence.
 Keep stock authoritative until complete detection parity and equivalent full workloads are qualified.
+
+The [current direct stock comparison](current-memory-comparison.md) reruns both full-feed memory diagnostics and the release preflight.
