@@ -211,3 +211,5 @@ Keep the current compact section storage and generation semantics unchanged.
 
 The full release [preflight](current-memory-comparison.md#current-release-preflight) still fails equivalence.
 Keep stock authoritative.
+
+The [pre-logical trim follow-up](reload-build-trim.md) also rejected an additional reload memory optimization.

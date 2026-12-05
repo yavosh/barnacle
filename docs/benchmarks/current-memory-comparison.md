@@ -150,3 +150,5 @@ No full-daemon throughput, warm scan memory, or live-update workload under traff
 Keep stock authoritative and issue [#12](https://github.com/yavosh/barnacle/issues/12) open until the [release criteria](../clamd-roadmap.md#release-criteria) pass.
 
 The [section sharing experiment](section-sharing-experiment.md) found substantial exact partition overlap but rejected adoption after repeated reload measurements.
+
+The [pre-logical trim diagnostic](reload-build-trim.md) rejected an additional serial reload trim after attributing the earlier section peak.
