@@ -494,7 +494,7 @@ impl Program {
                             });
                         };
                         let value = result.map(|v| v.get(&locals));
-                        locals.leave();
+                        locals.leave()?;
                         if let (Some(dest), Some(value)) = (caller.dest, value) {
                             locals.set(dest, value);
                         }

@@ -1351,6 +1351,175 @@ pub fn frame_pointer_integers() -> String {
     )
 }
 
+/// Preserve live receipt pointers across direct and nested helper calls.
+pub fn live_frame_pointer_calls(nested: bool) -> String {
+    let cast = |dest, source| op(64, dest, 50, &[number(source)]);
+    let eq = |dest, lhs, rhs| op(1, dest, 21, &[number(64), number(lhs), rhs]);
+    let and = |dest, rhs| op(1, dest, 11, &[number(dest), number(rhs)]);
+    let ptr = |dest, source| op(65, dest, 36, &[number(73), number(source), immediate(2, 4)]);
+    let flag = |dest, source| op(1, dest, 21, &[number(32), number(source), immediate(1, 4)]);
+    let byte_eq = |dest, source, byte: u8| {
+        op(
+            1,
+            dest,
+            21,
+            &[number(8), number(source), immediate(u64::from(byte), 1)],
+        )
+    };
+    let entry = [
+        vec![
+            call(0, SEEK, &[immediate(7, 4), immediate(0, 4)]),
+            op(65, 2, 36, &[number(73), number(1), immediate(0, 4)]),
+            call(0, READ, &[number(2), immediate(4, 4)]),
+            ptr(3, 1),
+            cast(4, 3),
+            call_direct(5, 2, &[number(3)]),
+            cast(7, 3),
+            ptr(6, 1),
+            cast(8, 6),
+            eq(9, 4, immediate(0xffff_ffff_0000_0006, 8)),
+            eq(10, 7, number(4)),
+            and(9, 10),
+            eq(
+                10,
+                8,
+                immediate(
+                    if nested {
+                        0xffff_fffb_0000_0006
+                    } else {
+                        0xffff_fffd_0000_0006
+                    },
+                    8,
+                ),
+            ),
+            and(9, 10),
+            flag(10, 5),
+            and(9, 10),
+            op(8, 12, 39, &[number(6)]),
+            byte_eq(10, 12, b'N'),
+            and(9, 10),
+            branch(9, 1, 2),
+        ],
+        vec![report(11), ret()],
+        vec![ret()],
+    ];
+    let mut child = vec![
+        op(
+            0,
+            0,
+            40,
+            &[number(1), immediate(u64::from(b'L'), 1), immediate(8, 8)],
+        ),
+        cast(3, 0),
+        ptr(2, 1),
+        cast(4, 2),
+        eq(6, 3, immediate(0xffff_ffff_0000_0006, 8)),
+        eq(7, 4, immediate(0xffff_fffe_0000_000a, 8)),
+        and(6, 7),
+        op(8, 5, 39, &[number(0)]),
+        byte_eq(7, 5, b'N'),
+        and(6, 7),
+    ];
+    if nested {
+        child.extend([
+            call_direct(12, 3, &[number(0), number(2)]),
+            flag(7, 12),
+            and(6, 7),
+            cast(10, 2),
+            eq(7, 10, number(4)),
+            and(6, 7),
+            ptr(9, 1),
+            cast(11, 9),
+            eq(7, 11, immediate(0xffff_fffc_0000_000a, 8)),
+            and(6, 7),
+            op(8, 5, 39, &[number(9)]),
+            byte_eq(7, 5, b'L'),
+            and(6, 7),
+        ]);
+    }
+    child.extend([op(32, 8, 16, &[number(6)]), ret_local(8)]);
+    let child = [child];
+    let grandchild = [vec![
+        cast(2, 0),
+        cast(3, 1),
+        eq(4, 2, immediate(0xffff_ffff_0000_0006, 8)),
+        eq(5, 3, immediate(0xffff_fffe_0000_000a, 8)),
+        and(4, 5),
+        op(8, 6, 39, &[number(0)]),
+        byte_eq(5, 6, b'N'),
+        and(4, 5),
+        op(8, 6, 39, &[number(1)]),
+        byte_eq(5, 6, b'L'),
+        and(4, 5),
+        op(32, 7, 16, &[number(4)]),
+        ret_local(7),
+    ]];
+    let mut functions = vec![
+        Function {
+            args: 0,
+            slots: &[
+                32,
+                ADDRESSABLE | 72,
+                65,
+                65,
+                64,
+                32,
+                65,
+                64,
+                64,
+                1,
+                1,
+                32,
+                8,
+            ],
+            blocks: &entry,
+        },
+        Function {
+            args: 1,
+            slots: &[
+                65,
+                ADDRESSABLE | 72,
+                65,
+                64,
+                64,
+                8,
+                1,
+                1,
+                32,
+                65,
+                64,
+                64,
+                32,
+            ],
+            blocks: &child,
+        },
+    ];
+    if nested {
+        functions.push(Function {
+            args: 2,
+            slots: &[65, 65, 64, 64, 1, 1, 8, 32],
+            blocks: &grandchild,
+        });
+    }
+    module(
+        RECEIPT_TRIGGER,
+        &[
+            callable(&[32, 32, 32]),
+            callable(&[32, 65, 32]),
+            array(NAME.len() + 1, 8),
+            array(8, 8),
+            fixed(5, 1) + &number(72),
+        ],
+        &[
+            (READ, 70, "read"),
+            (SEEK, 69, "seek"),
+            (SET_NAME, 70, "setvirusname"),
+        ],
+        name_globals(0, 3, 71),
+        &functions,
+    )
+}
+
 /// Store and read the four ordinary integer fields of a local receipt record.
 pub fn receipt_record(packed: bool) -> String {
     let mut globals = name_globals(0, 5, 71);

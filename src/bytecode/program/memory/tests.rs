@@ -18,7 +18,7 @@ fn flat_scalar_records_use_stock_frame_layout() -> io::Result<()> {
 }
 
 #[test]
-fn entry_frame_pointer_integer_requires_original_registration() -> io::Result<()> {
+fn resumed_frame_preserves_live_pointer_registration() -> io::Result<()> {
     let types = [Type::Bytes(4)];
     let slots = [
         Slot::new(32, false, 0, &types)?,
@@ -32,11 +32,66 @@ fn entry_frame_pointer_integer_requires_original_registration() -> io::Result<()
     frame.set(2, pointer);
     assert_eq!(frame.pointer_integer(2)?, 0xffff_ffff_0000_0005);
     frame.enter(&[], &[])?;
-    frame.leave();
+    frame.leave()?;
+    assert_eq!(frame.pointer_integer(2)?, 0xffff_ffff_0000_0005);
+    Address::Object(1).write(&mut frame, b"pens").unwrap();
+    assert_eq!(Address::Pointer(2).read(&frame, 3), Ok(b"ens".as_slice()));
+    let transfer = |overlapping| MemoryOp::Transfer {
+        dest: Address::Pointer(2),
+        source: Address::Object(1),
+        len: Value::Constant(2),
+        overlapping,
+    };
     assert_eq!(
-        frame.pointer_integer(2).unwrap_err().kind(),
+        transfer(false).eval(&mut frame, &[]),
+        Err(MemoryFault::OverlappingCopy)
+    );
+    assert_eq!(transfer(true).eval(&mut frame, &[]), Ok(0));
+    assert_eq!(Address::Object(1).read(&frame, 4), Ok(b"ppes".as_slice()));
+    let fresh = MemoryOp::Gep(Address::Object(1), Value::Constant(1), 1)
+        .eval(&mut frame, &[])
+        .unwrap();
+    assert_ne!(pointer, fresh);
+    assert!(frame.same_object((pointer >> 32) as u32, (fresh >> 32) as u32));
+    frame.set(2, fresh);
+    assert_eq!(frame.pointer_integer(2)?, 0xffff_fffd_0000_0005);
+    Ok(())
+}
+
+#[test]
+fn live_frame_registration_budget_is_bounded() -> io::Result<()> {
+    let slots = [Slot::new(8, true, 0, &[])?];
+    let mut frame = Frame::new(&slots);
+    let pointer = MemoryOp::Gep(Address::Object(0), Value::Constant(0), 1);
+    for _ in 0..LIVE_FRAME_ALIAS_LIMIT {
+        pointer.eval(&mut frame, &[]).unwrap();
+        frame.enter(&[], &[])?;
+        frame.leave()?;
+    }
+    assert_eq!(frame.current.prior.len(), LIVE_FRAME_ALIAS_LIMIT);
+    pointer.eval(&mut frame, &[]).unwrap();
+    frame.enter(&[], &[])?;
+    assert_eq!(
+        frame.leave().unwrap_err().kind(),
         io::ErrorKind::Unsupported
     );
+    // Direct accesses do not form persistent pointers or consume aliases.
+    let mut direct = Frame::new(&slots);
+    for _ in 0..=LIVE_FRAME_ALIAS_LIMIT {
+        Address::Object(0).write(&mut direct, b"L").unwrap();
+        direct.enter(&[], &[])?;
+        direct.leave()?;
+    }
+    assert!(direct.current.prior.is_empty());
+    assert_eq!(direct.next_object, slots.len() as u32 + 1);
+    assert_eq!(Address::Object(0).read(&direct, 1), Ok(b"L".as_slice()));
+
+    let mut scalar = Frame::new(&[]);
+    for _ in 0..=LIVE_FRAME_ALIAS_LIMIT {
+        scalar.enter(&[], &[])?;
+        scalar.leave()?;
+    }
+    assert!(scalar.current.prior.is_empty());
     Ok(())
 }
 
@@ -88,8 +143,8 @@ fn environment_bytes_stay_guarded_across_calls_and_transfers() -> io::Result<()>
         Err(MemoryFault::Environment)
     );
     Address::Pointer(0).write_at(&mut frame, 1, b"A").unwrap();
-    frame.leave();
-    let id = frame.current.base;
+    frame.leave()?;
+    let id = frame.current.registration.base;
     assert_eq!(Address::Object(0).remaining(&frame), Ok(&[0][..]));
     assert_eq!(frame.read(id, 0..1), Ok(&[0][..]));
     assert_eq!(frame.read(id, 6..8), Ok(&[0; 2][..]));
@@ -188,15 +243,12 @@ fn pointer_arguments_share_live_storage_and_retired_frames_stay_inaccessible() -
         .unwrap();
     frame.set(1, addr);
     frame.enter(&child, &[Value::Local(1)])?;
-    assert_eq!(
-        frame.pointer_integer(0).unwrap_err().kind(),
-        io::ErrorKind::Unsupported
-    );
+    assert_eq!(frame.pointer_integer(0)?, 0xffff_ffff_0000_0001);
     Address::Pointer(0).write(&mut frame, b"abc").unwrap();
     let retired = MemoryOp::Gep(Address::Object(1), Value::Constant(0), 1)
         .eval(&mut frame, &[])
         .unwrap();
-    frame.leave();
+    frame.leave()?;
     assert_eq!(Address::Pointer(1).read(&frame, 3), Ok(&b"abc"[..]));
     frame.enter(&child, &[Value::Constant(retired)])?;
     assert_eq!(
@@ -236,7 +288,7 @@ fn allocated_bytes_require_initialization_and_enforce_object_bounds() -> io::Res
     );
     frame.enter(&slots, &[Value::Local(0)])?;
     Address::Pointer(0).write(&mut frame, b"abcd").unwrap();
-    frame.leave();
+    frame.leave()?;
     assert_eq!(Address::Pointer(0).read(&frame, 4), Ok(&b"abcd"[..]));
     assert_eq!(
         frame

@@ -1016,6 +1016,31 @@ fn stock_frame_pointer_integers() -> io::Result<()> {
     compare_frame_pointer_integers(Path::new("/usr/sbin/clamd"), STOCK_MISS)
 }
 
+fn compare_live_frame_pointer_calls(executable: &Path, miss: &str) -> io::Result<()> {
+    for nested in [false, true] {
+        run_program(
+            executable,
+            &scalar::live_frame_pointer_calls(nested),
+            "BytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n",
+            &[(b"receiptPENS", true), (b"receiptPETS", false)],
+            miss,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn barnacle_live_frame_pointer_calls() -> io::Result<()> {
+    compare_live_frame_pointer_calls(Path::new(env!("CARGO_BIN_EXE_barnacle")), PARTIAL_MISS)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd"]
+fn stock_live_frame_pointer_calls() -> io::Result<()> {
+    verify_stock()?;
+    compare_live_frame_pointer_calls(Path::new("/usr/sbin/clamd"), STOCK_MISS)
+}
+
 fn compare_receipt_records(executable: &Path, miss: &str) -> io::Result<()> {
     for packed in [false, true] {
         run_program(
