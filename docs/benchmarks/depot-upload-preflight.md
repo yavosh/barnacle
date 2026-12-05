@@ -38,7 +38,8 @@ The completed row is clean and servable.
 It does not use a no-op scanner or a skipped verdict.
 
 This is a service-layer preflight, not a staging upload or a download endpoint test.
-HTTP and TLS behavior, production upload flows, and rollback rehearsal remain unqualified.
+The [local HTTPS owner API follow-up](depot-https-preflight.md) checks the same outcomes over genuine mutual TLS.
+Staging, production upload flows, and rollback rehearsal remain unqualified.
 Keep stock authoritative for production verdicts.
 
 ## Inputs and platform
