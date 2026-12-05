@@ -23,12 +23,21 @@ See the [compatibility matrix](docs/compatibility-matrix.md) for qualified featu
 
 | Area | Remaining work | Tracking |
 | --- | --- | --- |
-| Signature coverage | Official-feed scans still report incomplete coverage. Remaining local formats, unsupported rule forms, and full-feed detection precedence need qualification. | [Auxiliary signatures and precedence](https://github.com/yavosh/barnacle/issues/10) |
-| Bytecode and heuristics | Qualify remaining bytecode operations, hook interactions, and heuristic outcomes against the pinned feed. | [Bytecode and heuristics](https://github.com/yavosh/barnacle/issues/4) |
-| Executable unpacking | Ordinary UPX 3.96, 4.2.4, and 5.3.1 fixtures match stock. More compiler outputs and remaining PE unpackers need qualification. | [Qualified UPX releases](https://github.com/yavosh/barnacle/issues/24) · [Compiler coverage](https://github.com/yavosh/barnacle/issues/25) · [Other unpackers](https://github.com/yavosh/barnacle/issues/26) · [UPX stream handling](https://github.com/yavosh/barnacle/issues/27) |
-| Production qualification | Test existing clients and Depot upload flows. Measure full-daemon memory, throughput, and p95 latency against stock. | [Release qualification](https://github.com/yavosh/barnacle/issues/12) · [Release criteria](docs/clamd-roadmap.md#release-criteria) |
+| Signature coverage | Official-feed scans still report incomplete coverage. Full-feed detection and precedence parity remain unverified. | [Auxiliary signatures and precedence (closed)](https://github.com/yavosh/barnacle/issues/10) · [Drop-in replacement](https://github.com/yavosh/barnacle/issues/5) |
+| Bytecode and heuristics | Issue #4 is closed. Full-feed bytecode and heuristic parity remain unverified. | [Bytecode and heuristics (closed)](https://github.com/yavosh/barnacle/issues/4) · [Drop-in replacement](https://github.com/yavosh/barnacle/issues/5) |
+| Executable unpacking | Ordinary UPX 3.96, 4.2.4, and 5.3.1 fixtures match stock. MSVC and Delphi toolchains are unavailable in the current test environment. Other unpackers and UPX stream handling remain open. | [Qualified UPX releases](https://github.com/yavosh/barnacle/issues/24) · [Compiler coverage](https://github.com/yavosh/barnacle/issues/25) · [Other unpackers](https://github.com/yavosh/barnacle/issues/26) · [UPX stream handling](https://github.com/yavosh/barnacle/issues/27) |
+| Production qualification | Qualify full-feed detection parity before measuring full-daemon memory, throughput, and p95 latency. Test existing clients and Depot upload flows in staging, including rollback. | [Release qualification](https://github.com/yavosh/barnacle/issues/12) · [Release criteria](docs/clamd-roadmap.md#release-criteria) |
 
 Follow detailed compatibility and overall release readiness in the project tracker. [Compatibility matrix](docs/compatibility-matrix.md) · [Drop-in replacement](https://github.com/yavosh/barnacle/issues/5)
+
+## Current evidence
+
+The December 5, 2026 comparison measured median cgroup readiness memory of 647.7 MiB (Barnacle) and 1,064.3 MiB (stock).
+Barnacle used 39.1% less memory at readiness.
+Median idle reload lifetime peak was 1,364.6 MiB for Barnacle and 1,079.5 MiB for stock.
+The release preflight matched 22 stock outcomes and returned 16 expected incomplete responses.
+Full equivalence still fails.
+These diagnostics do not qualify warm scan memory, throughput, or production release readiness. [Current comparison report](docs/benchmarks/current-memory-comparison.md)
 
 ## Build and test
 

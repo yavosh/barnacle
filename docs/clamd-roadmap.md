@@ -32,7 +32,13 @@ The reference guest has one vCPU, 2 GiB RAM, and no swap. Five stock runs at con
 
 ## What to do next
 
-The issues for tasks 1 through 5 are closed. Task 6 is in progress in [PR #19](https://github.com/yavosh/barnacle/pull/19). The whole-file hash experiment stopped because both disk-backed indexes missed the 57 MiB gate. [Hash results](hash-benchmark-results.md) · [Stock memory profile](stock-memory-profile.md)
+The [bytecode and heuristic](https://github.com/yavosh/barnacle/issues/4) and [auxiliary signature and precedence](https://github.com/yavosh/barnacle/issues/10) issues are closed.
+Full-feed parity remains unverified under [issue #5](https://github.com/yavosh/barnacle/issues/5) and [issue #12](https://github.com/yavosh/barnacle/issues/12).
+[Compiler coverage (#25)](https://github.com/yavosh/barnacle/issues/25) requires MSVC and Delphi toolchains, which are unavailable in the current test environment.
+[Other executable unpackers (#26)](https://github.com/yavosh/barnacle/issues/26) and [UPX stream handling (#27)](https://github.com/yavosh/barnacle/issues/27) remain open.
+Use stock clamd for production verdicts.
+The [current comparison](benchmarks/current-memory-comparison.md) includes readiness, idle reload, and the failed full release preflight.
+The whole-file hash experiment stopped because both disk-backed indexes missed the 57 MiB gate. [Hash results](hash-benchmark-results.md) · [Stock memory profile](stock-memory-profile.md)
 
 Use the memory profile to choose the next index experiment. Keep frequently accessed tables resident when paging them costs throughput. Count every mapped page charged to the scanner. Preserve all eligible signatures in every release candidate.
 
