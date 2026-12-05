@@ -29,7 +29,7 @@ impl Slot {
                 (64, 1)
             }
             (_, Some(Type::Struct { fields, .. })) if addressable => {
-                (scalar_record_size(fields)?, 8)
+                (scalar_record_size(fields, types)?, 8)
             }
             (_, _)
                 if ty == super::BYTE_POINTER
@@ -64,15 +64,39 @@ impl Slot {
     }
 }
 
+const SCALAR_RECORD_DEPTH_LIMIT: usize = 8;
+const SCALAR_RECORD_FIELD_LIMIT: usize = 64;
+
 // Stock aligns both structure kinds to eight in the frame, but sums the
-// primitive field widths without inserting padding between them.
-fn scalar_record_size(fields: &[u64]) -> io::Result<usize> {
-    if !(1..=64).contains(&fields.len()) || fields.iter().any(|&ty| !matches!(ty, 8 | 16 | 32 | 64))
-    {
-        return Err(unsupported("flat scalar record layout"));
+// primitive field widths recursively without padding inside a record.
+fn scalar_record_size(fields: &[u64], types: &[Type]) -> io::Result<usize> {
+    fn size(
+        fields: &[u64],
+        types: &[Type],
+        depth: usize,
+        remaining: &mut usize,
+    ) -> io::Result<usize> {
+        if fields.is_empty() || depth > SCALAR_RECORD_DEPTH_LIMIT {
+            return Err(unsupported("scalar record depth or empty record"));
+        }
+        *remaining = remaining
+            .checked_sub(fields.len())
+            .ok_or_else(|| unsupported("scalar record field limit"))?;
+        fields.iter().try_fold(0usize, |total, &ty| {
+            let field_size = match ty {
+                8 | 16 | 32 | 64 => ty as usize / 8,
+                _ => match user_type(types, ty) {
+                    Some(Type::Struct { fields, .. }) => size(fields, types, depth + 1, remaining)?,
+                    _ => return Err(unsupported("non-scalar record field")),
+                },
+            };
+            total
+                .checked_add(field_size)
+                .ok_or_else(|| unsupported("scalar record size"))
+        })
     }
-    // At most 64 fields of eight bytes each.
-    Ok(fields.iter().map(|&ty| ty as usize / 8).sum())
+    let mut remaining = SCALAR_RECORD_FIELD_LIMIT;
+    size(fields, types, 1, &mut remaining)
 }
 
 pub(super) fn pointer_element(types: &[Type], ty: u64) -> Option<u64> {
@@ -596,6 +620,15 @@ impl Address {
         }
     }
 
+    fn formed_pointer(&self, frame: &mut Frame<'_>, object: u32, offset: u32) -> u64 {
+        // Direct object accesses are transient. Only field and element address
+        // formation creates a persistent pointer under the current registration.
+        if matches!(self, Self::Object(_)) {
+            frame.current.formed_pointer = true;
+        }
+        (u64::from(object) << 32) | u64::from(offset)
+    }
+
     fn span(&self, frame: &Frame<'_>, len: usize) -> Result<(u32, Range<usize>), MemoryFault> {
         let (id, off) = self.local_pointer(frame)?;
         let start = usize::try_from(off).map_err(|_| MemoryFault::Bounds)?;
@@ -708,6 +741,11 @@ impl Address {
 #[derive(Debug)]
 pub(super) enum MemoryOp {
     Gep(Address, Value, i32),
+    RecordField {
+        base: Address,
+        offset: usize,
+        record_size: usize,
+    },
     Load(Address, Width),
     Store(Address, Value, Width),
     Compare(Address, Address, Value),
@@ -741,12 +779,24 @@ impl MemoryOp {
                 if object & HEAP_TAG != 0 && offset < 0 {
                     return Err(MemoryFault::Bounds);
                 }
-                // Direct object accesses are transient. Only GEP from an
-                // object forms a persistent pointer under this registration.
-                if matches!(base, Address::Object(_)) {
-                    frame.current.formed_pointer = true;
+                Ok(base.formed_pointer(frame, object, offset as u32))
+            }
+            Self::RecordField {
+                base,
+                offset,
+                record_size,
+            } => {
+                let (object, range) = base.span(frame, *record_size)?;
+                if object >= MODULE_TAG {
+                    return Err(MemoryFault::Bounds);
                 }
-                Ok((u64::from(object) << 32) | u64::from(offset as u32))
+                let offset = range
+                    .start
+                    .checked_add(*offset)
+                    .filter(|&n| n < range.end)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or(MemoryFault::Bounds)?;
+                Ok(base.formed_pointer(frame, object, offset))
             }
             Self::Load(source, width) => {
                 Ok(read_int(source.read(frame, width.bytes())?) & width.mask())
@@ -843,13 +893,12 @@ pub(super) fn gep(
     if opcode == 36
         && let Some(Type::Struct { fields, .. }) = user_type(types, element)
     {
-        let Address::Object(local) = &base else {
-            return Err(unsupported("indirect scalar record field address"));
-        };
-        if slots[*local].ty != element {
-            return Err(invalid("CBC scalar record GEPZ base type mismatch"));
+        match &base {
+            Address::Object(local) if slots[*local].ty == element => {}
+            Address::Pointer(local) if slots[*local].ty == ty => {}
+            _ => return Err(invalid("CBC scalar record GEPZ base type mismatch")),
         }
-        scalar_record_size(fields)?;
+        let record_size = scalar_record_size(fields, types)?;
         let Value::Constant(index) = line.scalar(slots, Width::WORD)? else {
             return Err(unsupported("nonconstant scalar record field index"));
         };
@@ -861,9 +910,18 @@ pub(super) fn gep(
         if pointer_element(types, output_type) != Some(*field) {
             return Err(invalid("CBC scalar record GEPZ field type mismatch"));
         }
-        let offset: usize = fields[..index].iter().map(|&ty| ty as usize / 8).sum();
-        // A symbolic pointer into the original record retains its storage bounds.
-        return Ok(MemoryOp::Gep(base, Value::Constant(offset as u64), 1));
+        let offset = if index == 0 {
+            0
+        } else {
+            scalar_record_size(&fields[..index], types)?
+        };
+        // Require the complete typed parent record to be inside live storage.
+        // The field address keeps the original allocated object's bounds.
+        return Ok(MemoryOp::RecordField {
+            base,
+            offset,
+            record_size,
+        });
     }
     let stride = if opcode == 36 {
         if pointer_element(types, output_type) != Some(8)

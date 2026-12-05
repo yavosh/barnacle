@@ -371,13 +371,16 @@ Integer-to-pointer conversion remains unsupported.
 Each invocation can allocate up to 1 MiB of heap payload across at most 4,096 allocations.
 Separate bounded storage tracks which heap bytes are initialized. Memory copies use at most 4 KiB of scratch space.
 The decoder accepts structured API declarations.
-Addressable local flat records support up to 64 fields of type i8, i16, i32, or i64.
-The pinned interpreter aligns each record to eight bytes and places scalar fields consecutively without padding.
+Addressable local records support i8, i16, i32, i64, and nested scalar-only records.
+The layout allows eight record levels and 64 aggregate fields, including record-valued fields.
+The pinned interpreter aligns each local record to eight bytes.
+Scalar fields occupy consecutive bytes without padding, including within nested records.
 This applies to both packed and ordinary structure declarations.
-A constant field index can produce a matching scalar pointer into the owned local record.
+A constant field index can produce a matching typed pointer to a scalar or nested record.
+A live nested-record pointer can address its own fields after checking the full parent record's span.
 Memory operations retain the original record's checked storage bounds.
-Nested fields, pointer fields, and indirect record addressing remain unsupported.
-Paired receipt tests cover typed field stores, loads, frame alignment, and the initialized record bytes.
+Pointer-valued fields and nonconstant record field indexes remain unsupported.
+Paired receipt tests cover typed field stores, loads, frame alignment, and initialized flat and nested record bytes.
 Host calls can seek, read, search, report the engine level, and set a detection name.
 Host calls can read decimal and hexadecimal integers and emit diagnostics when clamd debug logging is enabled.
 Bytecode can read the object size, subsignature counts, and first offsets.

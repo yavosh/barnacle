@@ -1617,6 +1617,128 @@ pub fn receipt_record(packed: bool) -> String {
     )
 }
 
+/// Write and read the scalar fields of a nested receipt record.
+pub fn nested_receipt_record(packed: bool) -> String {
+    let record = |packed, fields: &[u64]| {
+        fixed(if packed { 2 } else { 3 }, 1)
+            + &number(fields.len() as u64)
+            + &fields.iter().map(|&ty| number(ty)).collect::<String>()
+    };
+    let field = |ty, dest, parent_ty, parent, index| {
+        op(
+            ty,
+            dest,
+            36,
+            &[number(parent_ty), number(parent), immediate(index, 4)],
+        )
+    };
+    let eq = |width, dest, lhs, value| {
+        op(
+            1,
+            dest,
+            21,
+            &[number(width), number(lhs), immediate(value, width / 8)],
+        )
+    };
+    let mut expected = vec![b'P'];
+    expected.extend_from_slice(&42u16.to_le_bytes());
+    expected.extend_from_slice(&123456789u64.to_le_bytes());
+    expected.extend_from_slice(&25u16.to_le_bytes());
+    expected.push(b'L');
+    expected.extend_from_slice(&2026u32.to_le_bytes());
+    let mut globals = name_globals(0, 5, 71);
+    global_array(&mut globals, 78, &expected);
+    global_pointer(&mut globals, 65, 3, 0);
+    image(
+        RECEIPT_TRIGGER,
+        &[
+            callable(&[32, 65, 32]),
+            callable(&[32, 32]),
+            array(NAME.len() + 1, 8),
+            record(packed, &[64, 16]),
+            record(!packed, &[16, 72, 8]),
+            record(packed, &[8, 73, 32]),
+            fixed(5, 1) + &number(74),
+            fixed(5, 1) + &number(73),
+            fixed(5, 1) + &number(72),
+            array(expected.len(), 8),
+        ],
+        &[(SET_NAME, 69, "setvirusname"), (BYTE_AT, 70, "file_byteat")],
+        globals,
+        &[
+            32,
+            ADDRESSABLE | 74,
+            65,
+            76,
+            77,
+            66,
+            68,
+            66,
+            65,
+            67,
+            8,
+            8,
+            16,
+            64,
+            16,
+            8,
+            32,
+            32,
+            1,
+            1,
+            32,
+        ],
+        &[
+            vec![
+                call(0, BYTE_AT, &[immediate(7, 4)]),
+                op(8, 10, 14, &[number(0)]),
+                field(65, 2, 75, 1, 0),
+                field(76, 3, 75, 1, 1),
+                field(77, 4, 76, 3, 1),
+                field(66, 5, 76, 3, 0),
+                field(68, 6, 77, 4, 0),
+                field(66, 7, 77, 4, 1),
+                field(65, 8, 76, 3, 2),
+                field(67, 9, 75, 1, 2),
+                op(8, 0, 38, &[number(10), number(2)]),
+                op(16, 0, 38, &[immediate(42, 2), number(5)]),
+                op(64, 0, 38, &[immediate(123456789, 8), number(6)]),
+                op(16, 0, 38, &[immediate(25, 2), number(7)]),
+                op(8, 0, 38, &[immediate(u64::from(b'L'), 1), number(8)]),
+                op(32, 0, 38, &[immediate(2026, 4), number(9)]),
+                op(8, 11, 39, &[number(2)]),
+                op(16, 12, 39, &[number(5)]),
+                op(64, 13, 39, &[number(6)]),
+                op(16, 14, 39, &[number(7)]),
+                op(8, 15, 39, &[number(8)]),
+                op(32, 16, 39, &[number(9)]),
+                eq(8, 18, 11, u64::from(b'P')),
+                eq(16, 19, 12, 42),
+                op(1, 18, 11, &[number(18), number(19)]),
+                eq(64, 19, 13, 123456789),
+                op(1, 18, 11, &[number(18), number(19)]),
+                eq(16, 19, 14, 25),
+                op(1, 18, 11, &[number(18), number(19)]),
+                eq(8, 19, 15, u64::from(b'L')),
+                op(1, 18, 11, &[number(18), number(19)]),
+                eq(32, 19, 16, 2026),
+                op(1, 18, 11, &[number(18), number(19)]),
+                op(
+                    32,
+                    17,
+                    43,
+                    &[number(1), pointer(4), immediate(expected.len() as u64, 4)],
+                ),
+                eq(32, 19, 17, 0),
+                op(1, 18, 11, &[number(18), number(19)]),
+                branch(18, 1, 2),
+            ],
+            vec![report(20), ret()],
+            vec![ret()],
+        ],
+    )
+}
+
 pub fn heap_pointer_integers() -> String {
     let cast = |dest, src| op(64, dest, 50, &[number(src)]);
     let eq = |dest, lhs, rhs| op(1, dest, 21, &[number(64), number(lhs), rhs]);
