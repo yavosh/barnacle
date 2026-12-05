@@ -371,6 +371,11 @@ Integer-to-pointer conversion remains unsupported.
 Each invocation can allocate up to 1 MiB of heap payload across at most 4,096 allocations.
 Separate bounded storage tracks which heap bytes are initialized. Memory copies use at most 4 KiB of scratch space.
 The decoder accepts structured API declarations.
+Addressable local arrays support i16, i32, and i64 elements with the scalar width's size and alignment.
+Array storage has a positive size within the frame byte budget.
+GEPZ accepts constant or runtime byte displacements aligned to the element width.
+Each address requires a complete element inside the live array's checked span.
+Paired receipts cover typed stores, loads, computed displacements, layout, and neighboring scalar locals.
 Addressable local records support i8, i16, i32, i64, and nested scalar-only records.
 The layout allows eight record levels and 64 aggregate fields, including record-valued fields.
 The pinned interpreter aligns each local record to eight bytes.
@@ -379,7 +384,8 @@ This applies to both packed and ordinary structure declarations.
 A constant field index can produce a matching typed pointer to a scalar or nested record.
 A live nested-record pointer can address its own fields after checking the full parent record's span.
 Memory operations retain the original record's checked storage bounds.
-Pointer-valued fields and nonconstant record field indexes remain unsupported.
+Pointer-valued and array-valued fields remain unsupported.
+Nonconstant record field indexes remain unsupported.
 Paired receipt tests cover typed field stores, loads, frame alignment, and initialized flat and nested record bytes.
 Host calls can seek, read, search, report the engine level, and set a detection name.
 Host calls can read decimal and hexadecimal integers and emit diagnostics when clamd debug logging is enabled.
