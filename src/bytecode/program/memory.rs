@@ -22,6 +22,9 @@ impl Slot {
         let (size, alignment) = match (width, user_type(types, ty)) {
             (Some(w), _) => (w.bytes(), w.bytes()),
             (_, Some(Type::Bytes(n))) if addressable => (*n, 1),
+            (_, Some(Type::Array { len, element })) if addressable => {
+                scalar_array_layout(*len, *element)?
+            }
             // Preserve the qualified host disassembly record.
             (_, Some(Type::Struct { .. }))
                 if addressable && start == 0 && super::host::disasm_record_type(ty, types) =>
@@ -62,6 +65,19 @@ impl Slot {
     fn object(&self) -> Range<usize> {
         self.start..self.end()
     }
+}
+
+// The pinned interpreter uses the scalar element's size for array alignment.
+fn scalar_array_layout(len: usize, element: u64) -> io::Result<(usize, usize)> {
+    let stride = match element {
+        16 | 32 | 64 => element as usize / 8,
+        _ => return Err(unsupported("scalar array element type")),
+    };
+    let size = len
+        .checked_mul(stride)
+        .filter(|&n| n != 0 && n <= super::MAX_MEMBER_BYTES as usize)
+        .ok_or_else(|| unsupported("scalar array byte limit"))?;
+    Ok((size, stride))
 }
 
 const SCALAR_RECORD_DEPTH_LIMIT: usize = 8;
@@ -746,6 +762,12 @@ pub(super) enum MemoryOp {
         offset: usize,
         record_size: usize,
     },
+    ArrayElement {
+        base: Address,
+        byte_offset: Value,
+        array_size: usize,
+        stride: usize,
+    },
     Load(Address, Width),
     Store(Address, Value, Width),
     Compare(Address, Address, Value),
@@ -794,6 +816,32 @@ impl MemoryOp {
                     .start
                     .checked_add(*offset)
                     .filter(|&n| n < range.end)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or(MemoryFault::Bounds)?;
+                Ok(base.formed_pointer(frame, object, offset))
+            }
+            Self::ArrayElement {
+                base,
+                byte_offset,
+                array_size,
+                stride,
+            } => {
+                let displacement =
+                    usize::try_from(byte_offset.get(frame)).map_err(|_| MemoryFault::Bounds)?;
+                if !displacement.is_multiple_of(*stride)
+                    || displacement
+                        .checked_add(*stride)
+                        .is_none_or(|end| end > *array_size)
+                {
+                    return Err(MemoryFault::Bounds);
+                }
+                let (object, range) = base.span(frame, *array_size)?;
+                if object >= MODULE_TAG {
+                    return Err(MemoryFault::Bounds);
+                }
+                let offset = range
+                    .start
+                    .checked_add(displacement)
                     .and_then(|n| u32::try_from(n).ok())
                     .ok_or(MemoryFault::Bounds)?;
                 Ok(base.formed_pointer(frame, object, offset))
@@ -921,6 +969,29 @@ pub(super) fn gep(
             base,
             offset,
             record_size,
+        });
+    }
+    if opcode == 36
+        && let Some(Type::Array {
+            len,
+            element: scalar,
+        }) = user_type(types, element)
+    {
+        if !matches!(&base, Address::Object(local) if slots[*local].ty == element) {
+            return Err(unsupported(
+                "scalar array GEPZ requires an addressable array local",
+            ));
+        }
+        let (array_size, stride) = scalar_array_layout(*len, *scalar)?;
+        if pointer_element(types, output_type) != Some(*scalar) {
+            return Err(invalid("CBC scalar array GEPZ element type mismatch"));
+        }
+        // Stock GEPZ consumes a byte displacement for arrays, not an element index.
+        return Ok(MemoryOp::ArrayElement {
+            base,
+            byte_offset: line.scalar(slots, Width::WORD)?,
+            array_size,
+            stride,
         });
     }
     let stride = if opcode == 36 {

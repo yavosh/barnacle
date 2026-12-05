@@ -1739,6 +1739,138 @@ pub fn nested_receipt_record(packed: bool) -> String {
     )
 }
 
+/// Store and load three ordinary scalar-array elements in a local receipt.
+pub fn receipt_scalar_array(width: u64) -> String {
+    let element_ptr = match width {
+        16 => 66,
+        32 => 67,
+        64 => 68,
+        _ => unreachable!("fixture width"),
+    };
+    let stride = width / 8;
+    let values = [42u64, 2026, (1u64 << (width - 2)) | 0x1234];
+    let expected = values
+        .iter()
+        .flat_map(|v| v.to_le_bytes()[..stride as usize].to_vec())
+        .collect::<Vec<_>>();
+    let mut globals = name_globals(0, 5, 71);
+    global_array(&mut globals, 76, &expected);
+    global_pointer(&mut globals, 65, 3, 0);
+    let field = |dest, index| {
+        op(
+            element_ptr,
+            dest,
+            36,
+            &[number(75), number(2), immediate(index * stride, 4)],
+        )
+    };
+    let eq = |ty, dest, local, value| {
+        op(
+            1,
+            dest,
+            21,
+            &[number(ty), number(local), immediate(value, ty / 8)],
+        )
+    };
+    let and = || op(1, 20, 11, &[number(20), number(21)]);
+    // An i64 local occupies eight bytes; a one-byte anchor precedes the array.
+    let anchor_delta = 9usize.next_multiple_of(stride as usize) as u64 + stride * 3 - 8;
+    image(
+        RECEIPT_TRIGGER,
+        &[
+            callable(&[32, 65, 32]),
+            callable(&[32, 32]),
+            array(NAME.len() + 1, 8),
+            array(1, 8),
+            array(3, width),
+            fixed(5, 1) + &number(72),
+            fixed(5, 1) + &number(73),
+            array(expected.len(), 8),
+        ],
+        &[(SET_NAME, 69, "setvirusname"), (BYTE_AT, 70, "file_byteat")],
+        globals,
+        &[
+            64,
+            ADDRESSABLE | 72,
+            ADDRESSABLE | 73,
+            ADDRESSABLE | 72,
+            32,
+            65,
+            65,
+            element_ptr,
+            element_ptr,
+            element_ptr,
+            element_ptr,
+            32,
+            64,
+            64,
+            64,
+            width,
+            width,
+            width,
+            width,
+            32,
+            1,
+            1,
+            32,
+            32,
+        ],
+        &[
+            vec![
+                op(64, 0, 1, &[immediate(987654321, 8), immediate(0, 8)]),
+                op(32, 4, 1, &[immediate(444, 4), immediate(0, 4)]),
+                op(65, 5, 36, &[number(74), number(1), immediate(0, 4)]),
+                op(65, 6, 36, &[number(74), number(3), immediate(0, 4)]),
+                op(8, 0, 38, &[immediate(u64::from(b'L'), 1), number(5)]),
+                op(8, 0, 38, &[immediate(u64::from(b'R'), 1), number(6)]),
+                field(7, 0),
+                field(8, 1),
+                field(9, 2),
+                op(32, 11, 1, &[immediate(stride, 4), immediate(stride, 4)]),
+                op(element_ptr, 10, 36, &[number(75), number(2), number(11)]),
+                op(width, 0, 38, &[immediate(values[0], stride), number(7)]),
+                op(width, 0, 38, &[immediate(values[1], stride), number(8)]),
+                op(width, 0, 38, &[immediate(values[2], stride), number(9)]),
+                op(width, 15, 39, &[number(7)]),
+                op(width, 16, 39, &[number(8)]),
+                op(width, 17, 39, &[number(9)]),
+                op(width, 18, 39, &[number(10)]),
+                call(19, BYTE_AT, &[immediate(7, 4)]),
+                eq(32, 20, 19, u64::from(b'P')),
+                eq(width, 21, 15, values[0]),
+                and(),
+                eq(width, 21, 16, values[1]),
+                and(),
+                eq(width, 21, 17, values[2]),
+                and(),
+                eq(width, 21, 18, values[2]),
+                and(),
+                op(
+                    32,
+                    23,
+                    43,
+                    &[number(2), pointer(4), immediate(expected.len() as u64, 4)],
+                ),
+                eq(32, 21, 23, 0),
+                and(),
+                // Compare relative synthetic anchor offsets, never native addresses.
+                op(64, 12, 50, &[number(5)]),
+                op(64, 13, 50, &[number(6)]),
+                op(64, 14, 2, &[number(13), number(12)]),
+                eq(64, 21, 14, anchor_delta),
+                and(),
+                eq(64, 21, 0, 987654321),
+                and(),
+                eq(32, 21, 4, 444),
+                and(),
+                branch(20, 1, 2),
+            ],
+            vec![report(22), ret()],
+            vec![ret()],
+        ],
+    )
+}
+
 pub fn heap_pointer_integers() -> String {
     let cast = |dest, src| op(64, dest, 50, &[number(src)]);
     let eq = |dest, lhs, rhs| op(1, dest, 21, &[number(64), number(lhs), rhs]);

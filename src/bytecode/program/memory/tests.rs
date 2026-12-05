@@ -1,6 +1,84 @@
 use super::*;
 
 #[test]
+fn scalar_arrays_use_stock_stride_alignment_and_live_storage() -> io::Result<()> {
+    for (width, pointer_ty) in [(16, 66), (32, 67), (64, 68)] {
+        let stride = width as usize / 8;
+        let types = [Type::Array {
+            len: 3,
+            element: width,
+        }];
+        let array = Slot::new(69, true, 9, &types)?;
+        let start = 9usize.next_multiple_of(stride);
+        assert_eq!(array.object(), start..start + 3 * stride);
+        let pointer = Slot::new(pointer_ty, false, array.end(), &types)?;
+        let displacement = Slot::new(32, false, pointer.end(), &types)?;
+        let slots = [array, pointer, displacement];
+        let mut frame = Frame::new(&slots);
+        frame.set(2, (2 * stride) as u64);
+        let element = MemoryOp::ArrayElement {
+            base: Address::Object(0),
+            byte_offset: Value::Local(2),
+            array_size: 3 * stride,
+            stride,
+        }
+        .eval(&mut frame, &[])
+        .unwrap();
+        frame.set(1, element);
+        Address::Pointer(1)
+            .write(&mut frame, &vec![b'L'; stride])
+            .unwrap();
+        let bytes = Address::Object(0).read(&frame, 3 * stride).unwrap();
+        assert!(bytes[..2 * stride].iter().all(|&b| b == 0));
+        assert!(bytes[2 * stride..].iter().all(|&b| b == b'L'));
+        frame.enter(&[], &[])?;
+        frame.leave()?;
+        assert_eq!(
+            Address::Pointer(1).read(&frame, stride),
+            Ok(vec![b'L'; stride].as_slice())
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn scalar_array_elements_require_aligned_complete_live_spans() -> io::Result<()> {
+    let types = [Type::Array {
+        len: 3,
+        element: 16,
+    }];
+    let slots = [Slot::new(69, true, 0, &types)?];
+    let mut frame = Frame::new(&slots);
+    let element = |byte_offset, array_size| MemoryOp::ArrayElement {
+        base: Address::Object(0),
+        byte_offset: Value::Constant(byte_offset),
+        array_size,
+        stride: 2,
+    };
+    assert!(element(4, 6).eval(&mut frame, &[]).is_ok());
+    assert_eq!(
+        element(1, 6).eval(&mut frame, &[]),
+        Err(MemoryFault::Bounds)
+    );
+    assert_eq!(
+        element(6, 6).eval(&mut frame, &[]),
+        Err(MemoryFault::Bounds)
+    );
+    assert_eq!(
+        element(0, 8).eval(&mut frame, &[]),
+        Err(MemoryFault::Bounds)
+    );
+
+    for (len, width) in [(0, 16), (usize::MAX, 64), (1, 65)] {
+        assert_eq!(
+            scalar_array_layout(len, width).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn flat_scalar_records_use_stock_frame_layout() -> io::Result<()> {
     for packed in [false, true] {
         let types = [Type::Struct {
