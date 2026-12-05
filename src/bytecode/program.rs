@@ -945,7 +945,7 @@ fn function_header(mut line: Cursor<'_>, types: &[Type], entry: bool) -> io::Res
             if s.addressable {
                 return Err(unsupported("addressable function argument"));
             }
-            if s.width.is_some() || s.ty == BYTE_POINTER {
+            if s.width.is_some() || memory::helper_pointer_supported(types, s.ty) {
                 Ok(s.ty)
             } else {
                 Err(unsupported("function argument type"))
@@ -1664,15 +1664,16 @@ fn direct_call(
     };
     let mut args = Vec::new();
     for &ty in &signature.args {
-        let value = if ty == BYTE_POINTER {
+        let value = if let Ok(width) = Width::new(ty) {
+            line.scalar(slots, width)?
+        } else {
+            // The function header already validated the pointer's element type.
             let i = usize::try_from(field(line.number())?)
                 .map_err(|_| invalid("invalid CBC pointer argument"))?;
-            if !matches!(slots.get(i), Some(slot) if slot.ty == BYTE_POINTER && !slot.addressable) {
+            if !matches!(slots.get(i), Some(slot) if slot.ty == ty && !slot.addressable) {
                 return Err(unsupported("direct-call pointer argument storage"));
             }
             Value::Local(i)
-        } else {
-            line.scalar(slots, Width::new(ty)?)?
         };
         if let Value::Local(i) = value
             && slots[i].addressable

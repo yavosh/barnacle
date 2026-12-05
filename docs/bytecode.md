@@ -353,8 +353,12 @@ The gap in full-feed logical and PE_ALL coverage remains unchanged.
 ## Supported execution
 
 The Rust interpreter executes logical bytecode with typed integer locals, arithmetic, comparisons, casts, branches, and loops.
-Direct helper calls accept integers and byte pointers. Helpers can return integers.
-Each call gets a fresh frame. A helper can write through a pointer to a live caller buffer.
+Direct helper calls accept integers and exact typed pointers to i8, i16, i32, i64, or supported scalar-only records.
+Pointer arguments must be nonaddressable registers with the declared pointer type.
+Pointer-to-pointer and other aggregate pointer arguments remain unsupported.
+Helpers can return integers, not pointers.
+Each call gets a fresh frame. A helper can read and write through a live caller's pointer.
+Paired receipts verify direct and nested helpers update shared caller fields through typed scalar and record pointers.
 Calls share the scan object's cursor and execution deadline. The interpreter bounds stack depth and storage.
 The frame supports pointer arithmetic, loads, stores, byte swaps, and bounded memory operations.
 Heap and module byte-array pointer conversions use the pinned interpreter's object IDs and offsets.

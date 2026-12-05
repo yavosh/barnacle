@@ -1116,6 +1116,31 @@ fn stock_receipt_scalar_arrays() -> io::Result<()> {
     compare_receipt_scalar_arrays(Path::new("/usr/sbin/clamd"), STOCK_MISS)
 }
 
+fn compare_typed_receipt_helpers(executable: &Path, miss: &str) -> io::Result<()> {
+    for nested in [false, true] {
+        run_program(
+            executable,
+            &scalar::typed_receipt_helpers(nested),
+            "BytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n",
+            &[(b"receiptPEN", true), (b"receiptTEN", false)],
+            miss,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn barnacle_typed_receipt_helpers() -> io::Result<()> {
+    compare_typed_receipt_helpers(Path::new(env!("CARGO_BIN_EXE_barnacle")), PARTIAL_MISS)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd"]
+fn stock_typed_receipt_helpers() -> io::Result<()> {
+    verify_stock()?;
+    compare_typed_receipt_helpers(Path::new("/usr/sbin/clamd"), STOCK_MISS)
+}
+
 fn compare_memory_and_pe_queries(executable: &Path, miss: &str) -> io::Result<()> {
     let options = "BytecodeUnsigned yes\nBytecodeMode ForceInterpreter\n";
     for source_at_zero in [true, false] {

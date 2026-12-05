@@ -106,6 +106,47 @@ fn sample(calls: bool) -> Vec<String> {
 }
 
 #[test]
+fn typed_helper_arguments_require_exact_register_types() -> io::Result<()> {
+    let types = [
+        Type::Struct {
+            packed: false,
+            fields: vec![16, 32],
+        },
+        Type::Pointer(69),
+    ];
+    let slots = [
+        Slot::new(66, false, 0, &types)?,
+        Slot::new(67, false, 8, &types)?,
+        Slot::new(70, false, 16, &types)?,
+        Slot::new(32, false, 24, &types)?,
+    ];
+    let signatures = [Signature {
+        args: vec![66, 70],
+        result: Some(Width::WORD),
+    }];
+    let call = |first| {
+        format!(
+            "{}{}{}{}",
+            fixed(2, 1),
+            number(1, false),
+            number(first, false),
+            number(2, false)
+        )
+    };
+    assert!(matches!(
+        direct_call(&mut Cursor(call(0).as_bytes()), &slots, &signatures, 32, 3)?,
+        Instruction::Call { .. }
+    ));
+    assert_eq!(
+        direct_call(&mut Cursor(call(1).as_bytes()), &slots, &signatures, 32, 3)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+    Ok(())
+}
+
+#[test]
 fn resolves_names_from_compiled_bytes_and_checks_each_instruction() -> io::Result<()> {
     for calls in [true, false] {
         let module = sample(calls).join("\n");
