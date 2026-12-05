@@ -12,8 +12,113 @@ fn flat_scalar_records_use_stock_frame_layout() -> io::Result<()> {
         let pointer = Slot::new(65, false, record.end(), &types)?;
         assert_eq!(record.object(), 8..23);
         assert_eq!(pointer.object(), 24..32);
-        assert_eq!(scalar_record_size(&[8, 16, 32, 64])?, 15);
+        assert_eq!(scalar_record_size(&[8, 16, 32, 64], &types)?, 15);
     }
+    Ok(())
+}
+
+#[test]
+fn nested_scalar_records_use_recursive_layout() -> io::Result<()> {
+    for packed in [false, true] {
+        let types = [
+            Type::Struct {
+                packed,
+                fields: vec![64, 16],
+            },
+            Type::Struct {
+                packed: !packed,
+                fields: vec![16, 69, 8],
+            },
+            Type::Struct {
+                packed,
+                fields: vec![8, 70, 32],
+            },
+            Type::Pointer(70),
+            Type::Pointer(69),
+        ];
+        let record = Slot::new(71, true, 4, &types)?;
+        assert_eq!(record.object(), 8..26);
+        let slots = [
+            record,
+            Slot::new(72, false, record.end(), &types)?,
+            Slot::new(73, false, 40, &types)?,
+            Slot::new(68, false, 48, &types)?,
+        ];
+        let mut frame = Frame::new(&slots);
+        let inner = MemoryOp::RecordField {
+            base: Address::Object(0),
+            offset: 1,
+            record_size: 18,
+        }
+        .eval(&mut frame, &[])
+        .unwrap();
+        frame.set(1, inner);
+        let leaf = MemoryOp::RecordField {
+            base: Address::Pointer(1),
+            offset: 2,
+            record_size: 13,
+        }
+        .eval(&mut frame, &[])
+        .unwrap();
+        frame.set(2, leaf);
+        let word = MemoryOp::RecordField {
+            base: Address::Pointer(2),
+            offset: 0,
+            record_size: 10,
+        }
+        .eval(&mut frame, &[])
+        .unwrap();
+        frame.set(3, word);
+        Address::Pointer(3)
+            .write(&mut frame, &123456789u64.to_ne_bytes())
+            .unwrap();
+        assert_eq!(
+            Address::Object(0).read(&frame, 11).unwrap()[3..11],
+            123456789u64.to_ne_bytes()
+        );
+        // Record-field formation retains the same registration across a helper return.
+        frame.enter(&[], &[])?;
+        frame.leave()?;
+        assert_eq!(
+            Address::Pointer(3).read(&frame, 8),
+            Ok(123456789u64.to_ne_bytes().as_slice())
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn scalar_record_layout_rejects_unsupported_field_trees() -> io::Result<()> {
+    let structs = |fields| Type::Struct {
+        packed: false,
+        fields,
+    };
+    let types = [
+        structs(vec![8; 32]),
+        structs(vec![69, 69]),
+        structs(vec![65]),
+        structs(vec![72]),
+    ];
+    assert_eq!(scalar_record_size(&[69], &types)?, 32);
+    for fields in [&[70][..], &[71], &[72]] {
+        assert_eq!(
+            scalar_record_size(fields, &types).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+    let deep = (0..SCALAR_RECORD_DEPTH_LIMIT)
+        .map(|i| structs(vec![if i == 0 { 8 } else { 68 + i as u64 }]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        scalar_record_size(&[69 + (SCALAR_RECORD_DEPTH_LIMIT - 2) as u64], &deep)?,
+        1
+    );
+    assert_eq!(
+        scalar_record_size(&[69 + (SCALAR_RECORD_DEPTH_LIMIT - 1) as u64], &deep)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
     Ok(())
 }
 
