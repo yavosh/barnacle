@@ -152,3 +152,5 @@ Keep stock authoritative and issue [#12](https://github.com/yavosh/barnacle/issu
 The [section sharing experiment](section-sharing-experiment.md) found substantial exact partition overlap but rejected adoption after repeated reload measurements.
 
 The [pre-logical trim diagnostic](reload-build-trim.md) rejected an additional serial reload trim after attributing the earlier section peak.
+
+The [local Depot upload preflight](depot-upload-preflight.md) checks real service quarantine, fail-closed behavior, and an authoritative stock retry.
