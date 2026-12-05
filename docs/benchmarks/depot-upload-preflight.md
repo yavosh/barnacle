@@ -64,10 +64,10 @@ No credentials, configuration files from Depot, or user data enter the test.
 | Artifact | SHA-256 |
 | --- | --- |
 | Barnacle release | `4320e427fe6cdf0cc0d9ea6e463c25cb73d3ab3fcb2308fd363373da92a4994e` |
-| Linux arm64 test executable | `f28640c76ee6a3c126d93fac4577155b15ad273aaa12746f280b7ea57ed55172` |
+| Linux arm64 test executable | `a3e85d9d17b0c278d348d24b48a0f77ae621bfa4557baba6e100579821cf7ba1` |
 | Depot go.mod | `6dc75cd54912744cd06e77a2047c69a337b3cfe59b349df16a16f12050ddb4fa` |
 | Depot go.sum | `8d956dade4ad4920ef5eb3a136a61a0d419c024488d62139b116aa47cb325d01` |
-| Added test fixture | `8744a49790451fe7cb6b64c65803d27256eb1145192d8ca070e716bb7a45606c` |
+| Added test fixture | `aa444d6346f6557a9726980dbf296eed44dd5137b736f323f4e0b670a872828d` |
 
 ## Reproduce locally
 

@@ -72,28 +72,30 @@ func startPreflightClamd(t *testing.T, executable string) *scan.Clamd {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	for {
-		if client.Ping(ctx) == nil {
+		pingErr := client.Ping(ctx)
+		if pingErr == nil {
 			break
 		}
 		if ctx.Err() != nil {
-			t.Fatal("private daemon did not answer PING")
+			t.Fatalf("%s PING: expected %q; last client error: %v", executable, "PONG", pingErr)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 	conn, err := net.DialTimeout("unix", socket, time.Second)
 	if err != nil {
-		t.Fatal("dial private version socket")
+		t.Fatalf("%s dial VERSION: %v", executable, err)
 	}
 	defer conn.Close()
 	if err = conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatal("set version deadline")
+		t.Fatalf("%s set VERSION deadline: %v", executable, err)
 	}
 	if _, err = conn.Write([]byte("zVERSION\x00")); err != nil {
-		t.Fatal("send VERSION")
+		t.Fatalf("%s send VERSION: %v", executable, err)
 	}
 	reply, err := io.ReadAll(io.LimitReader(conn, 256))
-	if err != nil || string(reply) != "ClamAV 1.4.3\x00" {
-		t.Fatal("unexpected local daemon VERSION")
+	const expectedVersion = "ClamAV 1.4.3\x00"
+	if err != nil || string(reply) != expectedVersion {
+		t.Fatalf("%s VERSION: got %q, want %q, error: %v", executable, reply, expectedVersion, err)
 	}
 	return client
 }
@@ -180,7 +182,7 @@ func (f preflightFixture) noBlobs(t *testing.T) {
 func assertPreflightIncomplete(t *testing.T, err error) {
 	t.Helper()
 	if !errors.Is(err, ErrScanFailed) || !strings.Contains(err.Error(), preflightIncomplete) {
-		t.Fatal("expected actual Barnacle incomplete response as ErrScanFailed")
+		t.Fatalf("expected ErrScanFailed with %q; got %v", preflightIncomplete, err)
 	}
 }
 
