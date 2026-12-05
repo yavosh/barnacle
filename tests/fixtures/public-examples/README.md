@@ -4,6 +4,10 @@ This corpus uses published sample programs and document generators.
 It contains six unpacked Windows GUI executables and 12 ordinary office documents.
 The executables are not run during qualification.
 
+The [source catalog](SOURCES.md) maps each artifact to an immutable upstream example.
+A separate [additional collection](additional/README.md) contains six more executables, five DOCX files, and four PPTX files.
+These additional artifacts have not been qualified. The original 18-file manifest is unchanged.
+
 ## Source provenance
 
 - [Microsoft Windows classic samples](https://github.com/microsoft/Windows-classic-samples/tree/434f6002bdf9cf9829406c3ff2b33387982d6168/Samples/Win7Samples/winui/controls/common), commit `434f6002bdf9cf9829406c3ff2b33387982d6168`. Use the `vlistvw`, `rebar`, and `property` source and resource files listed in the [source manifest](source-sha256.txt), and root `LICENSE`. The samples use the MIT license.
