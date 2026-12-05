@@ -312,3 +312,4 @@ fn signed_feed_differential() -> io::Result<()> {
 mod documents;
 mod matrix;
 mod ordinary_pe;
+mod public_examples;
