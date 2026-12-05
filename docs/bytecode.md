@@ -350,6 +350,22 @@ The disabled profiles enter no modules.
 This expands ordinary document coverage, not distinct module coverage.
 The gap in full-feed logical and PE_ALL coverage remains unchanged.
 
+### Generic VM regression
+
+At commit `ce2a4a55c30c3ad12f548a05326eda7fca924a5a`, the existing inventory and standard qpdf tests passed again.
+This follows the live-frame registration, nested scalar record, scalar array, and typed helper argument changes.
+The isolated Debian 13 arm64 container used ClamAV 1.4.3+dfsg-1, one CPU, 2 GiB, no swap, and no network.
+The sizes and SHA-256 hashes matched for all four pinned archives.
+All four archive signatures verified.
+The compiler accepted all 82 eligible modules without errors.
+
+The same 80 document comparisons produced 80 internal misses matching stock.
+No findings, disagreements, internal incomplete outcomes, errors, or skips occurred.
+All 80 production gate responses remained incomplete.
+Each enabled profile retained 230 PDF interpreter entries across the same two distinct PDF modules.
+Each disabled profile entered no modules.
+This regression verifies the existing ordinary document coverage, not additional distinct modules or full-feed verdict parity.
+
 ## Supported execution
 
 The Rust interpreter executes logical bytecode with typed integer locals, arithmetic, comparisons, casts, branches, and loops.
