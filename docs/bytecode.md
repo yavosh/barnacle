@@ -366,6 +366,33 @@ Each enabled profile retained 230 PDF interpreter entries across the same two di
 Each disabled profile entered no modules.
 This regression verifies the existing ordinary document coverage, not additional distinct modules or full-feed verdict parity.
 
+### Ordinary compiler-generated PE qualification
+
+The new [ordinary PE profile](../tests/fixtures/ordinary-pe/README.md) passed using the scanner at commit `b0329b3407686cd9d60e30997e67cf629c44a46d`.
+The corpus contains 12 unmodified, unpacked MinGW GCC 16.2.0 outputs.
+It covers console receipt programs, GUI receipt dialogs, and arithmetic-only DLLs.
+Each program has i686 and x86_64 builds at `-O0` and `-O2`.
+All 12 artifact hashes matched independent rebuilds.
+The test checks the [manifest](../tests/fixtures/ordinary-pe/manifest.tsv) before scanning and never executes the binaries.
+It uses the same pinned signed feeds and standard full-feed settings as the ordinary document profile.
+The isolated Debian 13 arm64 container used ClamAV 1.4.3+dfsg-1, one CPU, 2 GiB, no swap, and no network.
+All four pinned archive sizes, hashes, and signature checks passed.
+
+| Daily version | Bytecode | Cases | Matching internal misses | Production incomplete | PE unpacker entries | Distinct PE unpacker modules |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 28187 | yes | 12 | 12 | 12 | 6 | 1 |
+| 28187 | no | 12 | 12 | 12 | 0 | 0 |
+| 28197 | yes | 12 | 12 | 12 | 6 | 1 |
+| 28197 | no | 12 | 12 | 12 | 0 | 0 |
+
+All 48 comparisons matched stock misses.
+There were no findings, internal incomplete outcomes, disagreements, errors, skips, or boundary discrepancies.
+All other hook categories had zero entries.
+These are aggregate category counts, not per-file outcomes or module identities.
+This adds ordinary compiler-output coverage without claiming any new distinct module.
+It does not qualify packed executable coverage, PE_ALL coverage, or full-feed verdict parity.
+The production gate remains unchanged.
+
 ## Supported execution
 
 The Rust interpreter executes logical bytecode with typed integer locals, arithmetic, comparisons, casts, branches, and loops.
