@@ -125,6 +125,17 @@ pub(super) fn pointer_element(types: &[Type], ty: u64) -> Option<u64> {
     }
 }
 
+pub(super) fn helper_pointer_supported(types: &[Type], ty: u64) -> bool {
+    match pointer_element(types, ty) {
+        Some(8 | 16 | 32 | 64) => true,
+        Some(element) => match user_type(types, element) {
+            Some(Type::Struct { fields, .. }) => scalar_record_size(fields, types).is_ok(),
+            _ => false,
+        },
+        None => false,
+    }
+}
+
 impl Width {
     fn bytes(self) -> usize {
         self.0.div_ceil(8) as usize

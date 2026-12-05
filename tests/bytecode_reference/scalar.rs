@@ -1871,6 +1871,211 @@ pub fn receipt_scalar_array(width: u64) -> String {
     )
 }
 
+/// Update ordinary scalar receipt fields through exact typed helper arguments.
+pub fn typed_receipt_helpers(nested: bool) -> String {
+    let record = |fields: &[u64]| {
+        fixed(3, 1)
+            + &number(fields.len() as u64)
+            + &fields.iter().map(|&ty| number(ty)).collect::<String>()
+    };
+    let field = |ty, dest, parent_ty, parent, index| {
+        op(
+            ty,
+            dest,
+            36,
+            &[number(parent_ty), number(parent), immediate(index, 4)],
+        )
+    };
+    let eq = |width, dest, local, value| {
+        op(
+            1,
+            dest,
+            21,
+            &[number(width), number(local), immediate(value, width / 8)],
+        )
+    };
+    let and = |dest, rhs| op(1, dest, 11, &[number(dest), number(rhs)]);
+    let widths = [16, 32, 64];
+    let initial = [42, 2026, 0x1234_5678_9abc];
+    let mut entry = vec![
+        call(0, BYTE_AT, &[immediate(7, 4)]),
+        op(8, 9, 14, &[number(0)]),
+        field(65, 2, 75, 1, 0),
+        field(76, 3, 75, 1, 1),
+        field(77, 4, 76, 3, 1),
+        field(66, 5, 76, 3, 0),
+        field(67, 6, 77, 4, 0),
+        field(68, 7, 77, 4, 1),
+        field(65, 8, 75, 1, 2),
+        op(8, 0, 38, &[number(9), number(2)]),
+        op(8, 0, 38, &[immediate(u64::from(b'L'), 1), number(8)]),
+    ];
+    for (i, (&width, &value)) in widths.iter().zip(&initial).enumerate() {
+        entry.push(op(
+            width,
+            0,
+            38,
+            &[immediate(value, width / 8), number(5 + i as u64)],
+        ));
+    }
+    entry.push(call_direct(
+        10,
+        2,
+        &[number(5), number(6), number(7), number(3)],
+    ));
+    entry.push(eq(32, 16, 10, 1));
+    for (i, (&width, &value)) in widths.iter().zip(&initial).enumerate() {
+        entry.push(op(width, 11 + i as u64, 39, &[number(5 + i as u64)]));
+        entry.push(eq(
+            width,
+            17,
+            11 + i as u64,
+            value + if nested { 2 } else { 1 },
+        ));
+        entry.push(and(16, 17));
+    }
+    entry.extend([
+        op(8, 14, 39, &[number(2)]),
+        eq(8, 17, 14, u64::from(b'P')),
+        and(16, 17),
+        op(8, 15, 39, &[number(8)]),
+        eq(8, 17, 15, u64::from(b'L')),
+        and(16, 17),
+        branch(16, 1, 2),
+    ]);
+    let entry = [entry, vec![report(18), ret()], vec![ret()]];
+
+    let helper = |stage: u64, forward: bool| {
+        let mut ops = vec![
+            field(66, 4, 76, 3, 0),
+            field(77, 5, 76, 3, 1),
+            field(67, 6, 77, 5, 0),
+            field(68, 7, 77, 5, 1),
+            op(32, 13, 1, &[immediate(0, 4), immediate(0, 4)]),
+            eq(32, 11, 13, 0),
+        ];
+        // Read the record fields, write through the scalar arguments, then
+        // read the record fields again to check the shared caller storage.
+        for (i, (&width, &value)) in widths.iter().zip(&initial).enumerate() {
+            let i = i as u64;
+            let derived = [4, 6, 7][i as usize];
+            ops.extend([
+                op(width, 8 + i, 39, &[number(derived)]),
+                eq(width, 12, 8 + i, value + stage),
+                and(11, 12),
+                op(
+                    width,
+                    0,
+                    38,
+                    &[immediate(value + stage + 1, width / 8), number(i)],
+                ),
+                op(width, 8 + i, 39, &[number(derived)]),
+                eq(width, 12, 8 + i, value + stage + 1),
+                and(11, 12),
+            ]);
+        }
+        if stage == 0 {
+            // Exercise typed argument registers in a frame with local storage.
+            ops.extend([
+                op(
+                    0,
+                    0,
+                    40,
+                    &[number(15), immediate(u64::from(b'L'), 1), immediate(1, 8)],
+                ),
+                op(8, 16, 39, &[number(15)]),
+                eq(8, 12, 16, u64::from(b'L')),
+                and(11, 12),
+            ]);
+        }
+        if forward {
+            ops.extend([
+                call_direct(13, 3, &[number(0), number(1), number(2), number(3)]),
+                eq(32, 12, 13, 1),
+                and(11, 12),
+            ]);
+        }
+        ops.extend([op(32, 14, 16, &[number(11)]), ret_local(14)]);
+        [ops]
+    };
+    let child = helper(0, nested);
+    let grandchild = helper(1, false);
+    let mut functions = vec![
+        Function {
+            args: 0,
+            slots: &[
+                32,
+                ADDRESSABLE | 74,
+                65,
+                76,
+                77,
+                66,
+                67,
+                68,
+                65,
+                8,
+                32,
+                16,
+                32,
+                64,
+                8,
+                8,
+                1,
+                1,
+                32,
+            ],
+            blocks: &entry,
+        },
+        Function {
+            args: 4,
+            slots: &[
+                66,
+                67,
+                68,
+                76,
+                66,
+                77,
+                67,
+                68,
+                16,
+                32,
+                64,
+                1,
+                1,
+                32,
+                32,
+                ADDRESSABLE | 8,
+                8,
+            ],
+            blocks: &child,
+        },
+    ];
+    if nested {
+        functions.push(Function {
+            args: 4,
+            slots: &[66, 67, 68, 76, 66, 77, 67, 68, 16, 32, 64, 1, 1, 32, 32],
+            blocks: &grandchild,
+        });
+    }
+    module(
+        RECEIPT_TRIGGER,
+        &[
+            callable(&[32, 65, 32]),
+            callable(&[32, 32]),
+            array(NAME.len() + 1, 8),
+            record(&[32, 64]),
+            record(&[16, 72]),
+            record(&[8, 73, 8]),
+            fixed(5, 1) + &number(74),
+            fixed(5, 1) + &number(73),
+            fixed(5, 1) + &number(72),
+        ],
+        &[(SET_NAME, 69, "setvirusname"), (BYTE_AT, 70, "file_byteat")],
+        name_globals(0, 3, 71),
+        &functions,
+    )
+}
+
 pub fn heap_pointer_integers() -> String {
     let cast = |dest, src| op(64, dest, 50, &[number(src)]);
     let eq = |dest, lhs, rhs| op(1, dest, 21, &[number(64), number(lhs), rhs]);

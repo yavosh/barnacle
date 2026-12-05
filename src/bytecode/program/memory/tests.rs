@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn typed_helper_pointer_targets_are_supported_scalars_or_records() {
+    let types = [
+        Type::Struct {
+            packed: false,
+            fields: vec![16, 32],
+        },
+        Type::Struct {
+            packed: true,
+            fields: vec![69, 64],
+        },
+        Type::Pointer(70),
+        Type::Pointer(65),
+        Type::Array {
+            len: 3,
+            element: 16,
+        },
+        Type::Pointer(73),
+        Type::Struct {
+            packed: false,
+            fields: vec![65],
+        },
+        Type::Pointer(75),
+        Type::Pointer(16),
+    ];
+    for ty in [65, 66, 67, 68, 71, 77] {
+        assert!(helper_pointer_supported(&types, ty));
+    }
+    for ty in [1, 69, 72, 74, 76] {
+        assert!(!helper_pointer_supported(&types, ty));
+    }
+}
+
+#[test]
 fn scalar_arrays_use_stock_stride_alignment_and_live_storage() -> io::Result<()> {
     for (width, pointer_ty) in [(16, 66), (32, 67), (64, 68)] {
         let stride = width as usize / 8;
