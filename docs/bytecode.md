@@ -318,45 +318,55 @@ Do not infer complete official-feed coverage or change the production gate from 
 ### Synthesized signed trigger coverage
 
 The [trigger test](../src/daemon/engine/tests/feed_differential/matrix/module_triggers.rs) reads each logical trigger from the authenticated `bytecode.cvd` v339.
-For each trigger, it builds the shortest input that satisfies the trigger.
-It builds these inputs in memory at test time. They never enter Git.
-Each input holds only trigger bytes and filler, and targets a signed detection trigger.
+It skips members outside the pinned engine level, as both engines do.
+For each remaining trigger, it builds a small input that satisfies the trigger.
+It builds these inputs in memory at test time, as [issue #102](https://github.com/yavosh/barnacle/issues/102) allows. They never enter Git.
+Each input places trigger bytes inside a minimal raw, PE32, HTML, ASCII text, or PDF wrapper.
 Both engines use the signed-bytecode-only profile. Barnacle uses the test-only matcher path.
 
 The builder supports fixed, entry-point, section, and end-of-file offsets.
-It also supports wildcards, ranges, alternatives, and simple count conditions.
-It builds raw, PE32, HTML, ASCII text, and PDF inputs.
+It also supports wildcards, ranges, alternatives, and `=` and `>` count conditions.
 
 ```sh
 BARNACLE_CVD_DIR=/path/to/28187-snapshot \
 cargo test --release --locked --features qualification --bin barnacle signed_module_triggers -- --ignored --nocapture
 ```
 
-Pinned Debian clamd and Barnacle agree on every input. Two runs produced identical results.
+The archive has 85 members. 82 are within the pinned engine level, and 76 of them yield an input.
+No input produces a disagreement. Barnacle returns incomplete for four inputs where stock replies `OK`.
+Two runs produced identical results.
 
-| Triggers | Inputs | Inputs that enter a module | Exact findings | Matching misses | Incomplete | Disagreements | Errors |
+| Eligible members | Inputs | Inputs that enter a Barnacle hook | Exact findings | Internal misses | Incomplete | Disagreements | Errors |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 85 | 78 | 73 | 9 | 65 | 4 | 0 | 0 |
+| 82 | 76 | 71 | 9 | 63 | 4 | 0 | 0 |
 
 Nine inputs produce signed bytecode detections. Barnacle reports the exact stock name for each one.
+The test asserts both the internal outcome and the public result mapping.
 
-| Hook category | Distinct entered modules | Engine-eligible modules | Ordinary corpus |
+The qualification counters measure Barnacle. A separate stock debug trace scanned the same 76 inputs.
+Stock executed 77 of the 82 eligible modules. Barnacle entered 74 of them.
+
+| Hook category | Barnacle distinct entered modules | Engine-eligible modules | Ordinary corpus |
 | --- | ---: | ---: | ---: |
 | Logical | 65 | 72 | 1 |
 | PDF | 2 | 2 | 2 |
 | PE unpacker | 5 | 6 | 1 |
 | PE_ALL | 2 | 2 | 0 |
 
-These gaps remain:
+Neither engine runs these five modules on the built inputs:
 
-- Four logical triggers need inputs that the builder cannot create: an OLE2 compound file, two Flash files, and an image inside a PDF.
+- Three logical triggers need inputs that the builder cannot create: an OLE2 compound file, a Flash file, and an image inside a PDF.
 - One logical trigger requires a PE icon group. The bytecode-only profile loads no icon database.
-- Three logical triggers begin with malformed RTF, CHM, and Windows imaging headers. Barnacle returns incomplete for these inputs. Stock replies `OK`.
-- One PE unpacker trigger spans the PE header structure. The builder overwrites the header, and Barnacle returns incomplete.
+- One PE unpacker trigger spans the PE header structure. The builder overwrites the header.
+
+Stock runs three more logical modules that Barnacle does not enter.
+Their inputs begin with malformed RTF, CHM, and Windows imaging headers.
+Barnacle returns incomplete for these inputs. Stock replies `OK`.
 
 One input runs a logical module until the 10-second bytecode timeout.
-Stock runs that module twice on the same binary data and replies after 20 seconds.
-Barnacle runs it once and replies after 10 seconds. Both reply `OK`.
+Stock runs that module twice on the same binary data and replies `OK` after 20 seconds.
+Barnacle runs it once and stops after 10 seconds. Its internal verdict is a miss.
+Stock executed about 0.94 billion opcodes in each run without finishing.
 
 ### Standard qpdf document qualification
 
