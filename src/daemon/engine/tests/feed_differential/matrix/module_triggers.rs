@@ -14,7 +14,7 @@ enum At {
 
 /// Both engines skip objects of five bytes or less. Raw inputs are padded well past that.
 const MINIMUM: usize = 64;
-/// No built input, gap, offset, or section grows past this size.
+/// No gap, offset, flat input, or section grows past this size.
 const LIMIT: usize = 1 << 20;
 /// Count conditions in the pinned triggers ask for up to 1,001 occurrences.
 const MAX_COPIES: usize = 2048;
@@ -106,7 +106,11 @@ fn position(offset: &str) -> Option<At> {
 }
 
 /// Occurrences that satisfy `=` and `>` count conditions. Every other subsignature appears once.
-fn copies(expression: &str, count: usize) -> Vec<usize> {
+/// The builder skips `<` conditions.
+fn copies(expression: &str, count: usize) -> Option<Vec<usize>> {
+    if expression.contains('<') {
+        return None;
+    }
     let mut copies = vec![1; count];
     let bytes = expression.as_bytes();
     let number = |start: usize| {
@@ -148,13 +152,13 @@ fn copies(expression: &str, count: usize) -> Vec<usize> {
             };
         }
     }
-    copies
+    Some(copies)
 }
 
 fn parts(trigger: &str, filler: u8) -> Option<Vec<Part>> {
     let fields: Vec<&str> = trigger.split(';').collect();
     let subsignatures = fields.get(3..)?;
-    let counts = copies(fields.get(2)?, subsignatures.len());
+    let counts = copies(fields.get(2)?, subsignatures.len())?;
     let mut parts = Vec::new();
     for (subsignature, copies) in subsignatures.iter().zip(counts) {
         if copies > MAX_COPIES {
@@ -184,10 +188,12 @@ fn push_end_parts(buffer: &mut Vec<u8>, parts: &[Part], filler: u8) -> Option<()
     for part in parts {
         if let At::EndOfFile(back) = part.at {
             let tail = back.checked_sub(part.bytes.len())?;
+            if buffer.len().checked_add(back)? > LIMIT {
+                return None;
+            }
             let at = buffer.len();
             put(buffer, at, &part.bytes)?;
-            let at = buffer.len();
-            put(buffer, at, &vec![filler; tail])?;
+            buffer.resize(buffer.len() + tail, filler);
         }
     }
     Some(())
@@ -460,7 +466,8 @@ fn signed_module_triggers() -> io::Result<()> {
         triggers.len()
     );
     // One input runs a logical module until the 10-second bytecode timeout in both engines.
-    // Stock executed about 0.94 billion opcodes without finishing. Both outcomes are misses.
+    // Stock ran 0.7 to 1.9 billion opcodes per run in two traces without finishing.
+    // The outcome depends on host speed. Both outcomes are misses.
     assert_eq!((members, triggers.len(), built, entered), (85, 82, 76, 71));
     assert_eq!(
         (

@@ -332,7 +332,9 @@ BARNACLE_CVD_DIR=/path/to/28187-snapshot \
 cargo test --release --locked --features qualification --bin barnacle signed_module_triggers -- --ignored --nocapture
 ```
 
-The archive has 85 members. 82 are within the pinned engine level, and 76 of them yield an input.
+Of the 85 archive members, 82 are within the pinned engine level, and 76 of those yield an input.
+The other six eligible members are the two PDF hooks, which have no trigger, and four triggers that need unsupported inputs.
+One of those four still runs on an input built for another trigger.
 No input produces a disagreement. Barnacle returns incomplete for four inputs where stock replies `OK`.
 Two runs produced identical results.
 
@@ -344,7 +346,14 @@ Nine inputs produce signed bytecode detections. Barnacle reports the exact stock
 The test asserts both the internal outcome and the public result mapping.
 
 The qualification counters measure Barnacle. A separate stock debug trace scanned the same 76 inputs.
-Stock executed 77 of the 82 eligible modules. Barnacle entered 74 of them.
+Stock runs 77 of the 82 eligible modules. Barnacle enters 74.
+The trace used this command on each input in the pinned Debian image.
+
+```sh
+clamscan --debug --no-summary --database=bytecode.cvd --bytecode=yes --bytecode-timeout=10000 --heuristic-alerts=yes "$input"
+```
+
+Each `Bytecode N: executing` line identifies one module run. Builtin module 0 runs on every scan.
 
 | Hook category | Barnacle distinct entered modules | Engine-eligible modules | Ordinary corpus |
 | --- | ---: | ---: | ---: |
@@ -366,7 +375,7 @@ Barnacle returns incomplete for these inputs. Stock replies `OK`.
 One input runs a logical module until the 10-second bytecode timeout.
 Stock runs that module twice on the same binary data and replies `OK` after 20 seconds.
 Barnacle runs it once and stops after 10 seconds. Its internal verdict is a miss.
-Stock executed about 0.94 billion opcodes in each run without finishing.
+In two traces, stock ran 0.7 to 1.9 billion opcodes per run without finishing. The outcome depends on host speed.
 
 ### Standard qpdf document qualification
 
