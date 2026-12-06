@@ -106,7 +106,7 @@ fn position(offset: &str) -> Option<At> {
 }
 
 /// Occurrences that satisfy `=` and `>` count conditions. Every other subsignature appears once.
-/// The builder skips `<` conditions.
+/// Returns `None` when the expression has a `<` condition.
 fn copies(expression: &str, count: usize) -> Option<Vec<usize>> {
     if expression.contains('<') {
         return None;
@@ -467,7 +467,7 @@ fn signed_module_triggers() -> io::Result<()> {
     );
     // One input runs a logical module until the 10-second bytecode timeout in both engines.
     // Stock ran 0.7 to 1.9 billion opcodes per run in two traces without finishing.
-    // The outcome depends on host speed. Both outcomes are misses.
+    // The opcode count depends on host speed. Every run ended in a miss.
     assert_eq!((members, triggers.len(), built, entered), (85, 82, 76, 71));
     assert_eq!(
         (

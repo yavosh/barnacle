@@ -353,7 +353,7 @@ The trace used this command on each input in the pinned Debian image.
 clamscan --debug --no-summary --database=bytecode.cvd --bytecode=yes --bytecode-timeout=10000 --heuristic-alerts=yes "$input"
 ```
 
-Each `Bytecode N: executing` line identifies one module run. Builtin module 0 runs on every scan.
+Each `Bytecode N: executing` line identifies one module run. Builtin module 0 runs once at engine startup.
 
 | Hook category | Barnacle distinct entered modules | Engine-eligible modules | Ordinary corpus |
 | --- | ---: | ---: | ---: |
@@ -375,7 +375,7 @@ Barnacle returns incomplete for these inputs. Stock replies `OK`.
 One input runs a logical module until the 10-second bytecode timeout.
 Stock runs that module twice on the same binary data and replies `OK` after 20 seconds.
 Barnacle runs it once and stops after 10 seconds. Its internal verdict is a miss.
-In two traces, stock ran 0.7 to 1.9 billion opcodes per run without finishing. The outcome depends on host speed.
+In two traces, stock ran 0.7 to 1.9 billion opcodes per run without finishing. The opcode count depends on host speed. Every run ended in a miss.
 
 ### Standard qpdf document qualification
 
