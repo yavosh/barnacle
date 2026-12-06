@@ -7,7 +7,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
-use zip_overlap::overlapping;
+use zip_overlap::{overlapping, overlapping_with_flags, trailing_end};
 
 const ALERT: &str = "Heuristics.Zip.OverlappingFiles";
 const MEMBER: &str = "Overlap.Member.UNOFFICIAL";
@@ -99,6 +99,25 @@ fn compare(stock: bool) -> io::Result<()> {
     let quiet = Server::start(stock, &member, "HeuristicAlerts no")?;
     quiet.check("heuristic alerts disabled", &seven, "")?;
     quiet.check("six without alerts", &six, MEMBER)?;
+
+    // Stock reads a later end record without checking for a central header there.
+    for offset in [0, 1] {
+        default.check("trailing end record", &trailing_end(&seven, offset), "")?;
+    }
+    // Data-descriptor members take their sizes from the central directory.
+    let starts = [0, 40, 80, 120, 160, 200, 240];
+    default.check(
+        "data descriptors",
+        &overlapping_with_flags(&starts, 200, 8),
+        ALERT,
+    )?;
+    // An empty member leaves stock's index, so the first member is scanned.
+    let mut emptied = seven.clone();
+    emptied[240 + 18..240 + 22].fill(0);
+    default.check("empty member", &emptied, MEMBER)?;
+
+    let capped = Server::start(stock, &member, "MaxFiles 7")?;
+    capped.check("file cap", &seven, ALERT)?;
 
     let outer = Server::start(stock, &hdb("Outer", &seven)?, "")?;
     outer.check("outer hash with deferred alert", &seven, OUTER)?;

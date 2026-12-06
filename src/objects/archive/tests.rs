@@ -183,3 +183,50 @@ fn zip_overlap_limit_matches_stock_index() -> io::Result<()> {
     assert!(incomplete(&scan), "{scan:?}");
     Ok(())
 }
+
+#[test]
+fn zip_overlap_follows_the_stock_index_and_directory() -> io::Result<()> {
+    let alert = || Some(Verdict::Found("Heuristics.Zip.OverlappingFiles".into()));
+    let starts = [0, 40, 80, 120, 160, 200, 240];
+    let seven = zip_overlap::overlapping(&starts, 200);
+    // Stock reads a later end record even without a central header there.
+    for offset in [0, 1] {
+        let scan = scan_zip(
+            &zip_overlap::trailing_end(&seven, offset),
+            Options::default(),
+        )?;
+        assert_eq!(scan, (Handling::Incomplete, None, 0), "end offset {offset}");
+    }
+    // At the file cap, stock indexes every collected member and still alerts.
+    let capped = Options {
+        max_files: 7,
+        ..Options::default()
+    };
+    assert_eq!(scan_zip(&seven, capped)?, (Handling::Complete, alert(), 0));
+    // Data-descriptor members take their sizes from the central directory.
+    let described = zip_overlap::overlapping_with_flags(&starts, 200, 8);
+    assert_eq!(
+        scan_zip(&described, Options::default())?,
+        (Handling::Complete, alert(), 0)
+    );
+    // Stock leaves an empty member out of its index, which leaves five overlaps.
+    let mut emptied = seven.clone();
+    emptied[240 + 18..240 + 22].fill(0);
+    let scan = scan_zip(&emptied, Options::default())?;
+    assert!(incomplete(&scan), "{scan:?}");
+    // Equal offsets with different sizes leave the count to stock's unstable sort.
+    let mut uneven = zip_overlap::overlapping_with_flags(&[0, 0, 40, 80, 120, 160, 200], 200, 8);
+    let second = uneven
+        .windows(4)
+        .enumerate()
+        .filter(|(_, window)| *window == b"PK\x01\x02")
+        .nth(1)
+        .unwrap()
+        .0;
+    uneven[second + 20..second + 24].copy_from_slice(&150u32.to_le_bytes());
+    assert_eq!(
+        scan_zip(&uneven, Options::default())?,
+        (Handling::Incomplete, None, 0)
+    );
+    Ok(())
+}

@@ -509,41 +509,70 @@ fn index_entry(bytes: &[u8], offset: u32, central_compressed: u32) -> Option<(u6
     ))
 }
 
-/// Whether stock's overlap check refuses the indexed members.
-/// `None` means that stock's result depends on behavior this check does not model.
-fn overlap_limit_exceeded(bytes: &[u8], records: &[(u32, (u32, u32))]) -> Option<bool> {
+/// The result of stock's overlap check on its member index.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Overlap {
+    /// Stock reports the alert or refuses the archive, and extracts no member.
+    /// `indexed_all` says whether stock indexes every collected record.
+    Exceeded { indexed_all: bool },
+    /// Stock extracts the members.
+    Within,
+    /// Stock's unstable sort decides the result.
+    Undetermined,
+}
+
+fn overlap(bytes: &[u8], records: &[(u32, (u32, u32))]) -> Overlap {
     let mut index: Vec<_> = records
         .iter()
         .filter_map(|&(offset, (compressed, _))| index_entry(bytes, offset, compressed))
         .collect();
+    let indexed_all = index.len() == records.len();
     index.sort_unstable();
     // Stock sorts by offset alone. Equal offsets with different sizes make its count
-    // depend on an unstable sort order.
+    // depend on an unstable sort order. Six members give at most five overlaps.
     if index
         .windows(2)
         .any(|pair| pair[0].0 == pair[1].0 && pair[0] != pair[1])
     {
-        return None;
+        return if index.len() <= MAX_OVERLAPPING_FILES + 1 {
+            Overlap::Within
+        } else {
+            Overlap::Undetermined
+        };
     }
     let mut overlapping = 0;
     for pair in index.windows(2) {
         let (previous, current) = (pair[0], pair[1]);
-        let previous_end = previous.0 + previous.1 + previous.2;
-        // Stock rejects 32-bit overflow without extracting members or alerting.
-        if previous_end > u64::from(u32::MAX)
-            || current.0 + current.1 + current.2 > u64::from(u32::MAX)
-        {
-            return None;
-        }
-        if current.0 + OVERLAP_FUDGE < previous_end {
+        // Each entry ends inside the object, so stock's 32-bit overflow check never fires.
+        if current.0 + OVERLAP_FUDGE < previous.0 + previous.1 + previous.2 {
             overlapping += 1;
             // Exact duplicates count toward the limit but never trigger it.
             if current != previous && overlapping > MAX_OVERLAPPING_FILES {
-                return Some(true);
+                return Overlap::Exceeded { indexed_all };
             }
         }
     }
-    Some(false)
+    Overlap::Within
+}
+
+/// The central directory offset that stock reads. Stock takes the last end record whose
+/// offset leaves room for one central header, without checking the header signature.
+fn stock_directory(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Option<usize>> {
+    let Some(last) = bytes.len().checked_sub(22) else {
+        return Ok(None);
+    };
+    for at in (1..=last).rev() {
+        if at % (1 << 20) == 0 {
+            sink.check()?;
+        }
+        if &bytes[at..at + 4] == END {
+            let offset = u32_at(&bytes[at..], 16) as usize;
+            if offset.checked_add(46).is_some_and(|end| end <= bytes.len()) {
+                return Ok(Some(offset));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
@@ -670,17 +699,24 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
         {
             return Ok(Handling::Incomplete);
         }
-        // Stock checks its record index for overlapping members before it extracts any.
-        // Above the overlap limit it extracts none. A reached cap or ZIP64 keeps the
-        // incomplete result below.
-        if zip64_end.is_none()
-            && (max_files == 0 || records.len() < max_files)
-            && overlap_limit_exceeded(bytes, &records) == Some(true)
-        {
-            if sink.heuristic_alerts() && sink.report_heuristic("Heuristics.Zip.OverlappingFiles") {
-                return Ok(Handling::Stopped);
+        // Stock checks its member index for overlaps before it extracts any member.
+        match overlap(bytes, &records) {
+            Overlap::Within => {}
+            // At the file cap, the collected records are stock's index only if all count.
+            Overlap::Exceeded { indexed_all }
+                if zip64_end.is_none()
+                    && (max_files == 0 || records.len() < max_files || indexed_all)
+                    && stock_directory(bytes, sink)? == Some(directory_offset) =>
+            {
+                if sink.heuristic_alerts()
+                    && sink.report_heuristic("Heuristics.Zip.OverlappingFiles")
+                {
+                    return Ok(Handling::Stopped);
+                }
+                return Ok(Handling::Complete);
             }
-            return Ok(Handling::Complete);
+            // Stock might refuse the archive. Never report a member before that check.
+            Overlap::Exceeded { .. } | Overlap::Undetermined => return Ok(Handling::Incomplete),
         }
         records.sort_unstable();
         records.dedup();
