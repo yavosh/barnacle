@@ -706,9 +706,10 @@ Use the effective daemon options and engine module flags together to determine w
 | RIFF animated cursors | Payload-free header controls cover both byte orders, groups, padding, options, and body/hash priority. [RIFF tests](../tests/object_riff.rs) |
 | XZ dictionary limit | A final decoder memory refusal reports `Heuristics.XZ.DicSizeLimit` and discards the decoded prefix. The stock test forces a refusal on an ordinary receipt. |
 | URL phishing checks | Verified URL rule loading and detection are tracked in [issue #10](https://github.com/yavosh/barnacle/issues/10). |
-| Legacy JPEG heuristic (`Heuristics.Exploit.W32.MS04-028`) | Exact stock alert semantics remain unqualified. |
-| ZIP overlapping-file heuristic (`Heuristics.Zip.OverlappingFiles`) | Exact stock alert and precedence behavior remain unqualified. |
+| ZIP overlapping-file heuristic (`Heuristics.Zip.OverlappingFiles`) | Stock indexes members with nonempty data and allows a two-byte overlap. Above five overlaps it alerts and extracts no member. Exact duplicates count but never trigger the alert. Paired tests cover the limit, duplicates, precedence, disabled alerts, member signatures, and an outer hash. Barnacle still reports incomplete for five or fewer overlaps. [Overlap tests](../tests/object_zip_overlap.rs) · [Pinned ZIP index](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c#L1081-L1131) |
 | YC unpacker bounds check (`Heuristics.BoundsCheck`) | The remaining PE unpackers are tracked in [issue #26](https://github.com/yavosh/barnacle/issues/26). |
+
+Stock runs the JPEG parser, including the MS04-028 check, only when `AlertBrokenMedia` is also enabled. The reference disables that option, so stock never reports `Heuristics.Exploit.W32.MS04-028`. Barnacle reports incomplete for images when the option is enabled. [Pinned JPEG dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L4813-L4836)
 
 When Parite and Magistr both match, pinned stock can report either name with default settings.
 Barnacle consistently reports Magistr in that case. Immediate heuristic precedence reports Parite in both scanners.

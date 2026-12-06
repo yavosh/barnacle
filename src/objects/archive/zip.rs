@@ -470,6 +470,82 @@ fn local_metadata(
     )
 }
 
+/// Stock tolerates this many overlapping bytes between neighboring members.
+const OVERLAP_FUDGE: u64 = 2;
+/// Stock refuses an archive with more overlapping members than this.
+const MAX_OVERLAPPING_FILES: usize = 5;
+
+/// The local offset, local header size, and data size that stock indexes for a member.
+/// Stock leaves out members without a usable local header or with empty data.
+fn index_entry(bytes: &[u8], offset: u32, central_compressed: u32) -> Option<(u64, u64, u64)> {
+    let start = usize::try_from(offset).ok()?;
+    if start.checked_add(30)? >= bytes.len() {
+        return None;
+    }
+    let local = &bytes[start..];
+    let head = &local[..30];
+    if !head.starts_with(LOCAL) {
+        return None;
+    }
+    let flags = u16_at(head, 6);
+    let name = usize::from(u16_at(head, 26));
+    let extra = usize::from(u16_at(head, 28));
+    let after_name = (local.len() - 30)
+        .checked_sub(name)
+        .filter(|&rest| rest > 0)?;
+    let data = after_name.checked_sub(extra).filter(|&rest| rest > 0)?;
+    let compressed = if flags & 8 != 0 {
+        central_compressed
+    } else {
+        u32_at(head, 18)
+    };
+    if flags & 0x2000 != 0 || compressed == 0 || (compressed as usize) > data {
+        return None;
+    }
+    Some((
+        u64::from(offset),
+        (30 + name + extra) as u64,
+        u64::from(compressed),
+    ))
+}
+
+/// Whether stock's overlap check refuses the indexed members.
+/// `None` means that stock's result depends on behavior this check does not model.
+fn overlap_limit_exceeded(bytes: &[u8], records: &[(u32, (u32, u32))]) -> Option<bool> {
+    let mut index: Vec<_> = records
+        .iter()
+        .filter_map(|&(offset, (compressed, _))| index_entry(bytes, offset, compressed))
+        .collect();
+    index.sort_unstable();
+    // Stock sorts by offset alone. Equal offsets with different sizes make its count
+    // depend on an unstable sort order.
+    if index
+        .windows(2)
+        .any(|pair| pair[0].0 == pair[1].0 && pair[0] != pair[1])
+    {
+        return None;
+    }
+    let mut overlapping = 0;
+    for pair in index.windows(2) {
+        let (previous, current) = (pair[0], pair[1]);
+        let previous_end = previous.0 + previous.1 + previous.2;
+        // Stock rejects 32-bit overflow without extracting members or alerting.
+        if previous_end > u64::from(u32::MAX)
+            || current.0 + current.1 + current.2 > u64::from(u32::MAX)
+        {
+            return None;
+        }
+        if current.0 + OVERLAP_FUDGE < previous_end {
+            overlapping += 1;
+            // Exact duplicates count toward the limit but never trigger it.
+            if current != previous && overlapping > MAX_OVERLAPPING_FILES {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
 pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     if sink.has_zip_metadata()
         && matches!(
@@ -593,6 +669,18 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
                 && zip64_end != Some(bytes.len() - directory.len()))
         {
             return Ok(Handling::Incomplete);
+        }
+        // Stock checks its record index for overlapping members before it extracts any.
+        // Above the overlap limit it extracts none. A reached cap or ZIP64 keeps the
+        // incomplete result below.
+        if zip64_end.is_none()
+            && (max_files == 0 || records.len() < max_files)
+            && overlap_limit_exceeded(bytes, &records) == Some(true)
+        {
+            if sink.heuristic_alerts() && sink.report_heuristic("Heuristics.Zip.OverlappingFiles") {
+                return Ok(Handling::Stopped);
+            }
+            return Ok(Handling::Complete);
         }
         records.sort_unstable();
         records.dedup();

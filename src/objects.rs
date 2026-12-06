@@ -140,6 +140,7 @@ trait ChildSink {
     fn recorded_limit(&self) -> Option<Limit>;
     fn max_partitions(&self) -> usize;
     fn check_partition_intersections(&self) -> bool;
+    fn heuristic_alerts(&self) -> bool;
     fn report_heuristic(&mut self, name: &str) -> bool;
     fn ole_directory_limit(&mut self, depth: usize, preceding_streams: usize) -> bool;
     fn size_limit(&self, size: u64) -> Option<Limit>;
@@ -1783,6 +1784,10 @@ impl ChildSink for Traversal<'_> {
 
     fn check_partition_intersections(&self) -> bool {
         self.options.alert_partition_intersection
+    }
+
+    fn heuristic_alerts(&self) -> bool {
+        self.options.heuristic_alerts
     }
 
     fn report_heuristic(&mut self, name: &str) -> bool {
