@@ -509,7 +509,8 @@ fn signed_module_triggers() -> io::Result<()> {
 #[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR, and BARNACLE_LATER_DAILY_CVD"]
 fn signed_triggers_full_feed() -> io::Result<()> {
     let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap()).canonicalize()?;
-    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let later =
+        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
     let (_, _, carriers) = trigger_inputs(&snapshot)?;
     for (daily, version) in [
         (None, PINNED_VERSION),
@@ -555,8 +556,8 @@ fn signed_triggers_full_feed() -> io::Result<()> {
         }
         let distinct = qualification::take_distinct();
         println!("{version}\tsummary={summary:?}\tdistinct={distinct:?}");
-        // The ordinary EICAR signature wins before the signed EICAR module runs. The
-        // full feed's file types let the Windows imaging input reach its module.
+        // Barnacle no longer enters the signed EICAR module, and it enters the Windows
+        // imaging module. The counts stay the same.
         assert_eq!(
             (
                 summary.exact_findings,
