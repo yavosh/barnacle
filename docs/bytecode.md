@@ -315,6 +315,49 @@ PE_ALL and most logical and PE unpacker modules remain unexercised by this ordin
 No input targets a malware signature.
 Do not infer complete official-feed coverage or change the production gate from these results.
 
+### Synthesized signed trigger coverage
+
+The [trigger test](../src/daemon/engine/tests/feed_differential/matrix/module_triggers.rs) reads each logical trigger from the authenticated `bytecode.cvd` v339.
+For each trigger, it builds the shortest input that satisfies the trigger.
+It builds these inputs in memory at test time. They never enter Git.
+Each input holds only trigger bytes and filler, and targets a signed detection trigger.
+Both engines use the signed-bytecode-only profile. Barnacle uses the test-only matcher path.
+
+The builder supports fixed, entry-point, section, and end-of-file offsets.
+It also supports wildcards, ranges, alternatives, and simple count conditions.
+It builds raw, PE32, HTML, ASCII text, and PDF inputs.
+
+```sh
+BARNACLE_CVD_DIR=/path/to/28187-snapshot \
+cargo test --release --locked --features qualification --bin barnacle signed_module_triggers -- --ignored --nocapture
+```
+
+Pinned Debian clamd and Barnacle agree on every input. Two runs produced identical results.
+
+| Triggers | Inputs | Inputs that enter a module | Exact findings | Matching misses | Incomplete | Disagreements | Errors |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 85 | 78 | 73 | 9 | 65 | 4 | 0 | 0 |
+
+Nine inputs produce signed bytecode detections. Barnacle reports the exact stock name for each one.
+
+| Hook category | Distinct entered modules | Engine-eligible modules | Ordinary corpus |
+| --- | ---: | ---: | ---: |
+| Logical | 65 | 72 | 1 |
+| PDF | 2 | 2 | 2 |
+| PE unpacker | 5 | 6 | 1 |
+| PE_ALL | 2 | 2 | 0 |
+
+These gaps remain:
+
+- Four logical triggers need inputs that the builder cannot create: an OLE2 compound file, two Flash files, and an image inside a PDF.
+- One logical trigger requires a PE icon group. The bytecode-only profile loads no icon database.
+- Three logical triggers begin with malformed RTF, CHM, and Windows imaging headers. Barnacle returns incomplete for these inputs. Stock replies `OK`.
+- One PE unpacker trigger spans the PE header structure. The builder overwrites the header, and Barnacle returns incomplete.
+
+One input runs a logical module until the 10-second bytecode timeout.
+Stock runs that module twice on the same binary data and replies after 20 seconds.
+Barnacle runs it once and replies after 10 seconds. Both reply `OK`.
+
 ### Standard qpdf document qualification
 
 The [document profile](../src/daemon/engine/tests/feed_differential/documents.rs) adds 80 ordinary-document comparisons.
