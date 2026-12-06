@@ -392,11 +392,11 @@ fn slow_stock_outcome(socket: &Path, bytes: &[u8]) -> Outcome {
     stock_reply(request())
 }
 
-#[test]
-#[ignore = "requires pinned Debian clamd and BARNACLE_CVD_DIR"]
-fn signed_module_triggers() -> io::Result<()> {
-    let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap()).canonicalize()?;
-    let (name, length, digest) = barnacle::bytecode::PINNED_ARCHIVE;
+/// The archive member count, eligible triggers, and an optional input for each trigger.
+type Inputs = (usize, Vec<String>, Vec<Option<(u32, Vec<u8>)>>);
+
+fn trigger_inputs(snapshot: &Path) -> io::Result<Inputs> {
+    let (name, _, _) = barnacle::bytecode::PINNED_ARCHIVE;
     let (mut members, mut triggers) = (0, Vec::new());
     barnacle::bytecode::visit_verified_members(File::open(snapshot.join(name))?, |_, bytes| {
         members += 1;
@@ -410,7 +410,16 @@ fn signed_module_triggers() -> io::Result<()> {
         }
         Ok(())
     })?;
-    let carriers: Vec<_> = triggers.iter().map(|trigger| carrier(trigger)).collect();
+    let carriers = triggers.iter().map(|trigger| carrier(trigger)).collect();
+    Ok((members, triggers, carriers))
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and BARNACLE_CVD_DIR"]
+fn signed_module_triggers() -> io::Result<()> {
+    let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap()).canonicalize()?;
+    let (name, length, digest) = barnacle::bytecode::PINNED_ARCHIVE;
+    let (members, triggers, carriers) = trigger_inputs(&snapshot)?;
 
     let mut f = Fixture::new();
     link_verified_archive(&f, &snapshot.join(name), name, length, digest);
@@ -492,5 +501,86 @@ fn signed_module_triggers() -> io::Result<()> {
             pe_unpacker: 5,
         }
     );
+    Ok(())
+}
+
+/// The same inputs against the complete signed feed. Ordinary signatures can win first.
+#[test]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR, and BARNACLE_LATER_DAILY_CVD"]
+fn signed_triggers_full_feed() -> io::Result<()> {
+    let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap()).canonicalize()?;
+    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let (_, _, carriers) = trigger_inputs(&snapshot)?;
+    for (daily, version) in [
+        (None, PINNED_VERSION),
+        (Some(later.as_path()), LATER_VERSION),
+    ] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        let stock: Vec<_> = {
+            let (_daemon, socket) = start_verified_stock(&f, STOCK_OPTIONS, version)?;
+            carriers
+                .iter()
+                .map(|carrier| {
+                    carrier
+                        .as_ref()
+                        .map(|(_, bytes)| slow_stock_outcome(&socket, bytes))
+                })
+                .collect()
+        };
+        let mut db = Generation::load(&f.config)?;
+        assert_eq!(db.version(), version);
+        db.partial_only = false;
+        db.needs_hashes = db.has_hash_rules;
+        qualification::take_distinct();
+        let mut summary = Summary::default();
+        for (index, (carrier, stock)) in carriers.iter().zip(stock).enumerate() {
+            let (Some((target, bytes)), Some(stock)) = (carrier, stock) else {
+                continue;
+            };
+            let (reported, internal, counts) = qualified_scan(&db, bytes);
+            summary.record(&stock, &internal);
+            println!(
+                "{version}\t{index}\ttarget={target}\tstock={stock:?}\treported={reported:?}\tinternal={internal:?}\tinvocations={counts:?}"
+            );
+            let expected_reported = match &internal {
+                Outcome::Found(name) => Outcome::Found(name.clone()),
+                Outcome::Miss | Outcome::Incomplete => Outcome::Incomplete,
+                other => panic!("input {index}: unexpected internal outcome {other:?}"),
+            };
+            assert_eq!(
+                reported, expected_reported,
+                "{version} input {index} reported"
+            );
+        }
+        let distinct = qualification::take_distinct();
+        println!("{version}\tsummary={summary:?}\tdistinct={distinct:?}");
+        // The ordinary EICAR signature wins before the signed EICAR module runs. The
+        // full feed's file types let the Windows imaging input reach its module.
+        assert_eq!(
+            (
+                summary.exact_findings,
+                summary.complete_misses,
+                summary.incomplete
+            ),
+            (9, 64, 3),
+            "{version}: {summary:?}"
+        );
+        assert_eq!(
+            summary.disagreements + summary.errors + summary.skipped,
+            0,
+            "{version}: full-feed trigger coverage is not qualified: {summary:?}"
+        );
+        assert_eq!(
+            distinct,
+            qualification::DistinctCounts {
+                logical: 65,
+                pdf: 2,
+                pe_all: 2,
+                pe_unpacker: 5,
+            },
+            "{version}"
+        );
+    }
     Ok(())
 }

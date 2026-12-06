@@ -377,6 +377,31 @@ Stock runs that module twice on the same binary data and replies `OK` after 20 s
 Barnacle runs it once and stops after 10 seconds. Its internal verdict is a miss.
 In two traces, stock ran 0.7 to 1.9 billion opcodes per run without finishing. The opcode count depends on host speed. Every run ended in a miss.
 
+#### Complete signed feed
+
+A second test scans the same 76 inputs with the complete signed feed: main v63, bytecode v339, and each daily generation.
+Ordinary signatures load with the signed modules, so an earlier rule can win before a module runs.
+
+```sh
+BARNACLE_CVD_DIR=/path/to/28187-snapshot BARNACLE_LATER_DAILY_CVD=/path/to/28197/daily.cvd \
+cargo test --release --locked --features qualification --bin barnacle signed_triggers_full_feed -- --ignored --nocapture
+```
+
+Both daily generations give the same results.
+
+| Daily version | Inputs | Exact findings | Internal misses | Incomplete | Disagreements | Errors |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 28187 | 76 | 9 | 64 | 3 | 0 | 0 |
+| 28197 | 76 | 9 | 64 | 3 | 0 | 0 |
+
+Barnacle enters the same 65 logical, 2 PDF, 2 PE_ALL, and 5 PE unpacker modules as in the bytecode-only profile.
+Two inputs change their result:
+
+- The EICAR input reports the ordinary `Eicar-Test-Signature` in both engines. That rule wins before the signed `Eicar-Signature` module runs.
+- The Windows imaging input now enters its module. The daily file type rules let Barnacle classify it. Both engines report a miss.
+
+The icon-group trigger still never runs. It needs a PE icon that matches a daily icon group.
+
 ### Standard qpdf document qualification
 
 The [document profile](../src/daemon/engine/tests/feed_differential/documents.rs) adds 80 ordinary-document comparisons.
