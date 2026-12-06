@@ -6,13 +6,22 @@ const MANIFEST: &str = include_str!(concat!(
     "/tests/fixtures/public-examples/manifest.tsv"
 ));
 
+const ADDITIONAL_MANIFEST: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/public-examples/additional/manifest.tsv"
+));
+
 fn public_corpus() -> io::Result<Vec<Vec<u8>>> {
     let root = PathBuf::from(
         std::env::var_os("BARNACLE_PUBLIC_EXAMPLES_DIR")
             .ok_or_else(|| io::Error::other("set BARNACLE_PUBLIC_EXAMPLES_DIR"))?,
     );
+    manifest_corpus(&root, MANIFEST, 18)
+}
+
+fn manifest_corpus(root: &Path, manifest: &str, expected: usize) -> io::Result<Vec<Vec<u8>>> {
     let mut cases = Vec::new();
-    for row in MANIFEST.lines().skip(1) {
+    for row in manifest.lines().skip(1) {
         let fields: Vec<_> = row.split('\t').collect();
         let [name, size, digest] = fields.as_slice() else {
             return Err(io::Error::other("invalid public examples manifest"));
@@ -33,7 +42,7 @@ fn public_corpus() -> io::Result<Vec<Vec<u8>>> {
         }
         cases.push(bytes);
     }
-    assert_eq!(cases.len(), 18);
+    assert_eq!(cases.len(), expected);
     Ok(cases)
 }
 
@@ -141,5 +150,90 @@ fn signed_public_examples_qualification() -> io::Result<()> {
     }
     println!("public examples total={total:?}");
     assert_eq!(total.complete_misses, 72);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd, verified archives, and BARNACLE_ADDITIONAL_EXAMPLES_DIR"]
+fn signed_additional_public_examples_qualification() -> io::Result<()> {
+    let root = PathBuf::from(
+        std::env::var_os("BARNACLE_ADDITIONAL_EXAMPLES_DIR")
+            .ok_or_else(|| io::Error::other("set BARNACLE_ADDITIONAL_EXAMPLES_DIR"))?,
+    );
+    let cases = manifest_corpus(&root, ADDITIONAL_MANIFEST, 15)?;
+    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let mut total_gated = 0;
+    let mut total_misses = 0;
+    for (daily, version) in [
+        (None, PINNED_VERSION),
+        (Some(later.as_path()), LATER_VERSION),
+    ] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        for enabled in [true, false] {
+            f.config.bytecode = enabled;
+            let options = if enabled {
+                STOCK_OPTIONS.to_owned()
+            } else {
+                STOCK_OPTIONS.replace("Bytecode yes\n", "Bytecode no\n")
+            };
+            let stock_outcomes = {
+                let (_daemon, socket) = start_verified_stock(&f, &options, version)?;
+                cases
+                    .iter()
+                    .map(|bytes| stock_outcome(&socket, bytes))
+                    .collect::<Vec<_>>()
+            };
+            let mut db = Generation::load(&f.config)?;
+            assert_eq!(db.version(), version);
+            assert!(db.partial_only);
+            qualification::take();
+            qualification::take_distinct();
+            let gated = cases
+                .iter()
+                .filter(|bytes| {
+                    reported(db.scan_checked(bytes.as_slice(), || Ok(()))) == Outcome::Incomplete
+                })
+                .count();
+            assert_eq!(gated, cases.len(), "additional examples production gate");
+            assert!(
+                qualification::take() == qualification::Counts::default()
+                    && qualification::take_distinct() == qualification::DistinctCounts::default(),
+                "additional examples production gate entered a module"
+            );
+
+            // Use the existing test-only profile, not a production verdict.
+            db.partial_only = false;
+            db.needs_hashes = db.has_hash_rules;
+            let mut matching_misses = 0;
+            let mut errors = 0;
+            let mut disagreements = 0;
+            for (bytes, stock) in cases.iter().zip(stock_outcomes) {
+                let (reported, internal, _) = qualified_scan(&db, bytes);
+                match (stock, internal, reported) {
+                    (Outcome::Error(_), _, _)
+                    | (_, Outcome::Error(_), _)
+                    | (_, _, Outcome::Error(_)) => errors += 1,
+                    (Outcome::Miss, Outcome::Miss, Outcome::Incomplete) => matching_misses += 1,
+                    _ => disagreements += 1,
+                }
+            }
+            qualification::take_distinct();
+            println!(
+                "{version}\tBytecode={enabled}\tgated_incomplete={gated}\tmatching_misses={matching_misses}\terrors={errors}\tdisagreements={disagreements}"
+            );
+            assert_eq!(
+                (matching_misses, errors, disagreements),
+                (cases.len(), 0, 0),
+                "additional examples false-positive qualification"
+            );
+            total_gated += gated;
+            total_misses += matching_misses;
+        }
+    }
+    assert_eq!((total_gated, total_misses), (60, 60));
+    println!(
+        "additional examples total: gated_incomplete={total_gated} matching_misses={total_misses} errors=0 disagreements=0"
+    );
     Ok(())
 }

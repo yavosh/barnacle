@@ -6,7 +6,7 @@ The executables are not run during qualification.
 
 The [source catalog](SOURCES.md) maps each artifact to an immutable upstream example.
 A separate [additional collection](additional/README.md) contains six more executables, five DOCX files, and four PPTX files.
-These additional artifacts have not been qualified. The original 18-file manifest is unchanged.
+These artifacts passed a separate false-positive comparison. The original 18-file manifest is unchanged.
 
 ## Source provenance
 

@@ -2,7 +2,7 @@
 
 This collection adds six Windows executables, five Word documents, and four PowerPoint presentations.
 It is separate from the original 18-file qualification corpus.
-The additional 15 files have not been qualified.
+The additional 15 files passed the separate false-positive comparison below.
 
 | Format | Original | Additional | Total |
 | --- | ---: | ---: | ---: |
@@ -50,3 +50,30 @@ Use the preserved archive for the exact recorded bytes.
 The preserved `public-examples-extended-corpus.zip` includes both collections, their manifests, and license notices.
 Its SHA-256 is `4dbf543696a581b186e4ae21e3071828e45fdb1c15a54f5cebf4f648be027763`.
 An independent build replay reproduced all six PE files byte for byte. The nine OOXML files differed.
+
+## False-positive comparison
+
+Use the exact recorded artifacts, not a new build.
+Extract the preserved extended corpus ZIP into a private directory.
+The test checks the 15-file manifest before scanning.
+It uses the original pinned reference profile and both verified daily generations.
+It checks the production incomplete gate before the test-only internal comparison.
+Only aggregate counts are reported.
+
+```sh
+BARNACLE_ADDITIONAL_EXAMPLES_DIR=/path/to/extracted/additional/artifacts \
+BARNACLE_CVD_DIR=/path/to/28187-snapshot \
+BARNACLE_LATER_DAILY_CVD=/path/to/28197/daily.cvd \
+cargo test --release --locked --features qualification --bin barnacle \
+  daemon::engine::tests::feed_differential::public_examples::signed_additional_public_examples_qualification \
+  -- --exact --ignored --nocapture
+```
+
+A matching miss requires a stock miss, an internal miss, and an incomplete reported verdict.
+The disagreement count includes any other non-error observation.
+The test stops after a failed aggregate profile.
+
+The exact test passed all 60 comparisons across the two generations and bytecode settings.
+All 60 production responses remained incomplete.
+There were zero errors and disagreements.
+This result covers the fixed benign corpus only, not full detection parity.
