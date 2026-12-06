@@ -7,7 +7,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
-use zip_overlap::{overlapping, overlapping_with_flags, trailing_end};
+use zip_overlap::{end_before_directory, overlapping, overlapping_with_flags, trailing_end};
 
 const ALERT: &str = "Heuristics.Zip.OverlappingFiles";
 const MEMBER: &str = "Overlap.Member.UNOFFICIAL";
@@ -118,6 +118,13 @@ fn compare(stock: bool) -> io::Result<()> {
 
     let capped = Server::start(stock, &member, "MaxFiles 7")?;
     capped.check("file cap", &seven, ALERT)?;
+    // Stock leaves out a last record whose name ends at the end of the file.
+    let unrelated = hdb("Unrelated", b"unrelated stock sheet")?;
+    Server::start(stock, &unrelated, "MaxFiles 7")?.check(
+        "file cap with a record at the end of the file",
+        &end_before_directory(&seven, 8),
+        "",
+    )?;
 
     let outer = Server::start(stock, &hdb("Outer", &seven)?, "")?;
     outer.check("outer hash with deferred alert", &seven, OUTER)?;

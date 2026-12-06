@@ -202,7 +202,16 @@ fn zip_overlap_follows_the_stock_index_and_directory() -> io::Result<()> {
         max_files: 7,
         ..Options::default()
     };
-    assert_eq!(scan_zip(&seven, capped)?, (Handling::Complete, alert(), 0));
+    assert_eq!(
+        scan_zip(&seven, capped.clone())?,
+        (Handling::Complete, alert(), 0)
+    );
+    // Stock leaves out a last record whose name ends at the end of the object.
+    let truncated = zip_overlap::end_before_directory(&seven, 8);
+    assert_eq!(
+        scan_zip(&truncated, capped)?,
+        (Handling::Incomplete, None, 0)
+    );
     // Data-descriptor members take their sizes from the central directory.
     let described = zip_overlap::overlapping_with_flags(&starts, 200, 8);
     assert_eq!(

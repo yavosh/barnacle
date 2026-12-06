@@ -77,3 +77,19 @@ pub fn trailing_end(archive: &[u8], directory_offset: u32) -> Vec<u8> {
     bytes.extend([0; 2]);
     bytes
 }
+
+/// The end record moved before the central directory, declaring `declared` records.
+/// The last central record then ends at the end of the file.
+pub fn end_before_directory(archive: &[u8], declared: u16) -> Vec<u8> {
+    let end = archive.len() - 22;
+    let directory = u32::from_le_bytes(archive[end + 16..end + 20].try_into().unwrap()) as usize;
+    let mut bytes = archive[..directory].to_vec();
+    bytes.extend(b"PK\x05\x06\0\0\0\0");
+    bytes.extend(declared.to_le_bytes());
+    bytes.extend(declared.to_le_bytes());
+    bytes.extend(((end - directory) as u32).to_le_bytes());
+    bytes.extend(((directory + 22) as u32).to_le_bytes());
+    bytes.extend([0; 2]);
+    bytes.extend(&archive[directory..end]);
+    bytes
+}

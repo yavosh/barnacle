@@ -510,7 +510,6 @@ fn index_entry(bytes: &[u8], offset: u32, central_compressed: u32) -> Option<(u6
 }
 
 /// The result of stock's overlap check on its member index.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Overlap {
     /// Stock reports the alert or refuses the archive, and extracts no member.
     /// `indexed_all` says whether stock indexes every collected record.
@@ -702,10 +701,13 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
         // Stock checks its member index for overlaps before it extracts any member.
         match overlap(bytes, &records) {
             Overlap::Within => {}
-            // At the file cap, the collected records are stock's index only if all count.
+            // At the file cap, alert only if stock indexes every collected record. Stock
+            // leaves out a last record whose name ends at the end of the object.
             Overlap::Exceeded { indexed_all }
                 if zip64_end.is_none()
-                    && (max_files == 0 || records.len() < max_files || indexed_all)
+                    && (max_files == 0
+                        || records.len() < max_files
+                        || (indexed_all && !directory.is_empty()))
                     && stock_directory(bytes, sink)? == Some(directory_offset) =>
             {
                 if sink.heuristic_alerts()
