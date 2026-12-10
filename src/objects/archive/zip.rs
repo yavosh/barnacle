@@ -520,38 +520,54 @@ enum Overlap {
     Undetermined,
 }
 
-fn overlap(bytes: &[u8], records: &[(u32, (u32, u32))]) -> Overlap {
-    let mut index: Vec<_> = records
-        .iter()
-        .filter_map(|&(offset, (compressed, _))| index_entry(bytes, offset, compressed))
-        .collect();
+fn overlap(
+    bytes: &[u8],
+    records: &[(u32, (u32, u32))],
+    check: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<Overlap> {
+    let mut index = Vec::new();
+    for (i, &(offset, (compressed, _))) in records.iter().enumerate() {
+        if i % 8192 == 0 {
+            check()?;
+        }
+        if let Some(entry) = index_entry(bytes, offset, compressed) {
+            index.push(entry);
+        }
+    }
     let indexed_all = index.len() == records.len();
+    check()?;
     index.sort_unstable();
+    check()?;
     // Stock sorts by offset alone. Equal offsets with different sizes make its count
     // depend on an unstable sort order. Six members give at most five overlaps.
-    if index
-        .windows(2)
-        .any(|pair| pair[0].0 == pair[1].0 && pair[0] != pair[1])
-    {
-        return if index.len() <= MAX_OVERLAPPING_FILES + 1 {
-            Overlap::Within
-        } else {
-            Overlap::Undetermined
-        };
+    for (i, pair) in index.windows(2).enumerate() {
+        if i % 8192 == 0 {
+            check()?;
+        }
+        if pair[0].0 == pair[1].0 && pair[0] != pair[1] {
+            return Ok(if index.len() <= MAX_OVERLAPPING_FILES + 1 {
+                Overlap::Within
+            } else {
+                Overlap::Undetermined
+            });
+        }
     }
     let mut overlapping = 0;
-    for pair in index.windows(2) {
+    for (i, pair) in index.windows(2).enumerate() {
+        if i % 8192 == 0 {
+            check()?;
+        }
         let (previous, current) = (pair[0], pair[1]);
         // Each entry ends inside the object, so stock's 32-bit overflow check never fires.
         if current.0 + OVERLAP_FUDGE < previous.0 + previous.1 + previous.2 {
             overlapping += 1;
             // Exact duplicates count toward the limit but never trigger it.
             if current != previous && overlapping > MAX_OVERLAPPING_FILES {
-                return Overlap::Exceeded { indexed_all };
+                return Ok(Overlap::Exceeded { indexed_all });
             }
         }
     }
-    Overlap::Within
+    Ok(Overlap::Within)
 }
 
 /// The central directory offset that stock reads. Stock takes the last end record whose
@@ -560,8 +576,9 @@ fn stock_directory(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Option<
     let Some(last) = bytes.len().checked_sub(22) else {
         return Ok(None);
     };
+    sink.check()?;
     for at in (1..=last).rev() {
-        if at % (1 << 20) == 0 {
+        if at % 8192 == 0 {
             sink.check()?;
         }
         if &bytes[at..at + 4] == END {
@@ -699,7 +716,7 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
             return Ok(Handling::Incomplete);
         }
         // Stock checks its member index for overlaps before it extracts any member.
-        match overlap(bytes, &records) {
+        match overlap(bytes, &records, &mut || sink.check())? {
             Overlap::Within => {}
             // At the file cap, alert only if stock indexes every collected record. Stock
             // leaves out a last record whose name ends at the end of the object.
@@ -790,4 +807,25 @@ fn retry_local(
         position += 1;
     }
     Ok(Handling::Complete)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlap_checks_cancellation_around_sort() {
+        for stop_at in [1, 2] {
+            let mut calls = 0;
+            let result = overlap(b"", &[], &mut || {
+                calls += 1;
+                if calls == stop_at {
+                    Err(io::Error::from(io::ErrorKind::TimedOut))
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::TimedOut));
+        }
+    }
 }
