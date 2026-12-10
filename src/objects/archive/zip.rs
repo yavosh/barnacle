@@ -470,6 +470,127 @@ fn local_metadata(
     )
 }
 
+/// Stock tolerates this many overlapping bytes between neighboring members.
+const OVERLAP_FUDGE: u64 = 2;
+/// Stock refuses an archive with more overlapping members than this.
+const MAX_OVERLAPPING_FILES: usize = 5;
+
+/// The local offset, local header size, and data size that stock indexes for a member.
+/// Stock leaves out members without a usable local header or with empty data.
+fn index_entry(bytes: &[u8], offset: u32, central_compressed: u32) -> Option<(u64, u64, u64)> {
+    let start = usize::try_from(offset).ok()?;
+    if start.checked_add(30)? >= bytes.len() {
+        return None;
+    }
+    let local = &bytes[start..];
+    let head = &local[..30];
+    if !head.starts_with(LOCAL) {
+        return None;
+    }
+    let flags = u16_at(head, 6);
+    let name = usize::from(u16_at(head, 26));
+    let extra = usize::from(u16_at(head, 28));
+    let after_name = (local.len() - 30)
+        .checked_sub(name)
+        .filter(|&rest| rest > 0)?;
+    let data = after_name.checked_sub(extra).filter(|&rest| rest > 0)?;
+    let compressed = if flags & 8 != 0 {
+        central_compressed
+    } else {
+        u32_at(head, 18)
+    };
+    if flags & 0x2000 != 0 || compressed == 0 || (compressed as usize) > data {
+        return None;
+    }
+    Some((
+        u64::from(offset),
+        (30 + name + extra) as u64,
+        u64::from(compressed),
+    ))
+}
+
+/// The result of stock's overlap check on its member index.
+enum Overlap {
+    /// Stock reports the alert or refuses the archive, and extracts no member.
+    /// `indexed_all` says whether stock indexes every collected record.
+    Exceeded { indexed_all: bool },
+    /// Stock extracts the members.
+    Within,
+    /// Stock's unstable sort decides the result.
+    Undetermined,
+}
+
+fn overlap(
+    bytes: &[u8],
+    records: &[(u32, (u32, u32))],
+    check: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<Overlap> {
+    let mut index = Vec::new();
+    for (i, &(offset, (compressed, _))) in records.iter().enumerate() {
+        if i % 8192 == 0 {
+            check()?;
+        }
+        if let Some(entry) = index_entry(bytes, offset, compressed) {
+            index.push(entry);
+        }
+    }
+    let indexed_all = index.len() == records.len();
+    check()?;
+    index.sort_unstable();
+    check()?;
+    // Stock sorts by offset alone. Equal offsets with different sizes make its count
+    // depend on an unstable sort order. Six members give at most five overlaps.
+    for (i, pair) in index.windows(2).enumerate() {
+        if i % 8192 == 0 {
+            check()?;
+        }
+        if pair[0].0 == pair[1].0 && pair[0] != pair[1] {
+            return Ok(if index.len() <= MAX_OVERLAPPING_FILES + 1 {
+                Overlap::Within
+            } else {
+                Overlap::Undetermined
+            });
+        }
+    }
+    let mut overlapping = 0;
+    for (i, pair) in index.windows(2).enumerate() {
+        if i % 8192 == 0 {
+            check()?;
+        }
+        let (previous, current) = (pair[0], pair[1]);
+        // The caller bounds the object to the reference address range.
+        if current.0 + OVERLAP_FUDGE < previous.0 + previous.1 + previous.2 {
+            overlapping += 1;
+            // Exact duplicates count toward the limit but never trigger it.
+            if current != previous && overlapping > MAX_OVERLAPPING_FILES {
+                return Ok(Overlap::Exceeded { indexed_all });
+            }
+        }
+    }
+    Ok(Overlap::Within)
+}
+
+/// The central directory offset that stock reads. Stock takes the last end record whose
+/// offset leaves room for one central header, without checking the header signature.
+fn stock_directory(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Option<usize>> {
+    let Some(last) = bytes.len().checked_sub(22) else {
+        return Ok(None);
+    };
+    sink.check()?;
+    for at in (1..=last).rev() {
+        if at % 8192 == 0 {
+            sink.check()?;
+        }
+        if &bytes[at..at + 4] == END {
+            let offset = u32_at(&bytes[at..], 16) as usize;
+            if offset.checked_add(46).is_some_and(|end| end <= bytes.len()) {
+                return Ok(Some(offset));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     if sink.has_zip_metadata()
         && matches!(
@@ -594,6 +715,33 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
         {
             return Ok(Handling::Incomplete);
         }
+        // Trust the overlap decision only within the reference address range and directory.
+        if u32::try_from(bytes.len()).is_err()
+            || stock_directory(bytes, sink)? != Some(directory_offset)
+        {
+            return Ok(Handling::Incomplete);
+        }
+        // Stock checks its member index for overlaps before it extracts any member.
+        match overlap(bytes, &records, &mut || sink.check())? {
+            Overlap::Within => {}
+            // At the file cap, alert only if stock indexes every collected record. Stock
+            // leaves out a last record whose name ends at the end of the object.
+            Overlap::Exceeded { indexed_all }
+                if zip64_end.is_none()
+                    && (max_files == 0
+                        || records.len() < max_files
+                        || (indexed_all && !directory.is_empty())) =>
+            {
+                if sink.heuristic_alerts()
+                    && sink.report_heuristic("Heuristics.Zip.OverlappingFiles")
+                {
+                    return Ok(Handling::Stopped);
+                }
+                return Ok(Handling::Complete);
+            }
+            // Stock might refuse the archive. Never report a member before that check.
+            Overlap::Exceeded { .. } | Overlap::Undetermined => return Ok(Handling::Incomplete),
+        }
         records.sort_unstable();
         records.dedup();
         let attempted = records.len();
@@ -664,4 +812,25 @@ fn retry_local(
         position += 1;
     }
     Ok(Handling::Complete)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlap_checks_cancellation_around_sort() {
+        for stop_at in [1, 2] {
+            let mut calls = 0;
+            let result = overlap(b"", &[], &mut || {
+                calls += 1;
+                if calls == stop_at {
+                    Err(io::Error::from(io::ErrorKind::TimedOut))
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::TimedOut));
+        }
+    }
 }
