@@ -102,7 +102,7 @@ An ordinary miss still reports incomplete coverage.
 Local SHA-1 and SHA-256 allowlist entries with size 2 match the Authenticode digest of a PE image.
 If `MaxScanTime` expires with `AlertExceedsMax` disabled, Barnacle returns the incomplete-scan error.
 With `AlertExceedsMax` enabled and no active allowlist, Barnacle reports `Heuristics.Limits.Exceeded.MaxScanTime`.
-With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error while allowlist precedence remains unverified for that path.
+With an active allowlist and `AlertExceedsMax`, scan-time expiry returns the incomplete-scan error because allowlist precedence remains unqualified.
 
 | Family and extensions | Archives containing these members | Coverage and next test |
 | --- | --- | --- |

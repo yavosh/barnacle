@@ -50,12 +50,9 @@ fn manifest_corpus(root: &Path, manifest: &str, expected: usize) -> io::Result<V
 #[ignore = "requires pinned Debian clamd, verified archives, and BARNACLE_PUBLIC_EXAMPLES_DIR"]
 fn signed_public_examples_qualification() -> io::Result<()> {
     let cases = public_corpus()?;
-    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let later = later_daily_from_env()?;
     let mut total = Summary::default();
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
         for enabled in [true, false] {
@@ -144,12 +141,9 @@ fn signed_additional_public_examples_qualification() -> io::Result<()> {
             .ok_or_else(|| io::Error::other("set BARNACLE_ADDITIONAL_EXAMPLES_DIR"))?,
     );
     let cases = manifest_corpus(&root, ADDITIONAL_MANIFEST, 15)?;
-    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let later = later_daily_from_env()?;
     let mut total_misses = 0;
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
         for enabled in [true, false] {

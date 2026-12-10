@@ -351,8 +351,29 @@ fn verified_control_generations(
 ) -> io::Result<[(&'static str, PathBuf, &'static str); 2]> {
     let snapshot = std::env::var_os("BARNACLE_CVD_DIR")
         .ok_or_else(|| io::Error::other("set BARNACLE_CVD_DIR"))?;
-    let later = std::env::var_os("BARNACLE_LATER_DAILY_CVD")
-        .ok_or_else(|| io::Error::other("set BARNACLE_LATER_DAILY_CVD"))?;
+    let (later, daily_name, length, digest) = match (
+        std::env::var_os("BARNACLE_LATER_DAILY_CVD"),
+        std::env::var_os("BARNACLE_LATER_DAILY_CLD"),
+    ) {
+        (Some(path), None) => (
+            path,
+            "daily.cvd",
+            23_445_922,
+            "10cace362f256252e103cf9f32ad2733fb6bdd8aaaa5ea3ae8d9a341c8a771a8",
+        ),
+        (None, Some(path)) => (
+            path,
+            "daily.cld",
+            86_212_608,
+            "616426628a8d10596e32fd3a392a1b70b8e5923fd3848636f221269664bb1084",
+        ),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "set exactly one of BARNACLE_LATER_DAILY_CVD or BARNACLE_LATER_DAILY_CLD",
+            ));
+        }
+    };
     let original = root.join("original");
     fs::create_dir(&original)?;
     for (name, length, digest) in PINNED_ARCHIVES {
@@ -363,13 +384,11 @@ fn verified_control_generations(
             digest,
         )?;
     }
-    let later_daily = root.join("later.cvd");
-    copy_verified(
-        Path::new(&later),
-        &later_daily,
-        23_445_922,
-        "10cace362f256252e103cf9f32ad2733fb6bdd8aaaa5ea3ae8d9a341c8a771a8",
-    )?;
+    let later_directory = root.join("later");
+    fs::create_dir(&later_directory)?;
+    let later_daily = later_directory.join(daily_name);
+    copy_verified(Path::new(&later), &later_daily, length, digest)?;
+    println!("later daily archive: {daily_name}, {length} bytes, SHA-256 {digest}");
     let generations = [
         (
             "original",
@@ -386,7 +405,10 @@ fn verified_control_generations(
     ];
     for (_, db, daily, _) in &generations {
         fs::create_dir(db)?;
-        symlink(daily, db.join("daily.cvd"))?;
+        symlink(
+            daily,
+            db.join(daily.file_name().expect("daily archive filename")),
+        )?;
         for name in ["main.cvd", "bytecode.cvd"] {
             symlink(original.join(name), db.join(name))?;
         }
@@ -404,7 +426,7 @@ fn record_mismatch(mismatches: &mut Vec<String>, context: &str, expected: &str, 
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1, BARNACLE_CVD_DIR and one of BARNACLE_LATER_DAILY_CVD or BARNACLE_LATER_DAILY_CLD"]
 fn verified_archive_root_limits_match_stock() -> io::Result<()> {
     let stock = stock_daemon()?;
     let candidate = Path::new(env!("CARGO_BIN_EXE_barnacle"));
@@ -543,7 +565,7 @@ fn verified_archive_root_limits_match_stock() -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1, BARNACLE_CVD_DIR and one of BARNACLE_LATER_DAILY_CVD or BARNACLE_LATER_DAILY_CLD"]
 fn verified_archive_local_rules_match_stock() -> io::Result<()> {
     let stock = stock_daemon()?;
     let candidate = Path::new(env!("CARGO_BIN_EXE_barnacle"));

@@ -199,15 +199,12 @@ fn profiles() -> Vec<Profile> {
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd and verified archives in both CVD environment paths"]
+#[ignore = "requires pinned Debian clamd and verified archives in BARNACLE_CVD_DIR and one later daily environment path"]
 fn signed_feed_profile_matrix() -> io::Result<()> {
     let cases = matrix_corpus()?;
-    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let later = later_daily_from_env()?;
     let mut total = Summary::default();
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         for profile in profiles() {
             profile.configure(&mut f.config);

@@ -152,12 +152,21 @@ fn qualified_scan(db: &Generation, bytes: &[u8]) -> (Outcome, Outcome, qualifica
         |result| {
             internal = Some(match &result.verdict {
                 Verdict::Found(name) => Outcome::Found(name.clone()),
-                Verdict::Miss => Outcome::Miss,
+                Verdict::Miss
+                    if result.finished && !result.limit_reached && !result.skipped_object =>
+                {
+                    Outcome::Miss
+                }
+                Verdict::Miss => Outcome::Incomplete,
                 Verdict::Incomplete | Verdict::Handlers { .. } => Outcome::Incomplete,
                 Verdict::Skipped => Outcome::Skipped,
             });
             expected_report = Some(match &result.verdict {
-                Verdict::Found(name) if !result.deferred_finding && !result.limit_reached => {
+                Verdict::Found(name)
+                    if !result.deferred_finding
+                        && !result.limit_reached
+                        && !result.skipped_object =>
+                {
                     Outcome::Found(name.clone())
                 }
                 _ => Outcome::Incomplete,
@@ -186,16 +195,13 @@ const STOCK_OPTIONS: &str = concat!(
 );
 
 #[test]
-#[ignore = "requires pinned Debian clamd and verified archives in both CVD environment paths"]
+#[ignore = "requires pinned Debian clamd and verified archives in BARNACLE_CVD_DIR and one later daily environment path"]
 fn signed_feed_differential() -> io::Result<()> {
     let cases = corpus()?;
-    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let later = later_daily_from_env()?;
     let mut total = Summary::default();
     let mut diagnostic = Summary::default();
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
         let stock_outcomes = {

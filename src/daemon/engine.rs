@@ -787,7 +787,8 @@ impl Generation {
         });
         if expired {
             if self.objects.alert_exceeds_max && !self.allowlist.is_empty() {
-                return Err(io::ErrorKind::TimedOut.into());
+                // Allowlist precedence during an interrupted scan is not qualified.
+                return Ok(ScanResult::Incomplete);
             }
             return Ok(self.limit_result(Limit::MaxScanTime, hashes));
         }
@@ -797,6 +798,7 @@ impl Generation {
         if self.has_archive
             && (result.deferred_finding
                 || result.limit_reached
+                || result.skipped_object
                 || result.verdict == Verdict::Skipped)
         {
             return Ok(ScanResult::Incomplete);

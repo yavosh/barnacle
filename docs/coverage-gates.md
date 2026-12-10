@@ -7,12 +7,19 @@ Do not activate the candidate before the acceptance criteria pass.
 ## Stage 1 publication policy
 
 Report a finding only after the production scanner selects it.
-When the archive traversal skips an object or records a limit, keep the incomplete-scan response.
+When the archive traversal records an omitted object or a limit, keep the incomplete-scan response.
 Defer publication of deferred findings until their type groups qualify.
 Ordinary misses remain incomplete. The root size and tiny-file policies remain separate.
+Scan-time expiry reports the enabled limit alert when no allowlist is active.
+With alerts disabled or an active allowlist, expiry returns the incomplete-scan error.
 
-The scanner now records the traversal verdict, whether finalization selected a deferred finding, and whether a limit occurred.
+The scanner records the traversal verdict, whether finalization selected a deferred finding, and whether a limit occurred.
+It also records tiny, ignored, and trusted objects omitted by common visit paths.
+The `finished` flag means root traversal reached finalization without a pending or consumed stop verdict.
+A direct finding can stop traversal and still publish if no recorded omission or limit blocks publication.
 The daemon applies the archive publication policy to this evidence.
+Native parser-level omissions that bypass the common visit paths remain untracked.
+These flags do not establish that every enabled stage or object type received complete coverage.
 [Traversal](../src/objects.rs) · [Daemon policy](../src/daemon/engine.rs) · [Policy tests](../src/daemon/engine/tests.rs)
 
 ## Stage inventory
@@ -70,6 +77,14 @@ Do not delete the local artifacts or treat this directory as durable remote stor
 | additional-examples-rebuilt.tar.gz | `7bef7df96a600582d0f9d6060d00e7af3f4d7de66d444ded7cd84ec57fa6de5c` |
 
 A durable artifact location still needs owner approval.
+
+The temporary v28197 CVD archive disappeared after the initial comparison.
+A later run must not silently replace its digest pin.
+The surviving same-version CLD is 86,212,608 bytes and has SHA-256 `616426628a8d10596e32fd3a392a1b70b8e5923fd3848636f221269664bb1084`.
+Stock `sigtool --info` verified v28197 and its November 30 build time.
+The ignored local artifact directory now also contains the pinned v28187 CVD files and the verified v28197 CLD.
+Treat the CLD as separate qualification input, not a byte-identical CVD replacement.
+Set exactly one of `BARNACLE_LATER_DAILY_CVD` or `BARNACLE_LATER_DAILY_CLD` for later-generation comparisons.
 The 12 ordinary PE compiler outputs all match their historical manifest.
 
 Qualification uses only ordinary fixtures, local test signatures, and the standard harmless EICAR control.
@@ -79,6 +94,8 @@ It does not synthesize inputs from actual malware signatures.
 
 The initial Stage 1 candidate passed seven signed-feed comparison tests.
 These tests used ordinary fixtures, both verified daily generations, and bytecode or heuristic policy variations.
+These results predate the skipped-object and finished-status evidence described above.
+Rerun the comparisons for the new revision before claiming unchanged qualification.
 The public corpus comparisons used the regenerated manifests in a disposable test build.
 
 | Corpus | Observations | Exact published findings | Incomplete replies |
@@ -116,6 +133,37 @@ target/release/examples/compat_oracle check-partial "$snapshot_dir" target/relea
 ```
 
 These results do not establish all enabled stage coverage.
+
+## Omission evidence and alternate archive run
+
+The next candidate revision records common traversal omissions and consumed stop verdicts.
+The original CVD and independently pinned later CLD are the inputs for this run.
+The ordinary signed-feed, PE, document, public corpus, and configuration comparisons passed 974 observations.
+Sixty-eight published findings match stock. The remaining 906 public replies remain incomplete.
+The updated bytecode-only comparison passed 84 observations.
+Three published findings match stock and 81 public replies remain incomplete.
+Two benign XLSX observations record omitted objects rather than complete internal misses.
+The combined result is 1,058 observations, with 71 exact findings and 987 incomplete replies.
+
+The strict root-limit and local-rule comparisons passed all 152 pairs on the CVD and CLD.
+Three new limit matrices passed:
+
+| Matrix | Paired observations | Scope |
+| --- | ---: | --- |
+| Text and regex | 26 | HTML normalization, tag-free normalization, script normalization, PCRE file size, match and recursion limits |
+| Object types | 48 | Embedded PE size, partitions, icons, and HWP3 depth |
+| Time limits | 14 | Scan-time expiry and bounded local bytecode timeout controls |
+
+Both matrices use fixed harmless local test signatures and ordinary files.
+Each case checks stock applicability and the candidate's exact or explicitly incomplete response.
+All 240 strict root, local-rule, text, object, and time comparisons passed.
+The first time-limit run found two generic timeout replies; both now return explicit incomplete coverage.
+The expanded preflight remained byte-identical to the earlier candidate report.
+The final regression run passed 428 tests, with 190 ignored and the specialized overlap-trigger tests excluded.
+The ignored local artifact directory contains the 12 raw logs and preflight report under `revision-cld-evidence/`.
+The optional ZIP recognition stage remains a Stage 1 qualification blocker.
+The daemon accepts only the pinned `MaxZipTypeRcg` default as partial configuration.
+Nondefault values are rejected rather than ignored.
 
 ## Root preparation cost
 
@@ -185,5 +233,10 @@ Global detection and winning-name qualification remains a release blocker.
 - Verify the root preparation measurements in the complete daemon workload.
 - Qualify type groups and explicit traversal completeness before returning clean verdicts.
 - Rerun the full release preflight and record the new partial and full results.
+
+Stage 2 still requires an owner decision on the qualification corpus.
+Use ordinary public fixtures and fixed harmless local signature controls rather than generation of actual malware-signature inputs.
+The workload can use a predeclared mixture without collecting production Depot counts.
+No type group qualifies for clean verdicts in this candidate.
 
 Do not interpret a matching internal miss as a clean public verdict.

@@ -474,6 +474,8 @@ struct Traversal<'a> {
     bytes_scanned: u64,
     files_scanned: usize,
     stopped: Option<Verdict>,
+    consumed_stop: bool,
+    skipped_object: bool,
     first_limit: Option<(Limit, bool)>,
     deferred_heuristic: Option<Verdict>,
     last_handler_hash: [u8; 16],
@@ -628,6 +630,10 @@ pub struct TraversalResult {
     pub deferred_finding: bool,
     /// A traversal limit prevented visiting an object or completing a stage.
     pub limit_reached: bool,
+    /// A common visit path omitted a tiny, ignored, or trusted object.
+    pub skipped_object: bool,
+    /// Finalization was reached without a pending or consumed stop verdict.
+    pub finished: bool,
 }
 
 pub fn scan_with_file_magic_result(
@@ -657,6 +663,8 @@ pub fn scan_with_file_magic_result(
         bytes_scanned: 0,
         files_scanned: 0,
         stopped: None,
+        consumed_stop: false,
+        skipped_object: false,
         first_limit: None,
         deferred_heuristic: None,
         last_handler_hash: [0; 16],
@@ -674,6 +682,8 @@ pub fn scan_with_file_magic_result(
             verdict,
             deferred_finding: false,
             limit_reached,
+            skipped_object: walk.skipped_object,
+            finished: false,
         });
     }
     let verdict = match (
@@ -690,6 +700,8 @@ pub fn scan_with_file_magic_result(
     Ok(TraversalResult {
         deferred_finding: matches!(verdict, Verdict::Found(_)),
         limit_reached,
+        skipped_object: walk.skipped_object,
+        finished: !walk.consumed_stop,
         verdict,
     })
 }
@@ -701,6 +713,12 @@ enum MatchFlow {
 }
 
 impl Traversal<'_> {
+    fn take_stop(&mut self) -> Option<Verdict> {
+        let stopped = self.stopped.take();
+        self.consumed_stop |= stopped.is_some();
+        stopped
+    }
+
     fn record_limit(&mut self, limit: Limit) -> (Limit, bool) {
         // Stock considers only the first limit, even if its alert is allowlisted.
         *self.first_limit.get_or_insert((limit, self.allowed))
@@ -739,6 +757,7 @@ impl Traversal<'_> {
     ) -> io::Result<()> {
         self.check()?;
         if bytes.len() <= 5 {
+            self.skipped_object = true;
             return Ok(());
         }
         if self.options.max_files != 0 && self.files_scanned >= self.options.max_files {
@@ -762,6 +781,7 @@ impl Traversal<'_> {
     ) -> io::Result<()> {
         let replaces_files = self.file_magic.is_some_and(FileMagic::replaces_files);
         if kind == InputKind::File && !replaces_files && classify::ignored(bytes) {
+            self.skipped_object = true;
             if self.parents.is_empty() {
                 self.stopped = Some(Verdict::Skipped);
             }
@@ -778,6 +798,7 @@ impl Traversal<'_> {
             _ => classify::FileType::classify(bytes, kind, self)?,
         };
         if file_type.name == "CL_TYPE_IGNORED" {
+            self.skipped_object = true;
             if self.parents.is_empty() {
                 self.stopped = Some(Verdict::Skipped);
             }
@@ -795,6 +816,7 @@ impl Traversal<'_> {
                 return Ok(());
             }
             if !replaces_files && classify::ignored(bytes) {
+                self.skipped_object = true;
                 return Ok(());
             }
         }
@@ -815,6 +837,7 @@ impl Traversal<'_> {
                 self.report_heuristic(name);
             }
             if decision.trusted {
+                self.skipped_object = true;
                 if self.parents.is_empty() && self.deferred_heuristic.is_none() {
                     self.stopped = Some(Verdict::Skipped);
                 }
@@ -1077,6 +1100,7 @@ impl Traversal<'_> {
         self.check()?;
         // The recursive stock scanner skips tiny files, then checks bytes before count and depth.
         if size <= 5 {
+            self.skipped_object = true;
             return Ok(None);
         }
         if let Some(reason) = self.size_limit(size).or_else(|| self.child_limit()) {
@@ -1111,7 +1135,7 @@ impl Traversal<'_> {
         };
         let limit = self.scan_bytecode_child(snapshot, size)?;
         output.borrow_mut().limits = self.bytecode_limits();
-        if let Some(stopped) = self.stopped.take() {
+        if let Some(stopped) = self.take_stop() {
             if stopped == Verdict::Incomplete && first_finding.is_some() {
                 // The API result is unknown. Stop this VM and retain the earlier detection.
                 return Ok(None);
@@ -1893,7 +1917,7 @@ impl ChildSink for Traversal<'_> {
                 return Ok(Handling::Incomplete);
             };
             self.visit(body.as_ref(), InputKind::MailboxLetter, None, false)?;
-            let verdict = self.stopped.take().unwrap_or(Verdict::Miss);
+            let verdict = self.take_stop().unwrap_or(Verdict::Miss);
             match verdict {
                 Verdict::Miss => (),
                 Verdict::Found(name) if winner.as_ref().is_none_or(|other| other == &name) => {

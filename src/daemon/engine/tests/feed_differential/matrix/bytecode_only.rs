@@ -40,6 +40,7 @@ fn signed_bytecode_only_coverage() -> io::Result<()> {
         assert!(db.has_archive);
         qualification::take_distinct();
         let mut summary = Summary::default();
+        let mut omitted = Vec::new();
         let mut exercised = qualification::Counts::default();
         for (case, stock) in cases.iter().zip(stock_outcomes) {
             let (reported, internal, counts) = qualified_scan(&db, case.bytes.as_slice());
@@ -63,11 +64,47 @@ fn signed_bytecode_only_coverage() -> io::Result<()> {
                     Outcome::Miss
                 };
             assert_eq!(stock, expected, "Bytecode={enabled}: {} stock", case.name);
-            assert!(matches!(internal, Outcome::Found(_) | Outcome::Miss));
+            match stock {
+                Outcome::Found(_) => {
+                    assert_eq!(
+                        internal, stock,
+                        "Bytecode={enabled}: {} internal finding",
+                        case.name
+                    );
+                    assert_eq!(
+                        reported, stock,
+                        "Bytecode={enabled}: {} public finding",
+                        case.name
+                    );
+                }
+                Outcome::Miss => {
+                    assert_eq!(
+                        reported,
+                        Outcome::Incomplete,
+                        "Bytecode={enabled}: {} public miss",
+                        case.name
+                    );
+                    match internal {
+                        Outcome::Miss => (),
+                        Outcome::Incomplete => omitted.push(case.name),
+                        _ => panic!(
+                            "Bytecode={enabled}: {} unexpected internal outcome {internal:?}",
+                            case.name
+                        ),
+                    }
+                }
+                _ => unreachable!("stock outcome verified above"),
+            }
         }
         let distinct = qualification::take_distinct();
         println!(
-            "bytecode-only={enabled}\tsummary={summary:?}\tinvocations={exercised:?}\tdistinct={distinct:?}"
+            "bytecode-only={enabled}\tsummary={summary:?}\tomitted_controls={omitted:?}\tinvocations={exercised:?}\tdistinct={distinct:?}"
+        );
+        assert_eq!(summary.incomplete, omitted.len());
+        assert_eq!(summary.exact_findings, if enabled { 3 } else { 0 });
+        assert_eq!(
+            summary.exact_findings + summary.complete_misses + summary.incomplete,
+            cases.len()
         );
         let (expected_entries, expected_distinct) = if enabled {
             (
@@ -98,9 +135,9 @@ fn signed_bytecode_only_coverage() -> io::Result<()> {
     }
     println!("bytecode-only total={total:?}");
     assert_eq!(
-        total.disagreements + total.errors + total.incomplete + total.skipped,
+        total.disagreements + total.errors + total.skipped,
         0,
-        "signed bytecode-only corpus coverage is not qualified"
+        "signed bytecode-only corpus contains wrong or unsupported verdicts"
     );
     Ok(())
 }

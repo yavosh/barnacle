@@ -41,12 +41,9 @@ fn compiler_corpus() -> io::Result<Vec<Vec<u8>>> {
 #[ignore = "requires pinned Debian clamd, verified archives, and BARNACLE_ORDINARY_PE_DIR"]
 fn signed_ordinary_pe_qualification() -> io::Result<()> {
     let cases = compiler_corpus()?;
-    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let later = later_daily_from_env()?;
     let mut total = Summary::default();
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
         for enabled in [true, false] {

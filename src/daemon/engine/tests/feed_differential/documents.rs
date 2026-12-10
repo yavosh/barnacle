@@ -37,15 +37,12 @@ fn document_corpus() -> io::Result<Vec<Case>> {
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd and verified archives in both CVD environment paths"]
+#[ignore = "requires pinned Debian clamd and verified archives in BARNACLE_CVD_DIR and one later daily environment path"]
 fn signed_qpdf_document_qualification() -> io::Result<()> {
     let cases = document_corpus()?;
-    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let later = later_daily_from_env()?;
     let mut total = Summary::default();
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
         for enabled in [true, false] {
