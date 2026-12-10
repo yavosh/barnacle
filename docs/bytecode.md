@@ -540,6 +540,25 @@ Barnacle returns its existing incomplete-scan error for misses while detection c
 BARNACLE_CBC_FIXTURE=/path/to/pinned/fixture.cbc cargo test --locked --test bytecode_reference -- --include-ignored
 ```
 
+## Local receipt matrix
+
+The [local receipt matrix](../tests/bytecode_reference/receipt_matrix.rs) uses a fixed receipt marker and a harmless local CBC.
+It pairs positive and negative text, HTML, PE, PDF, and deflated ZIP fixtures.
+The PE has no entry point and uses a non-executable data section.
+Two local hash rules cover an inventory note and a competing bytecode match.
+The hash rule takes precedence when both rules match.
+
+Both daemons scan the same 12 fixtures under three bytecode policies.
+The test enables the unsigned interpreter, disallows unsigned bytecode, and disables bytecode in separate profiles.
+Each profile checks exact finding names and preserves the difference between stock misses and Barnacle incomplete results.
+The test loads no signed archives and does not establish official signature detection parity.
+
+Replay the candidate and reference tests in the pinned Debian 13 environment:
+
+```sh
+cargo test --locked --test bytecode_reference local_receipt_matrix -- --include-ignored
+```
+
 ## Focused interpreter timing
 
 The ARM64 Debian comparison used one CPU, 2 GiB RAM, and `ForceInterpreter`.

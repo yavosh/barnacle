@@ -19,6 +19,8 @@ mod pe_icons;
 mod pe_unpacker;
 #[path = "bytecode_reference/polipos.rs"]
 mod polipos;
+#[path = "bytecode_reference/receipt_matrix.rs"]
+mod receipt_matrix;
 #[path = "bytecode_reference/scalar.rs"]
 mod scalar;
 #[path = "common/zip.rs"]
