@@ -558,7 +558,7 @@ fn overlap(
             check()?;
         }
         let (previous, current) = (pair[0], pair[1]);
-        // Each entry ends inside the object, so stock's 32-bit overflow check never fires.
+        // The caller bounds the object to the reference address range.
         if current.0 + OVERLAP_FUDGE < previous.0 + previous.1 + previous.2 {
             overlapping += 1;
             // Exact duplicates count toward the limit but never trigger it.
@@ -715,6 +715,12 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
         {
             return Ok(Handling::Incomplete);
         }
+        // Trust the overlap decision only within the reference address range and directory.
+        if u32::try_from(bytes.len()).is_err()
+            || stock_directory(bytes, sink)? != Some(directory_offset)
+        {
+            return Ok(Handling::Incomplete);
+        }
         // Stock checks its member index for overlaps before it extracts any member.
         match overlap(bytes, &records, &mut || sink.check())? {
             Overlap::Within => {}
@@ -724,8 +730,7 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
                 if zip64_end.is_none()
                     && (max_files == 0
                         || records.len() < max_files
-                        || (indexed_all && !directory.is_empty()))
-                    && stock_directory(bytes, sink)? == Some(directory_offset) =>
+                        || (indexed_all && !directory.is_empty())) =>
             {
                 if sink.heuristic_alerts()
                     && sink.report_heuristic("Heuristics.Zip.OverlappingFiles")
