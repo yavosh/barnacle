@@ -43,7 +43,10 @@ Barnacle can report a confirmed local whole-file or body signature with its stoc
 The daemon stages `INSTREAM` uploads and body-scan snapshots in memory up to 64 KiB. Larger inputs use private temporary files.
 Each upload retains up to `StreamMaxLength` or one byte beyond `MaxFileSize`, whichever is smaller.
 A zero `MaxFileSize` leaves `StreamMaxLength` as the storage limit.
-With the full official generation, additional matchers can affect the winning name. The daemon reports incomplete coverage for these scans.
+The experimental Stage 1 candidate scans authenticated official generations and can report immediate findings.
+It returns incomplete coverage for misses, traversal skips, deferred findings, and recorded traversal limits.
+The root size and tiny-file policies remain separate.
+No type group qualifies for clean verdicts yet. [Qualification evidence](coverage-gates.md)
 See the [body signature inventory and comparison](body-patterns.md).
 Set `ExtendedDetectionInfo yes` to include the file's MD5 and byte count in detection logs.
 INSTREAM log entries identify the Unix connection or IPv4 peer. FILDES logs the resolved path when available.

@@ -15,7 +15,9 @@ The compatibility reference is Debian 13 arm64, with ClamAV 1.4.3+dfsg-1.
 - The daemon authenticates CVD and CLD archives and validates each generation. Failed reloads preserve the active generation.
 - Paired tests cover legacy patterns and metadata, PE import hashes, OpenIOC, and selected YARA and CUD formats.
 
-Scans that require unsupported coverage return an incomplete-scan error.
+The experimental Stage 1 candidate runs official generations through the scanner.
+Immediate findings can be reported. Misses and unqualified traversal outcomes remain incomplete.
+The [coverage gate evidence](docs/coverage-gates.md) is not complete. Do not deploy this candidate.
 Use stock `clamd` for production scan verdicts while the gaps below remain.
 See the [compatibility matrix](docs/compatibility-matrix.md) for qualified features and the [body signature coverage](docs/body-patterns.md).
 
@@ -23,8 +25,8 @@ See the [compatibility matrix](docs/compatibility-matrix.md) for qualified featu
 
 | Area | Remaining work | Tracking |
 | --- | --- | --- |
-| Signature coverage | Official-feed scans still report incomplete coverage. Full-feed detection and precedence parity remain unverified. | [Auxiliary signatures and precedence (closed)](https://github.com/yavosh/barnacle/issues/10) · [Drop-in replacement](https://github.com/yavosh/barnacle/issues/5) |
-| Bytecode and heuristics | Issue #4 is closed. Full-feed bytecode and heuristic parity remain unverified. | [Bytecode and heuristics (closed)](https://github.com/yavosh/barnacle/issues/4) · [Drop-in replacement](https://github.com/yavosh/barnacle/issues/5) |
+| Signature coverage | Official finding qualification remains incomplete. Full-feed detection and precedence parity remain unverified. | [Auxiliary signatures and precedence](https://github.com/yavosh/barnacle/issues/10) · [Coverage gates](https://github.com/yavosh/barnacle/issues/102) |
+| Bytecode and heuristics | Full-feed bytecode and heuristic parity remain unverified. | [Bytecode and heuristics](https://github.com/yavosh/barnacle/issues/4) · [Drop-in replacement](https://github.com/yavosh/barnacle/issues/5) |
 | Executable unpacking | Ordinary UPX 3.96, 4.2.4, and 5.3.1 fixtures match stock. MSVC and Delphi toolchains are unavailable in the current test environment. Other unpackers and UPX stream handling remain open. | [Qualified UPX releases](https://github.com/yavosh/barnacle/issues/24) · [Compiler coverage](https://github.com/yavosh/barnacle/issues/25) · [Other unpackers](https://github.com/yavosh/barnacle/issues/26) · [UPX stream handling](https://github.com/yavosh/barnacle/issues/27) |
 | Production qualification | Qualify full-feed detection parity before measuring full-daemon memory, throughput, and p95 latency. Test existing clients and Depot upload flows in staging, including rollback. | [Release qualification](https://github.com/yavosh/barnacle/issues/12) · [Release criteria](docs/clamd-roadmap.md#release-criteria) |
 

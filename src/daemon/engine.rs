@@ -8,7 +8,7 @@ use super::Config;
 use barnacle::body::{BodyIndex, BodyWindowStops, LogicalIndex};
 use barnacle::bytecode::MAX_MEMBER_BYTES;
 use barnacle::index::{self, Index};
-use barnacle::objects::{self, Limit, Options, Snapshot, Verdict};
+use barnacle::objects::{self, Limit, Options, Snapshot, TraversalResult, Verdict};
 use barnacle::{
     ContainerMetadata, Feed, FileAllowlist, FileHashes, IgnoreSet, PINNED_FLEVEL, hash_reader,
 };
@@ -199,7 +199,7 @@ pub(super) struct Generation {
     objects: Options,
     disable_cache: bool,
     scan_time: Duration,
-    partial_only: bool,
+    has_archive: bool,
     needs_hashes: bool,
     has_hash_rules: bool,
 }
@@ -412,7 +412,10 @@ impl Generation {
         for (path, _) in &hash_paths {
             fs::remove_file(path)?;
         }
-        let partial_only = has_archive || feed.inventory.iter().any(|i| i.outside_matcher > 0);
+        // FP and SFP sources route to the allowlist loader above, not the matcher.
+        if feed.inventory.iter().any(|i| i.outside_matcher > 0) {
+            return Err(invalid("unhandled hash database records"));
+        }
         let has_hash_rules = !feed.rules.is_empty();
         let mut file_magic = (!magic_paths.is_empty())
             .then(|| objects::FileMagic::load(&magic_paths, PINNED_FLEVEL))
@@ -436,7 +439,7 @@ impl Generation {
                 snapshot.with_bytes(|bytes| rules.load_catalog(bytes, &mut allowlist))?;
             }
         }
-        let needs_hashes = (!partial_only && has_hash_rules)
+        let needs_hashes = has_hash_rules
             || config.extended_detection_info
             || (config.objects.alert_exceeds_max
                 && config.objects.max_scan_size != 0
@@ -551,7 +554,7 @@ impl Generation {
             objects,
             disable_cache: config.disable_cache,
             scan_time: config.max_scan_time,
-            partial_only,
+            has_archive,
             needs_hashes,
             has_hash_rules,
             version: if let Some((version, timestamp)) = daily {
@@ -600,11 +603,11 @@ impl Generation {
         &self,
         reader: impl Read,
         mut alive: impl FnMut() -> io::Result<()>,
-        observe: impl FnOnce(&Verdict),
+        observe: impl FnOnce(&TraversalResult),
     ) -> io::Result<ScanResult> {
         let mut input = ScanInput {
             reader: reader.take(root_read_limit(self.objects.max_file_size)),
-            object: (!self.partial_only).then(|| Snapshot::new(&self.temporary_directory)),
+            object: Some(Snapshot::new(&self.temporary_directory)),
             capture_left: self.scan_limit,
             check: &mut alive,
         };
@@ -646,8 +649,10 @@ impl Generation {
         size: u64,
         hashes: Option<FileHashes>,
         mut alive: impl FnMut() -> io::Result<()>,
-        observe: impl FnOnce(&Verdict),
-        with_bytes: impl FnOnce(&mut dyn FnMut(&[u8]) -> io::Result<Verdict>) -> io::Result<Verdict>,
+        observe: impl FnOnce(&TraversalResult),
+        with_bytes: impl FnOnce(
+            &mut dyn FnMut(&[u8]) -> io::Result<TraversalResult>,
+        ) -> io::Result<TraversalResult>,
     ) -> io::Result<ScanResult> {
         alive()?;
         if self.exceeds_file_size(size) {
@@ -667,7 +672,7 @@ impl Generation {
         if size <= 5 {
             return Ok(ScanResult::Skipped);
         }
-        if self.partial_only || size > i32::MAX as u64 {
+        if size > i32::MAX as u64 {
             return Ok(ScanResult::Incomplete);
         }
         let deadline = (!self.scan_time.is_zero())
@@ -675,7 +680,7 @@ impl Generation {
             .flatten();
         let mut expired = false;
         let verdict = with_bytes(&mut |bytes| {
-            objects::scan_with_file_magic(
+            objects::scan_with_file_magic_result(
                 bytes,
                 &self.objects,
                 &self.temporary_directory,
@@ -786,9 +791,17 @@ impl Generation {
             }
             return Ok(self.limit_result(Limit::MaxScanTime, hashes));
         }
-        let verdict = verdict?;
-        observe(&verdict);
-        Ok(match verdict {
+        let result = verdict?;
+        observe(&result);
+        // No official type group qualifies for deferred findings or incomplete traversal yet.
+        if self.has_archive
+            && (result.deferred_finding
+                || result.limit_reached
+                || result.verdict == Verdict::Skipped)
+        {
+            return Ok(ScanResult::Incomplete);
+        }
+        Ok(match result.verdict {
             Verdict::Found(name) => ScanResult::Found(Detection { name, hashes }),
             Verdict::Incomplete | Verdict::Miss | Verdict::Handlers { .. } => {
                 ScanResult::Incomplete

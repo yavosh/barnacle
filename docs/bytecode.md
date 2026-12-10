@@ -4,6 +4,10 @@ The reference is Debian 13 ClamAV 1.4.3+dfsg-1 at functionality level 213.
 The [effective configuration](compatibility/clamd-options.txt) enables bytecode in Auto mode.
 It uses `TrustSigned`, disables unsigned bytecode, and sets a 10,000 ms timeout.
 
+The following historical comparisons describe the original generation gate.
+The [experimental Stage 1 candidate](coverage-gates.md) runs official matching through the production path.
+Do not infer complete official-feed coverage or clean verdict qualification from these results.
+
 ## Signed archive
 
 `sigtool --info` verified `bytecode.cvd` version 339.

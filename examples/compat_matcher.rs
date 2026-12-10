@@ -60,7 +60,7 @@ fn run(binary: &Path, official: &Path) -> Result<()> {
         )
         .into());
     }
-    let corpus = fixtures::corpus()?;
+    let corpus = fixtures::corpus(false)?;
     let mut rows = Map::new();
     let mut success = true;
     for (profile, index) in [("local", local.as_path()), ("official", official)] {

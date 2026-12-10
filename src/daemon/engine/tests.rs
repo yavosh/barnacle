@@ -83,6 +83,103 @@ fn scan_time_expiry_does_not_return_skipped() {
     }
 }
 
+// Keep exact matcher qualification separate from archive-generation publication policy.
+fn qualified_finding(db: &Generation, payload: &[u8]) -> io::Result<Option<String>> {
+    let mut observed = None;
+    let public = db.scan_checked_observed(
+        payload,
+        || Ok(()),
+        |result| {
+            let internal = match &result.verdict {
+                Verdict::Found(name) => Ok(Some(name.clone())),
+                Verdict::Miss if !result.limit_reached => Ok(None),
+                Verdict::Miss => Err("traversal limit prevented a complete miss"),
+                Verdict::Incomplete => Err("incomplete traversal"),
+                Verdict::Handlers { .. } => Err("unresolved handler rules"),
+                Verdict::Skipped => Err("skipped traversal"),
+            };
+            observed = Some((internal, result.deferred_finding || result.limit_reached));
+        },
+    )?;
+    let (internal, unqualified) =
+        observed.ok_or_else(|| io::Error::other("verified control did not reach traversal"))?;
+    let public = match public {
+        ScanResult::Found(hit) => Some(hit.name),
+        ScanResult::Incomplete => None,
+        ScanResult::Skipped => panic!("verified control skipped"),
+    };
+    let expected_public = if unqualified {
+        None
+    } else {
+        internal.as_ref().ok().and_then(|name| name.as_deref())
+    };
+    assert_eq!(public.as_deref(), expected_public);
+    internal.map_err(|reason| io::Error::other(format!("unqualified verified control: {reason}")))
+}
+
+#[test]
+fn archive_coverage_policy_preserves_confirmed_findings_and_fails_closed() -> io::Result<()> {
+    let mut f = Fixture::new();
+    f.config.detect_pua = true;
+    f.config.objects.heuristic_scan_precedence = false;
+    f.config.objects.alert_exceeds_max = true;
+    f.config.objects.max_files = 1;
+    let receipt = b"warehouse receipt";
+    let review = b"ordinary review note";
+    let ignored = b"OggS harmless notes";
+    f.write("receipt.hdb", rule(receipt, "Receipt"));
+    f.write(
+        "review.ndb",
+        "PUA.Local.Review:0:*:6f7264696e61727920726576696577206e6f7465\n",
+    );
+    let mut db = Generation::load(&f.config)?;
+    let archive = zip::zip(&[("note.txt", b"harmless note")], false, false, false)?;
+    assert!(
+        matches!(db.scan_checked(review.as_slice(), || Ok(()))?, ScanResult::Found(hit) if hit.name == "PUA.Local.Review.UNOFFICIAL")
+    );
+    assert!(matches!(
+        db.scan_checked(ignored.as_slice(), || Ok(()))?,
+        ScanResult::Skipped
+    ));
+    assert!(
+        matches!(db.scan_checked(archive.as_slice(), || Ok(()))?, ScanResult::Found(hit) if hit.name == Limit::MaxFiles.signature())
+    );
+
+    // Simulate the stricter archive publication policy without using an official fixture.
+    db.has_archive = true;
+    for bytes in [
+        review.as_slice(),
+        ignored.as_slice(),
+        archive.as_slice(),
+        b"unmatched text",
+    ] {
+        assert!(matches!(
+            db.scan_checked(bytes, || Ok(()))?,
+            ScanResult::Incomplete
+        ));
+    }
+    assert!(
+        matches!(db.scan_checked(receipt.as_slice(), || Ok(()))?, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL")
+    );
+    assert!(matches!(
+        db.scan_checked(b"tiny".as_slice(), || Ok(()))?,
+        ScanResult::Skipped
+    ));
+    assert_eq!(
+        qualified_finding(&db, receipt)?.as_deref(),
+        Some("Receipt.UNOFFICIAL")
+    );
+    assert_eq!(qualified_finding(&db, b"unmatched text")?, None);
+    assert!(qualified_finding(&db, ignored).is_err());
+    assert!(qualified_finding(&db, b"tiny").is_err());
+
+    f.config.objects.alert_exceeds_max = false;
+    let mut db = Generation::load(&f.config)?;
+    db.has_archive = true;
+    assert!(qualified_finding(&db, archive.as_slice()).is_err());
+    Ok(())
+}
+
 #[test]
 fn active_generation_selects_normalized_text_views() {
     let f = Fixture::new();
@@ -559,7 +656,7 @@ fn verified_archives_coexist_with_local_sources() {
     let bytes = MIXED_BYTES;
     let mut unlisted = oversized.clone();
     unlisted[0] = b'W';
-    let mut db = Generation::load(&f.config).unwrap();
+    let db = Generation::load(&f.config).unwrap();
     assert!(matches!(
         db.scan_checked(oversized.as_slice(), || Ok(())).unwrap(),
         ScanResult::Skipped
@@ -624,21 +721,14 @@ fn verified_archives_coexist_with_local_sources() {
             .unwrap(),
         Some("MixedLogical.UNOFFICIAL")
     );
-    assert!(matches!(
-        db.scan_checked(logical_control, || Ok(())).unwrap(),
-        ScanResult::Incomplete
-    ));
-    assert!(db.scan(bytes).unwrap().is_none());
-    // Qualify traversal with this attached generation without changing the production CVD gate.
-    // This override is confined to the ignored test; misses still remain incomplete.
-    db.partial_only = false;
-    db.needs_hashes = db.has_hash_rules;
+    assert!(db.has_archive);
+    assert!(db.needs_hashes);
+    assert_eq!(
+        qualified_finding(&db, logical_control).unwrap().as_deref(),
+        Some("MixedLogical.UNOFFICIAL")
+    );
     for (case, (payload, expected)) in mixed_logical_cases().into_iter().enumerate() {
-        let actual = match db.scan_checked(payload.as_slice(), || Ok(())).unwrap() {
-            ScanResult::Found(hit) => Some(hit.name),
-            ScanResult::Incomplete => None,
-            ScanResult::Skipped => panic!("logical fixture {case} was skipped"),
-        };
+        let actual = qualified_finding(&db, payload.as_slice()).unwrap();
         assert_eq!(actual.as_deref(), expected, "logical fixture {case}");
     }
     let mail = concat!(
@@ -646,10 +736,10 @@ fn verified_archives_coexist_with_local_sources() {
         "MIME-Version: 1.0\nContent-Type: text/html; charset=us-ascii\n\n",
         "<html><a href=\"https://receipt.example.net/\">https://accounts.example.com/</a></html>\n"
     );
-    assert!(matches!(
-        db.scan_checked(mail.as_bytes(), || Ok(())).unwrap(),
-        ScanResult::Found(hit) if hit.name == "Heuristics.Phishing.Email.SpoofedDomain"
-    ));
+    assert_eq!(
+        qualified_finding(&db, mail.as_bytes()).unwrap().as_deref(),
+        Some("Heuristics.Phishing.Email.SpoofedDomain")
+    );
     let mut cryptff = b"\xb6\xb9\xac\xae\xfe\xff\xff\xff\0\0\0\0\0\0\0\0".to_vec();
     cryptff.extend(bytes.iter().map(|byte| !byte));
     assert!(matches!(
@@ -658,14 +748,10 @@ fn verified_archives_coexist_with_local_sources() {
     ));
     for escaped in [false, true] {
         let pdf = catalog_pdf(escaped);
-        let result = db.scan_checked(pdf.as_bytes(), || Ok(())).unwrap();
-        if escaped {
-            assert!(
-                matches!(result, ScanResult::Found(hit) if hit.name == "Heuristics.PDF.ObfuscatedNameObject")
-            );
-        } else {
-            assert!(matches!(result, ScanResult::Incomplete));
-        }
+        assert_eq!(
+            qualified_finding(&db, pdf.as_bytes()).unwrap().as_deref(),
+            escaped.then_some("Heuristics.PDF.ObfuscatedNameObject")
+        );
     }
     drop(db);
     f.config.bytecode = false;
@@ -811,20 +897,10 @@ fn stock_verified_archive_heuristic_precedence() -> io::Result<()> {
         f.config.bytecode = bytecode;
         f.config.objects.heuristic_alerts = alerts;
         f.config.objects.heuristic_scan_precedence = immediate;
-        let mut db = Generation::load(&f.config)?;
-        assert!(matches!(
-            db.scan_checked(escaped.as_bytes(), || Ok(()))?,
-            ScanResult::Incomplete
-        ));
-        // Qualify the matcher pipeline without enabling production scans of the official feed.
-        db.partial_only = false;
-        db.needs_hashes = db.has_hash_rules;
+        let db = Generation::load(&f.config)?;
+        assert!(db.has_archive);
         for (label, payload, expected) in cases {
-            let actual = match db.scan_checked(payload, || Ok(()))? {
-                ScanResult::Found(hit) => Some(hit.name),
-                ScanResult::Incomplete => None,
-                ScanResult::Skipped => panic!("heuristic control {label} skipped"),
-            };
+            let actual = qualified_finding(&db, payload)?;
             assert_eq!(actual.as_deref(), expected, "Barnacle {label}: {options}");
         }
     }
@@ -868,21 +944,11 @@ fn compare_verified_controls(
             );
         }
     }
-    let mut db = Generation::load(&f.config)?;
+    let db = Generation::load(&f.config)?;
     assert_eq!(db.version(), version);
-    assert!(matches!(
-        db.scan_checked(cases[0].0, || Ok(()))?,
-        ScanResult::Incomplete
-    ));
-    // Qualify the loaded matcher without enabling production scans of the official feed.
-    db.partial_only = false;
-    db.needs_hashes = db.has_hash_rules;
+    assert!(db.has_archive);
     for (payload, expected) in cases {
-        let actual = match db.scan_checked(*payload, || Ok(()))? {
-            ScanResult::Found(hit) => Some(hit.name),
-            ScanResult::Incomplete => None,
-            ScanResult::Skipped => panic!("verified control skipped"),
-        };
+        let actual = qualified_finding(&db, payload)?;
         assert_eq!(actual.as_deref(), *expected, "Barnacle {version}");
     }
     Ok(())

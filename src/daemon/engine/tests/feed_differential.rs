@@ -145,19 +145,29 @@ impl Summary {
 fn qualified_scan(db: &Generation, bytes: &[u8]) -> (Outcome, Outcome, qualification::Counts) {
     qualification::take();
     let mut internal = None;
+    let mut expected_report = None;
     let result = db.scan_checked_observed(
         bytes,
         || Ok(()),
-        |verdict| {
-            internal = Some(match verdict {
+        |result| {
+            internal = Some(match &result.verdict {
                 Verdict::Found(name) => Outcome::Found(name.clone()),
                 Verdict::Miss => Outcome::Miss,
                 Verdict::Incomplete | Verdict::Handlers { .. } => Outcome::Incomplete,
                 Verdict::Skipped => Outcome::Skipped,
             });
+            expected_report = Some(match &result.verdict {
+                Verdict::Found(name) if !result.deferred_finding && !result.limit_reached => {
+                    Outcome::Found(name.clone())
+                }
+                _ => Outcome::Incomplete,
+            });
         },
     );
     let reported = reported(result);
+    if let Some(expected) = expected_report {
+        assert_eq!(reported, expected, "official production coverage policy");
+    }
     let internal = internal.unwrap_or_else(|| match &reported {
         Outcome::Found(name) => Outcome::Found(name.clone()),
         Outcome::Skipped => Outcome::Skipped,
@@ -195,26 +205,13 @@ fn signed_feed_differential() -> io::Result<()> {
                 .map(|case| stock_outcome(&socket, &case.bytes))
                 .collect::<Vec<_>>()
         };
-        let mut db = Generation::load(&f.config)?;
+        let db = Generation::load(&f.config)?;
         assert_eq!(db.version(), version);
-        assert!(db.partial_only);
+        assert!(db.has_archive);
         qualification::take_distinct();
-        let gated = cases
-            .iter()
-            .map(|case| reported(db.scan_checked(case.bytes.as_slice(), || Ok(()))))
-            .collect::<Vec<_>>();
-        assert!(gated.iter().all(|outcome| *outcome == Outcome::Incomplete));
-        assert_eq!(
-            qualification::take_distinct(),
-            qualification::DistinctCounts::default()
-        );
-
-        // Exercise the actual matcher with the verified signed feed in this test only.
-        db.partial_only = false;
-        db.needs_hashes = db.has_hash_rules;
         let mut summary = Summary::default();
         let mut exercised = qualification::Counts::default();
-        for ((case, stock), gated) in cases.iter().zip(stock_outcomes).zip(gated) {
+        for (case, stock) in cases.iter().zip(stock_outcomes) {
             let (reported, internal, counts) = qualified_scan(&db, case.bytes.as_slice());
             exercised.logical += counts.logical;
             exercised.pdf_pre += counts.pdf_pre;
@@ -224,7 +221,7 @@ fn signed_feed_differential() -> io::Result<()> {
             exercised.pe_all += counts.pe_all;
             exercised.pe_unpacker += counts.pe_unpacker;
             println!(
-                "{version}\t{}\t{} bytes\tstock={stock:?}\tgated={gated:?}\treported={reported:?}\tinternal={internal:?}\tinvocations={counts:?}",
+                "{version}\t{}\t{} bytes\tstock={stock:?}\treported={reported:?}\tinternal={internal:?}\tinvocations={counts:?}",
                 case.name,
                 case.bytes.len(),
             );
@@ -267,20 +264,12 @@ fn signed_feed_differential() -> io::Result<()> {
             let (_daemon, socket) = start_verified_stock(&f, &options, version)?;
             stock_outcome(&socket, pdf.bytes.as_slice())
         };
-        let mut db = Generation::load(&f.config)?;
-        assert!(db.partial_only);
+        let db = Generation::load(&f.config)?;
+        assert!(db.has_archive);
         qualification::take_distinct();
-        let gated = reported(db.scan_checked(pdf.bytes.as_slice(), || Ok(())));
-        assert_eq!(gated, Outcome::Incomplete);
-        assert_eq!(
-            qualification::take_distinct(),
-            qualification::DistinctCounts::default()
-        );
-        db.partial_only = false;
-        db.needs_hashes = db.has_hash_rules;
         let (reported, internal, counts) = qualified_scan(&db, pdf.bytes.as_slice());
         println!(
-            "{version}\tpdf diagnostic Bytecode=no\tstock={stock:?}\tgated={gated:?}\treported={reported:?}\tinternal={internal:?}\tinvocations={counts:?}"
+            "{version}\tpdf diagnostic Bytecode=no\tstock={stock:?}\treported={reported:?}\tinternal={internal:?}\tinvocations={counts:?}"
         );
         diagnostic.record(&stock, &internal);
         assert_eq!(

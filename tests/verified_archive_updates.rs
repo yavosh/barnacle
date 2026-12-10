@@ -2,13 +2,13 @@
 #[path = "../examples/compat_oracle/daemon.rs"]
 mod daemon;
 
-use flate2::read::GzDecoder;
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use md5::{Digest, Md5};
 use sha2::Sha256;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,6 +17,19 @@ const BEFORE: &[u8] = b"Quarterly stationery receipt A";
 const AFTER: &[u8] = b"Quarterly stationery receipt B";
 const LIMIT: &str = "stream: Heuristics.Limits.Exceeded.MaxScanSize FOUND\0";
 const VERSION: &str = "ClamAV 1.4.3/28187/Wed Nov 18 06:28:39 2026\0";
+const PINNED_ARCHIVES: [(&str, u64, &str); 3] = [
+    (
+        "daily.cvd",
+        23_450_852,
+        "423f7774182bfbc82b50c7796c68a93f8b1817ef7ebbc88d7def444bc2c8f35b",
+    ),
+    (
+        "main.cvd",
+        89_072_577,
+        "0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365",
+    ),
+    barnacle::bytecode::PINNED_ARCHIVE,
+];
 
 fn copy_verified(source: &Path, dest: &Path, length: u64, expected: &str) -> io::Result<()> {
     let mut input = File::open(source)?.take(length + 1);
@@ -212,20 +225,7 @@ fn compare(
     for dir in [&cvd, &replacement, &broken] {
         fs::create_dir(dir)?;
     }
-    let pinned = [
-        (
-            "daily.cvd",
-            23_450_852,
-            "423f7774182bfbc82b50c7796c68a93f8b1817ef7ebbc88d7def444bc2c8f35b",
-        ),
-        (
-            "main.cvd",
-            89_072_577,
-            "0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365",
-        ),
-        barnacle::bytecode::PINNED_ARCHIVE,
-    ];
-    for (cvd_name, length, digest) in pinned {
+    for (cvd_name, length, digest) in PINNED_ARCHIVES {
         let stem = cvd_name.strip_suffix(".cvd").unwrap();
         let source = cvd.join(cvd_name);
         copy_verified(&snapshot.join(cvd_name), &source, length, digest)?;
@@ -344,6 +344,324 @@ fn stock_daemon() -> io::Result<&'static Path> {
     assert!(package.status.success());
     assert_eq!(package.stdout, b"1.4.3+dfsg-1");
     Ok(Path::new("/usr/sbin/clamd"))
+}
+
+fn verified_control_generations(
+    root: &Path,
+) -> io::Result<[(&'static str, PathBuf, &'static str); 2]> {
+    let snapshot = std::env::var_os("BARNACLE_CVD_DIR")
+        .ok_or_else(|| io::Error::other("set BARNACLE_CVD_DIR"))?;
+    let later = std::env::var_os("BARNACLE_LATER_DAILY_CVD")
+        .ok_or_else(|| io::Error::other("set BARNACLE_LATER_DAILY_CVD"))?;
+    let original = root.join("original");
+    fs::create_dir(&original)?;
+    for (name, length, digest) in PINNED_ARCHIVES {
+        copy_verified(
+            &Path::new(&snapshot).join(name),
+            &original.join(name),
+            length,
+            digest,
+        )?;
+    }
+    let later_daily = root.join("later.cvd");
+    copy_verified(
+        Path::new(&later),
+        &later_daily,
+        23_445_922,
+        "10cace362f256252e103cf9f32ad2733fb6bdd8aaaa5ea3ae8d9a341c8a771a8",
+    )?;
+    let generations = [
+        (
+            "original",
+            root.join("original-db"),
+            original.join("daily.cvd"),
+            VERSION,
+        ),
+        (
+            "later",
+            root.join("later-db"),
+            later_daily,
+            "ClamAV 1.4.3/28197/Mon Nov 30 06:27:54 2026\0",
+        ),
+    ];
+    for (_, db, daily, _) in &generations {
+        fs::create_dir(db)?;
+        symlink(daily, db.join("daily.cvd"))?;
+        for name in ["main.cvd", "bytecode.cvd"] {
+            symlink(original.join(name), db.join(name))?;
+        }
+    }
+    Ok(generations.map(|(generation, db, _, version)| (generation, db, version)))
+}
+
+// Run the complete matrix before reporting expected-reply mismatches.
+fn record_mismatch(mismatches: &mut Vec<String>, context: &str, expected: &str, actual: &str) {
+    if actual != expected {
+        mismatches.push(format!(
+            "{context}: expected {expected:?}, observed {actual:?}"
+        ));
+    }
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+fn verified_archive_root_limits_match_stock() -> io::Result<()> {
+    let stock = stock_daemon()?;
+    let candidate = Path::new(env!("CARGO_BIN_EXE_barnacle"));
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let root = root.path();
+
+    // Ordinary text controls immediately below, at, and above each configured boundary.
+    const ROOT_LIMIT: usize = 32;
+    const STREAM_LIMIT: usize = 64;
+    const RECEIPT: &str = "RootLimit.Receipt.UNOFFICIAL FOUND";
+    const STREAM_ERROR: &str = "INSTREAM size limit exceeded. ERROR\0";
+    let mut cases = Vec::new();
+    let mut rules = String::new();
+    for size in [
+        5,
+        ROOT_LIMIT - 1,
+        ROOT_LIMIT,
+        ROOT_LIMIT + 1,
+        STREAM_LIMIT - 1,
+        STREAM_LIMIT,
+        STREAM_LIMIT + 1,
+    ] {
+        let bytes = if size == 5 {
+            b"notes".to_vec()
+        } else {
+            let mut receipt = b"Office stationery receipt".to_vec();
+            receipt.resize(size, b' ');
+            receipt
+        };
+        let digest: String = Md5::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        rules.push_str(&format!("{digest}:{size}:RootLimit.Receipt\n"));
+        let path = root.join(format!("receipt-{size}.txt"));
+        fs::write(&path, &bytes)?;
+        cases.push((path, bytes));
+    }
+
+    let mut mismatches = Vec::new();
+    let mut pairs = 0;
+    for (generation, db, version) in verified_control_generations(root)? {
+        fs::write(db.join("receipt.hdb"), &rules)?;
+        for (limit, max_file, max_scan) in [
+            ("MaxFileSize", ROOT_LIMIT, ROOT_LIMIT * 4),
+            ("MaxScanSize", ROOT_LIMIT * 4, ROOT_LIMIT),
+        ] {
+            for alert in [false, true] {
+                let run = |executable: &Path, label: &str| -> io::Result<Vec<(String, String)>> {
+                    let stem = format!("{generation}-{limit}-{alert}-{label}");
+                    let config = root.join(format!("{stem}.conf"));
+                    let socket = root.join(format!("{stem}.sock"));
+                    fs::write(
+                        &config,
+                        format!(
+                            "Foreground yes\nDisableCache yes\nSelfCheck 0\nDetectPUA no\n\
+                             Bytecode yes\nBytecodeUnsigned no\nBytecodeMode ForceInterpreter\n\
+                             DatabaseDirectory {}\nLocalSocket {}\nTemporaryDirectory {}\n\
+                             MaxFileSize {max_file}\nMaxScanSize {max_scan}\nStreamMaxLength {STREAM_LIMIT}\n\
+                             AlertExceedsMax {}\n",
+                            db.display(),
+                            socket.display(),
+                            root.display(),
+                            if alert { "yes" } else { "no" },
+                        ),
+                    )?;
+                    let _daemon = daemon::Daemon::start(executable, &config, &socket)?;
+                    assert_eq!(daemon::unix_request(&socket, b"zVERSION\0")?, version);
+                    cases
+                        .iter()
+                        .map(|(path, bytes)| {
+                            Ok((
+                                daemon::unix_request(
+                                    &socket,
+                                    format!("zSCAN {}\0", path.display()).as_bytes(),
+                                )?,
+                                scan(&socket, bytes)?,
+                            ))
+                        })
+                        .collect()
+                };
+                // Run each daemon separately under the same options and with the same inputs.
+                let reference = run(stock, "stock")?;
+                let actual = run(candidate, "barnacle")?;
+                for (((path, bytes), (stock_path, stock_stream)), (actual_path, actual_stream)) in
+                    cases.iter().zip(reference).zip(actual)
+                {
+                    let size = bytes.len();
+                    let expected = if size <= 5 || (size > ROOT_LIMIT && !alert) {
+                        "OK".to_owned()
+                    } else if size <= ROOT_LIMIT {
+                        RECEIPT.to_owned()
+                    } else {
+                        format!("Heuristics.Limits.Exceeded.{limit} FOUND")
+                    };
+                    let context = format!("{generation} {limit} alert={alert} size={size}");
+                    let expected_path = format!("{}: {expected}\0", path.display());
+                    let expected_stream = if size > STREAM_LIMIT {
+                        STREAM_ERROR.to_owned()
+                    } else {
+                        format!("stream: {expected}\0")
+                    };
+                    println!(
+                        "{context}: SCAN stock={stock_path:?} Barnacle={actual_path:?}; INSTREAM stock={stock_stream:?} Barnacle={actual_stream:?}"
+                    );
+                    for (mode, expected, reference, candidate) in [
+                        ("SCAN", expected_path, stock_path, actual_path),
+                        ("INSTREAM", expected_stream, stock_stream, actual_stream),
+                    ] {
+                        record_mismatch(
+                            &mut mismatches,
+                            &format!("stock {mode} {context}"),
+                            &expected,
+                            &reference,
+                        );
+                        record_mismatch(
+                            &mut mismatches,
+                            &format!("Barnacle {mode} {context}"),
+                            &expected,
+                            &candidate,
+                        );
+                        pairs += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "Root limit matrix: {pairs} paired observations, {} reply mismatches",
+        mismatches.len()
+    );
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd 1.4.3+dfsg-1, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+fn verified_archive_local_rules_match_stock() -> io::Result<()> {
+    let stock = stock_daemon()?;
+    let candidate = Path::new(env!("CARGO_BIN_EXE_barnacle"));
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let root = root.path();
+    // Only the public, harmless antivirus test string and ordinary office notes.
+    const EICAR: &[u8; 68] =
+        br"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+    const COMPETING: &[u8] = b"Office stationery receipt for February";
+    const WILDCARD: &[u8] = b"Office inventory receipt for March";
+    const WRONG_SIZE: &[u8] = b"Office stationery receipt for April";
+    const PRIMARY: &str = "stream: Eicar-Test-Signature FOUND\0";
+    const SECONDARY: &str = "stream: Eicar-Signature FOUND\0";
+    const MISS: &str = "stream: OK\0";
+    const INCOMPLETE: &str = "stream: Incomplete scan: unsupported detection coverage. ERROR\0";
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    gzip.write_all(EICAR)?;
+    let gzip = gzip.finish()?;
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let competing_hash = hex(&Sha256::digest(COMPETING));
+    let wildcard_hash = hex(&Sha256::digest(WILDCARD));
+    let wrong_size_hash = hex(&Sha256::digest(WRONG_SIZE));
+    let rules = format!(
+        "{competing_hash}:*:Office.Receipt.CompetingWildcard:73\n{competing_hash}:{}:Office.Receipt.Exact\n\
+         {wildcard_hash}:*:Office.Receipt.Wildcard:73\n{wrong_size_hash}:{}:Office.Receipt.WrongSize\n",
+        COMPETING.len(),
+        WRONG_SIZE.len() + 1,
+    );
+    let fp = format!("{}:{}:TestFile\n", hex(&Md5::digest(EICAR)), EICAR.len());
+    let sfp = format!("{}:{}:TestFile\n", hex(&Sha256::digest(EICAR)), EICAR.len());
+    let mut mismatches = Vec::new();
+    let mut pairs = 0;
+    for (generation, db, version) in verified_control_generations(root)? {
+        fs::write(db.join("receipt.hsb"), &rules)?;
+        for (profile, extra, stock_eicar, candidate_eicar) in [
+            ("baseline", None, PRIMARY, PRIMARY),
+            ("md5", Some(("test.fp", fp.as_bytes())), MISS, INCOMPLETE),
+            (
+                "sha256",
+                Some(("test.sfp", sfp.as_bytes())),
+                MISS,
+                INCOMPLETE,
+            ),
+            (
+                "ignore",
+                Some(("test.ign2", b"Eicar-Test-Signature\n".as_slice())),
+                SECONDARY,
+                SECONDARY,
+            ),
+        ] {
+            if let Some((name, data)) = extra {
+                fs::write(db.join(name), data)?;
+            }
+            const EXACT_HIT: &str = "stream: Office.Receipt.Exact.UNOFFICIAL FOUND\0";
+            const WILDCARD_HIT: &str = "stream: Office.Receipt.Wildcard.UNOFFICIAL FOUND\0";
+            let cases = [
+                ("EICAR raw", EICAR.as_slice(), stock_eicar, candidate_eicar),
+                ("EICAR gzip", gzip.as_slice(), stock_eicar, candidate_eicar),
+                ("exact winner", COMPETING, EXACT_HIT, EXACT_HIT),
+                ("wildcard alone", WILDCARD, WILDCARD_HIT, WILDCARD_HIT),
+                ("wrong size", WRONG_SIZE, MISS, INCOMPLETE),
+            ];
+            let run = |executable: &Path, label: &str| -> io::Result<Vec<String>> {
+                let stem = format!("{generation}-{profile}-{label}");
+                let config = root.join(format!("{stem}.conf"));
+                let socket = root.join(format!("{stem}.sock"));
+                fs::write(
+                    &config,
+                    format!(
+                        "Foreground yes\nDisableCache yes\nSelfCheck 0\nDetectPUA no\n\
+                         Bytecode yes\nBytecodeUnsigned no\nBytecodeMode ForceInterpreter\nBytecodeTimeout 10000\n\
+                         DatabaseDirectory {}\nLocalSocket {}\nTemporaryDirectory {}\n",
+                        db.display(),
+                        socket.display(),
+                        root.display(),
+                    ),
+                )?;
+                let _daemon = daemon::Daemon::start(executable, &config, &socket)?;
+                assert_eq!(daemon::unix_request(&socket, b"zVERSION\0")?, version);
+                cases
+                    .iter()
+                    .map(|(_, bytes, _, _)| scan(&socket, bytes))
+                    .collect()
+            };
+            let reference = run(stock, "stock")?;
+            let actual = run(candidate, "barnacle")?;
+            for (((label, _, expected_stock, expected_candidate), stock_reply), actual_reply) in
+                cases.iter().zip(reference).zip(actual)
+            {
+                let context = format!("{generation} {profile} {label}");
+                println!("{context}: stock={stock_reply:?} Barnacle={actual_reply:?}");
+                record_mismatch(
+                    &mut mismatches,
+                    &format!("stock {context}"),
+                    expected_stock,
+                    &stock_reply,
+                );
+                record_mismatch(
+                    &mut mismatches,
+                    &format!("Barnacle {context}"),
+                    expected_candidate,
+                    &actual_reply,
+                );
+                pairs += 1;
+            }
+            if let Some((name, _)) = extra {
+                fs::remove_file(db.join(name))?;
+            }
+        }
+    }
+    println!(
+        "Local rules matrix: {pairs} paired observations, {} reply mismatches",
+        mismatches.len()
+    );
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    Ok(())
 }
 
 #[test]

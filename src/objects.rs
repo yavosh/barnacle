@@ -606,9 +606,39 @@ pub fn scan_with_file_magic(
     temporary_directory: &Path,
     rules: ScanRules<'_>,
     file_magic: Option<&FileMagic>,
+    matcher: impl FnMut(Object<'_>, &mut dyn FnMut() -> io::Result<()>) -> io::Result<Verdict>,
+    check: impl FnMut() -> io::Result<()>,
+) -> io::Result<Verdict> {
+    scan_with_file_magic_result(
+        bytes,
+        options,
+        temporary_directory,
+        rules,
+        file_magic,
+        matcher,
+        check,
+    )
+    .map(|result| result.verdict)
+}
+
+/// Preserve the source of a finding for the caller's coverage policy.
+pub struct TraversalResult {
+    pub verdict: Verdict,
+    /// The finding was chosen by deferred heuristic, PUA, or limit finalization.
+    pub deferred_finding: bool,
+    /// A traversal limit prevented visiting an object or completing a stage.
+    pub limit_reached: bool,
+}
+
+pub fn scan_with_file_magic_result(
+    bytes: &[u8],
+    options: &Options,
+    temporary_directory: &Path,
+    rules: ScanRules<'_>,
+    file_magic: Option<&FileMagic>,
     mut matcher: impl FnMut(Object<'_>, &mut dyn FnMut() -> io::Result<()>) -> io::Result<Verdict>,
     mut check: impl FnMut() -> io::Result<()>,
-) -> io::Result<Verdict> {
+) -> io::Result<TraversalResult> {
     let mut walk = Traversal {
         options,
         early_raw: rules.early_raw,
@@ -638,19 +668,30 @@ pub fn scan_with_file_magic(
         check: &mut check,
     };
     walk.visit(bytes, InputKind::File, None, false)?;
-    Ok(walk.stopped.unwrap_or_else(|| {
-        match (
-            walk.deferred_heuristic,
-            walk.first_limit
-                .filter(|(_, allowed)| options.alert_exceeds_max && !allowed),
-        ) {
-            // Pinned daemons can select either name among distinct deferred alerts.
-            (Some(_), Some(_)) => Verdict::Incomplete,
-            (Some(alert), None) => alert,
-            (None, Some((limit, _))) => Verdict::Found(limit.signature()),
-            (None, None) => Verdict::Miss,
-        }
-    }))
+    let limit_reached = walk.first_limit.is_some();
+    if let Some(verdict) = walk.stopped {
+        return Ok(TraversalResult {
+            verdict,
+            deferred_finding: false,
+            limit_reached,
+        });
+    }
+    let verdict = match (
+        walk.deferred_heuristic,
+        walk.first_limit
+            .filter(|(_, allowed)| options.alert_exceeds_max && !allowed),
+    ) {
+        // Pinned daemons can select either name among distinct deferred alerts.
+        (Some(_), Some(_)) => Verdict::Incomplete,
+        (Some(alert), None) => alert,
+        (None, Some((limit, _))) => Verdict::Found(limit.signature()),
+        (None, None) => Verdict::Miss,
+    };
+    Ok(TraversalResult {
+        deferred_finding: matches!(verdict, Verdict::Found(_)),
+        limit_reached,
+        verdict,
+    })
 }
 
 enum MatchFlow {
