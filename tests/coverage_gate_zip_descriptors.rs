@@ -10,7 +10,9 @@ use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use zip_descriptors::{NOTE, receipt_archive, streaming_word_package, with_attachment};
+use zip_descriptors::{
+    NOTE, receipt_archive, receipt_archive_without_marker, streaming_word_package, with_attachment,
+};
 
 const CHILD: &str = "stream: CoverageGate.ZipDescriptor.Child.UNOFFICIAL FOUND\0";
 const HEADER: &str = "stream: CoverageGate.ZipDescriptor.Header.UNOFFICIAL FOUND\0";
@@ -38,6 +40,7 @@ fn verified_archive_zip_descriptors_follow_raw_and_directory_paths() -> io::Resu
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")?;
     let streamed = receipt_archive(true)?;
+    let without_marker = receipt_archive_without_marker()?;
     let raw_streamed = with_attachment(&streamed);
     let raw_regular = with_attachment(&receipt_archive(false)?);
     let word = streaming_word_package()?;
@@ -71,6 +74,12 @@ fn verified_archive_zip_descriptors_follow_raw_and_directory_paths() -> io::Resu
             "ScanHTML no\n",
             &[
                 ("descriptor ZIP", &streamed, CHILD, CHILD),
+                (
+                    "descriptor ZIP without marker",
+                    &without_marker,
+                    CHILD,
+                    CHILD,
+                ),
                 ("raw descriptor", &raw_streamed, MISS, INCOMPLETE),
                 ("raw regular header", &raw_regular, CHILD, CHILD),
             ],
@@ -103,6 +112,6 @@ fn verified_archive_zip_descriptors_follow_raw_and_directory_paths() -> io::Resu
             &[("raw descriptor", &raw_streamed, RECURSION, INCOMPLETE)],
         )?;
     }
-    assert_eq!(count, 18);
+    assert_eq!(count, 20);
     Ok(())
 }

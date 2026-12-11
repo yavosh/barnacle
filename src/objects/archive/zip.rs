@@ -1,7 +1,7 @@
 use super::{ChildSink, Handling, decoded};
 use crate::objects::{Snapshot, Stage, StageOutcome, ZipMetadataHeader};
 use deflate64::InflaterManaged;
-use flate2::read::DeflateDecoder;
+use flate2::{Crc, read::DeflateDecoder};
 use std::io::{self, Cursor, Read, Write};
 
 #[cfg(test)]
@@ -10,6 +10,7 @@ mod codec_tests;
 const LOCAL: &[u8; 4] = b"PK\x03\x04";
 const CENTRAL: &[u8; 4] = b"PK\x01\x02";
 const END: &[u8; 4] = b"PK\x05\x06";
+const DESCRIPTOR: &[u8; 4] = b"PK\x07\x08";
 const DEFLATE64_BLOCK_SIZE: usize = 8192;
 
 fn u16_at(data: &[u8], at: usize) -> u16 {
@@ -20,6 +21,38 @@ fn u32_at(data: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(data[at..at + 4].try_into().unwrap())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ChecksumFields {
+    flags: u16,
+    method: u16,
+    crc: u32,
+}
+
+#[derive(Clone, Copy)]
+struct CentralRecord {
+    key: (u32, (u32, u32)),
+    checksum: Option<ChecksumFields>,
+}
+
+fn plain_member_flags(flags: u16, method: u16) -> bool {
+    // ZIP APPNOTE 4.4.4 permits bits 1 and 2 as options for DEFLATE and Deflate64.
+    let compression_options = if matches!(method, 8 | 9) { 0x0006 } else { 0 };
+    flags & !(8 | 0x0800 | compression_options) == 0 // Descriptor and UTF-8.
+}
+
+fn classic_extra_fields(mut bytes: &[u8]) -> bool {
+    while let Some((head, rest)) = bytes.split_at_checked(4) {
+        if u16_at(head, 0) == 1 {
+            return false;
+        }
+        let Some(next) = rest.get(usize::from(u16_at(head, 2))..) else {
+            return false;
+        };
+        bytes = next;
+    }
+    bytes.is_empty()
+}
+
 struct Entry<'a> {
     method: u16,
     flags: u16,
@@ -27,40 +60,73 @@ struct Entry<'a> {
     compressed: &'a [u8],
     expanded_len: u32,
     consumed: usize,
+    expected_crc: Option<u32>,
 }
 
 impl<'a> Entry<'a> {
-    fn parse(bytes: &'a [u8], sizes: (u32, u32)) -> Option<Self> {
+    fn parse(bytes: &'a [u8], central: Option<CentralRecord>) -> Option<Self> {
         let (head, rest) = bytes.split_at_checked(30)?;
         if &head[..4] != LOCAL {
             return None;
         }
         let flags = u16_at(head, 6);
+        let method = u16_at(head, 8);
+        let local_crc = u32_at(head, 14);
+        let local_sizes = (u32_at(head, 18), u32_at(head, 22));
         let (compressed_len, expanded_len) = if flags & 8 != 0 {
-            sizes
+            central.map_or((0, 0), |record| record.key.1)
         } else {
-            (u32_at(head, 18), u32_at(head, 22))
+            local_sizes
         };
         if compressed_len == u32::MAX || expanded_len == u32::MAX {
             return None;
         }
         let (name, rest) = rest.split_at_checked(usize::from(u16_at(head, 26)))?;
-        let data = rest.get(usize::from(u16_at(head, 28))..)?;
+        let (extra, data) = rest.split_at_checked(usize::from(u16_at(head, 28)))?;
         let (compressed, rest) = data.split_at_checked(compressed_len as usize)?;
-        let rest = if flags & 8 != 0 {
-            let descriptor = rest.strip_prefix(b"PK\x07\x08").unwrap_or(rest);
-            descriptor.get(12..)?
+        let (rest, expected_crc) = if flags & 8 != 0 {
+            let descriptor = rest.strip_prefix(DESCRIPTOR).unwrap_or(rest);
+            let (fields, next) = descriptor.split_at_checked(12)?;
+            let expected_crc = central.and_then(|record| {
+                let expected = record.checksum?;
+                // A classic descriptor's end must be identifiable without guessing its width.
+                (expected.flags == flags
+                    && expected.method == method
+                    && expected.crc != u32::from_le_bytes(*DESCRIPTOR)
+                    && (local_crc == 0 || local_crc == expected.crc)
+                    && (local_sizes.0 == 0 || local_sizes.0 == compressed_len)
+                    && (local_sizes.1 == 0 || local_sizes.1 == expanded_len)
+                    && u32_at(fields, 0) == expected.crc
+                    && u32_at(fields, 4) == compressed_len
+                    && u32_at(fields, 8) == expanded_len
+                    && classic_extra_fields(extra)
+                    && (next.is_empty() || next.starts_with(LOCAL)))
+                .then_some(expected.crc)
+            });
+            (next, expected_crc)
         } else {
-            rest
+            let expected_crc = match central {
+                None => Some(local_crc),
+                Some(record) => (record.key.1 == local_sizes
+                    && record.checksum
+                        == Some(ChecksumFields {
+                            flags,
+                            method,
+                            crc: local_crc,
+                        }))
+                .then_some(local_crc),
+            };
+            (rest, expected_crc)
         };
         Some(Self {
-            method: u16_at(head, 8),
+            method,
             flags,
             // The reference supplies the last filename component to its child scanner.
             name: name.rsplit(|&b| b == b'/' || b == b'\\').next()?,
             compressed,
             expanded_len,
             consumed: bytes.len() - rest.len(),
+            expected_crc: expected_crc.filter(|_| plain_member_flags(flags, method)),
         })
     }
 
@@ -113,7 +179,7 @@ impl<'a> Entry<'a> {
             return Ok(Handling::Complete);
         }
         if self.compressed.is_empty() {
-            *complete_size = (self.method == 0).then_some(0);
+            *complete_size = (self.method == 0 && self.expected_crc == Some(0)).then_some(0);
             return Ok(Handling::Complete);
         }
         let max_file_size = sink.max_file_size();
@@ -123,8 +189,8 @@ impl<'a> Entry<'a> {
                 // clips this span at MaxFileSize before checking the scan budget.
                 let stored_len = self.compressed.len() as u64;
                 let len = stored_len.min(max_file_size);
-                *complete_size = (len == stored_len).then_some(len);
                 if len <= 5 {
+                    *complete_size = self.verified_stored_size(len, sink)?;
                     return Ok(Handling::Complete);
                 }
                 if track_unpack && sink.child_limit().is_some() {
@@ -137,13 +203,14 @@ impl<'a> Entry<'a> {
                     return Ok(Handling::Complete);
                 }
                 let bytes = &self.compressed[..len as usize];
-                Ok(
-                    if sink.skip_declared_size(len) || sink.child_bytes(bytes, Some(self.name))? {
-                        Handling::Stopped
-                    } else {
-                        Handling::Complete
-                    },
-                )
+                let files_scanned = sink.files_scanned();
+                if sink.skip_declared_size(len) || sink.child_bytes(bytes, Some(self.name))? {
+                    return Ok(Handling::Stopped);
+                }
+                if sink.files_scanned() > files_scanned {
+                    *complete_size = self.verified_stored_size(len, sink)?;
+                }
+                Ok(Handling::Complete)
             }
             8 => self.scan(
                 ZipOutput::new(DeflateDecoder::new(self.compressed), max_file_size),
@@ -164,6 +231,21 @@ impl<'a> Entry<'a> {
         }
     }
 
+    fn verified_stored_size(&self, len: u64, sink: &mut dyn ChildSink) -> io::Result<Option<u64>> {
+        let Some(expected_crc) = self.expected_crc else {
+            return Ok(None);
+        };
+        if len != self.compressed.len() as u64 || len != u64::from(self.expanded_len) {
+            return Ok(None);
+        }
+        let mut crc = Crc::new();
+        for chunk in self.compressed.chunks(8192) {
+            sink.check()?;
+            crc.update(chunk);
+        }
+        Ok((crc.sum() == expected_crc).then_some(len))
+    }
+
     fn deflate64(
         &self,
         sink: &mut dyn ChildSink,
@@ -182,6 +264,7 @@ impl<'a> Entry<'a> {
                 .is_none()
                 .then(|| Snapshot::new(sink.temporary_directory()));
             let mut size = 0u64;
+            let mut crc = Crc::new();
             let finished = {
                 let mut decoder = Box::new(InflaterManaged::new());
                 let mut input = self.compressed;
@@ -221,6 +304,7 @@ impl<'a> Entry<'a> {
                     if count_before_spilling && size > Snapshot::MEMORY_LIMIT as u64 && !end {
                         child = None;
                     }
+                    crc.update(&block[..used]);
                     if let Some(child) = &mut child {
                         child.write_all(&block[..used])?;
                     }
@@ -229,7 +313,8 @@ impl<'a> Entry<'a> {
                     }
                 }
             };
-            *complete_size = (verify_end && finished).then_some(size);
+            *complete_size =
+                (verify_end && finished && self.expected_crc == Some(crc.sum())).then_some(size);
             // Stock skips outputs of at most five bytes before entering the child scanner.
             if size <= 5 {
                 return Ok(Handling::Complete);
@@ -289,7 +374,7 @@ impl<'a> Entry<'a> {
             let size = probe - stream.limit();
             let reached_probe = stream.limit() == 0;
             *complete_size = (!reached_probe
-                && reader.consumed_stream(self.compressed.len(), total_in))
+                && reader.verified_stream(self.compressed.len(), self.expected_crc, total_in))
             .then_some(size);
             if size > 5 {
                 if sink.skip_declared_size(size) {
@@ -313,7 +398,7 @@ impl<'a> Entry<'a> {
         let result = decoded(&mut stream, Some(self.name), false, sink)?;
         let size = probe - stream.limit();
         *complete_size = (size <= remaining
-            && reader.consumed_stream(self.compressed.len(), total_in))
+            && reader.verified_stream(self.compressed.len(), self.expected_crc, total_in))
         .then_some(size);
         // Stock leaves the ZIP member loop when its child scanner exceeds MaxScanSize.
         if size > remaining {
@@ -381,6 +466,7 @@ fn inflate_deflate64(
 // batch exceeds MaxFileSize, it retains only the preceding complete batches.
 struct ZipOutput<R> {
     reader: R,
+    crc: Crc,
     full: u64,
     tail_limit: usize,
     tail: Cursor<Vec<u8>>,
@@ -392,6 +478,7 @@ impl<R: Read> ZipOutput<R> {
     fn new(reader: R, limit: u64) -> Self {
         Self {
             reader,
+            crc: Crc::new(),
             full: limit - limit % 8192,
             tail_limit: (limit % 8192) as usize,
             tail: Cursor::default(),
@@ -399,9 +486,16 @@ impl<R: Read> ZipOutput<R> {
         }
     }
 
-    fn consumed_stream(&self, compressed_len: usize, total_in: impl FnOnce(&R) -> u64) -> bool {
+    fn verified_stream(
+        &self,
+        compressed_len: usize,
+        expected_crc: Option<u32>,
+        total_in: impl FnOnce(&R) -> u64,
+    ) -> bool {
         // flate2 1.1.11 and bzip2 0.6.1 report an error if input ends before StreamEnd.
-        self.reached_end && total_in(&self.reader) == compressed_len as u64
+        self.reached_end
+            && total_in(&self.reader) == compressed_len as u64
+            && expected_crc == Some(self.crc.sum())
     }
 }
 
@@ -411,6 +505,7 @@ impl<R: Read> Read for ZipOutput<R> {
             let len = self.full.min(out.len() as u64) as usize;
             let n = self.reader.read(&mut out[..len])?;
             self.full -= n as u64;
+            self.crc.update(&out[..n]);
             if n == 0 && len != 0 {
                 self.reached_end = true;
             }
@@ -428,7 +523,9 @@ impl<R: Read> Read for ZipOutput<R> {
                 self.reached_end = true;
             }
         }
-        self.tail.read(out)
+        let n = self.tail.read(out)?;
+        self.crc.update(&out[..n]);
+        Ok(n)
     }
 }
 
@@ -626,14 +723,15 @@ enum Overlap {
 
 fn overlap(
     bytes: &[u8],
-    records: &[(u32, (u32, u32))],
+    records: &[CentralRecord],
     check: &mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<Overlap> {
     let mut index = Vec::new();
-    for (i, &(offset, (compressed, _))) in records.iter().enumerate() {
+    for (i, record) in records.iter().enumerate() {
         if i % 8192 == 0 {
             check()?;
         }
+        let (offset, (compressed, _)) = record.key;
         if let Some(entry) = index_entry(bytes, offset, compressed) {
             index.push(entry);
         }
@@ -716,12 +814,9 @@ pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::
     };
     let flags = u16_at(head, 6);
     if flags & 8 != 0 {
-        // ZIP APPNOTE 4.4.4 permits bits 1 and 2 as options for DEFLATE and Deflate64.
         let method = u16_at(head, 8);
-        let compression_options = if matches!(method, 8 | 9) { 0x0006 } else { 0 };
-        let supported_flags = 8 | 0x0800 | compression_options; // Descriptor and UTF-8.
         // Stock checks the local name and metadata, then skips a descriptor-only member.
-        let outcome = if flags & !supported_flags == 0
+        let outcome = if plain_member_flags(flags, method)
             && !matches!(method, 91 | 99)
             && head.starts_with(LOCAL)
             && metadata_name(rest, u16_at(head, 26)).is_some()
@@ -733,7 +828,7 @@ pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::
         sink.record_native_stage(Stage::ZipLocalHeader, outcome);
         return Ok(Handling::Complete);
     }
-    let Some(member) = Entry::parse(bytes, (0, 0)) else {
+    let Some(member) = Entry::parse(bytes, None) else {
         sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Incomplete);
         return Ok(Handling::Incomplete);
     };
@@ -764,8 +859,8 @@ fn extract_members(
     }) = locate(bytes, sink)?
     {
         let mut directory = &bytes[directory_offset..];
-        // A classic directory contains at most 65535 records. Store only offsets
-        // and sizes so each filename and member body still borrows the source object.
+        // A classic directory contains at most 65535 records. Store header fields
+        // so each filename and member body still borrows the source object.
         let mut records = Vec::new();
         let max_files = sink.max_files();
         let metadata = sink.has_zip_metadata();
@@ -784,9 +879,15 @@ fn extract_members(
             }
             let sizes = (u32_at(head, 20), u32_at(head, 24));
             let offset = u32_at(head, 42);
+            let checksum = ChecksumFields {
+                flags: u16_at(head, 8),
+                method: u16_at(head, 10),
+                crc: u32_at(head, 16),
+            };
+            let name_len = u16_at(head, 28);
             let mut valid_record = !metadata;
             if metadata {
-                let Some(name) = metadata_name(rest, u16_at(head, 28)) else {
+                let Some(name) = metadata_name(rest, name_len) else {
                     return Ok(record_directory(sink, Handling::Incomplete));
                 };
                 if sink.zip_metadata(
@@ -795,8 +896,8 @@ fn extract_members(
                         name,
                         compressed: sizes.0,
                         expanded: sizes.1,
-                        crc: u32_at(head, 16),
-                        encrypted: u16_at(head, 8) & 1 != 0,
+                        crc: checksum.crc,
+                        encrypted: checksum.flags & 1 != 0,
                         position: visited,
                     },
                 )? {
@@ -818,10 +919,9 @@ fn extract_members(
             if u16_at(head, 34) != 0 {
                 return Ok(record_directory(sink, Handling::Incomplete));
             }
-            let fields: usize = [28, 30, 32]
-                .into_iter()
-                .map(|at| usize::from(u16_at(head, at)))
-                .sum();
+            let extra_start = usize::from(name_len);
+            let extra_end = extra_start + usize::from(u16_at(head, 30));
+            let fields = extra_end + usize::from(u16_at(head, 32));
             let Some(next) = rest.get(fields..) else {
                 return Ok(record_directory(sink, Handling::Incomplete));
             };
@@ -850,7 +950,14 @@ fn extract_members(
                     }
                 }
             }
-            records.push((offset, sizes));
+            let checksum = (zip64_end.is_none()
+                && (checksum.flags & 8 == 0
+                    || classic_extra_fields(&rest[extra_start..extra_end])))
+            .then_some(checksum);
+            records.push(CentralRecord {
+                key: (offset, sizes),
+                checksum,
+            });
             if !metadata {
                 catalogued = records.len();
             }
@@ -902,20 +1009,28 @@ fn extract_members(
             // Stock might refuse the archive. Never report a member before that check.
             Overlap::Exceeded { .. } | Overlap::Undetermined => return Ok(Handling::Incomplete),
         }
-        records.sort_unstable();
-        records.dedup();
+        records.sort_unstable_by_key(|record| record.key);
+        records.dedup_by(|duplicate, retained| {
+            if duplicate.key != retained.key {
+                return false;
+            }
+            if duplicate.checksum != retained.checksum {
+                retained.checksum = None;
+            }
+            true
+        });
         let attempted = records.len();
         let track_unpack = metadata && attempted >= 4;
         let mut completed = 0;
         let mut unpacked = 0;
         let mut last_end = 0;
-        for (offset, sizes) in records {
+        for record in records {
             sink.check()?;
-            let offset = offset as usize;
+            let offset = record.key.0 as usize;
             let Some(data) = bytes.get(offset..directory_offset) else {
                 return Ok(Handling::Incomplete);
             };
-            let Some(entry) = Entry::parse(data, sizes) else {
+            let Some(entry) = Entry::parse(data, Some(record)) else {
                 return Ok(Handling::Incomplete);
             };
             if offset < last_end {
@@ -969,7 +1084,7 @@ fn retry_local(
             // Stock checks the filename before stopping at masked or descriptor-only headers.
             break;
         }
-        let Some(entry) = Entry::parse(bytes, (0, 0)) else {
+        let Some(entry) = Entry::parse(bytes, None) else {
             return Ok(Handling::Incomplete);
         };
         match entry.visit_counted(sink, &mut unpacked)? {

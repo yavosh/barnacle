@@ -362,19 +362,30 @@ Deflate and BZIP2 need decoder EOF and a consumed-byte count equal to the declar
 Deflate64 withholds the final byte until the decoder needs it, then requires completion with no unread input.
 If the changed chunking can affect the outcome, Barnacle retries with the original chunking and leaves completion unverified.
 A clipped prefix records incomplete even when traversal reports no limit.
-These receipts track input and output lengths. ZIP header and decoded-payload checksum agreement still requires qualification.
-Stock's ZIP metadata matcher checks the header fields separately. [Stock ZIP handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [Barnacle member extraction](../src/objects/archive/zip.rs)
+The member receipt also requires the CRC32 of the delivered bytes to agree with the archive declaration.
+For an ordinary directory entry, the local and central checksum, sizes, flags, and method must agree.
+A classic data descriptor must agree with the central declaration, accounting for the local header's streaming placeholders.
+The receipt accepts the classic descriptor with or without its optional marker.
+ZIP64 and ambiguous data descriptor layouts still require qualification.
+The raw local path uses the bounded local header when no central record is available.
+Checksum disagreement leaves the member evidence incomplete. The scanner preserves its existing matching and limits.
+Stock's ZIP metadata matcher checks the header fields separately.
+[ZIP format specification](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) · [Stock ZIP handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [Barnacle member extraction](../src/objects/archive/zip.rs)
 The catalog reconciliation counts retained records before the existing duplicate removal step.
 A deduplicated catalog needs separate evidence before it can qualify.
 Nested ZIP objects reconcile their own catalogs.
 The parent counts one visit for the enclosing member.
 The [ZIP member matrix](../tests/coverage_gate_zip_members.rs) compares stored, Deflate, Deflate64, and BZIP2 members on both pinned feeds.
 It covers member order, a member finding before an envelope finding, unrelated and tiny members, and exact and one-byte-short scan budgets.
+The competing rule control also covers a classic data descriptor for each of the four compression methods.
 It also checks an ordinary Deflate64 ledger as a root archive and as an embedded archive.
-All 60 comparisons met their expected replies. Barnacle returned 36 exact findings and 24 incomplete replies.
+Before the checksum change, all 60 comparisons met their expected replies.
+Barnacle returned 36 exact findings and 24 incomplete replies.
+The expanded 68-case comparison is pending on the checksum revision.
 The [native checks](../src/objects/tests.rs) compare member receipts with child admission counts and verify catalog reconciliation for nested ZIPs.
 They check clipped Deflate and BZIP2 output at `MaxFileSize` 8192 and 8193, and a clipped Deflate64 ledger at 16384.
-The [codec controls](../src/objects/archive/zip/codec_tests.rs) verify completion evidence with ordinary compressed streams and unread suffix bytes.
+The [codec controls](../src/objects/archive/zip/codec_tests.rs) compare matching and mismatched CRC expectations on identical decoded bytes.
+They also check unread compressed suffixes, clipped output, and both forms of the classic descriptor.
 
 ```sh
 cargo test --release --locked --features qualification --bin barnacle \
@@ -398,14 +409,16 @@ When the data descriptor flag is set, stock checks local metadata and returns wi
 Barnacle records `Unrecognized` after the raw parser verifies the local magic, filename bounds, and supported plain flags.
 Stock and Barnacle check the 32-bit suffix bound before evaluating metadata.
 Oversized suffixes and uncertain descriptor headers keep incomplete evidence.
-This receipt covers the no-child decision. The descriptor payload and header checksums require separate evidence.
+This receipt covers the no-child decision. The directory member receipt covers the extracted payload checksum.
 [Stock ZIP handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [Barnacle local ZIP handler](../src/objects/archive/zip.rs)
 
-The [descriptor matrix](../tests/coverage_gate_zip_descriptors.rs) passed all 18 comparisons on both pinned feeds.
+Before the checksum change, the [descriptor matrix](../tests/coverage_gate_zip_descriptors.rs) passed all 18 comparisons on both pinned feeds.
 An ordinary ZIP directory extracted the descriptor member. The raw local path only checked its header.
 The raw metadata rule also won in a streaming Word package when earlier stages missed.
 The controls verify envelope precedence, recursion denial, and disabled archive parsing.
 Barnacle returned 12 exact findings and six expected incomplete replies.
+The expanded 20-case comparison adds a markerless directory member on each feed.
+That pinned rerun is pending. The native receipt check covers the same markerless layout.
 
 ```sh
 cargo test --locked --lib raw_zip_descriptor_receipts_distinguish_metadata_and_admission

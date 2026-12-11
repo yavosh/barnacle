@@ -178,13 +178,16 @@ fn zip_member_receipts_distinguish_admission_outcomes() -> io::Result<()> {
         (b"notes", StageOutcome::Unrecognized, None),
         (b"", StageOutcome::Unrecognized, None),
     ];
-    for method in [0, 8, 9, 12] {
+    for (method, descriptor) in [0, 8, 9, 12]
+        .into_iter()
+        .flat_map(|method| [(method, false), (method, true)])
+    {
         for (member, outcome, limit) in cases {
             let context = format!(
-                "method={method}, {outcome:?}, {limit:?}, {} bytes",
+                "method={method}, descriptor={descriptor}, {outcome:?}, {limit:?}, {} bytes",
                 member.len()
             );
-            let archive = zip::zip_with_method(&[("note.txt", member)], method, false, false)?;
+            let archive = zip::zip_with_method(&[("note.txt", member)], method, descriptor, false)?;
             let mut options = Options {
                 scan_html: false,
                 alert_exceeds_max: true,
@@ -250,6 +253,21 @@ fn zip_member_receipts_distinguish_admission_outcomes() -> io::Result<()> {
             assert_eq!(classified_children, u64::from(admitted), "{context}");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn zip_member_receipt_checks_descriptor_without_marker() -> io::Result<()> {
+    let archive = zip_descriptors::receipt_archive_without_marker()?;
+    let result = observe(&archive, &Options::default(), |_| Verdict::Miss)?;
+    assert_eq!(result.verdict, Verdict::Miss);
+    let evidence = &result.stage_evidence;
+    assert!(evidence.receipts_accounted());
+    let scope = StageScope::Object("CL_TYPE_ZIP");
+    assert_eq!(
+        evidence.count(scope, Stage::ZipMember, StageOutcome::Returned),
+        1
+    );
     Ok(())
 }
 

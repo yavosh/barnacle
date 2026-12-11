@@ -39,6 +39,7 @@ fn rule(bytes: &[u8], name: &str) -> io::Result<String> {
 struct MemberCases {
     method: &'static str,
     note: Vec<u8>,
+    streamed_note: Vec<u8>,
     unrelated: Vec<u8>,
     tiny: Vec<u8>,
     note_first: Vec<u8>,
@@ -65,10 +66,13 @@ fn verified_archive_zip_member_admission_matches_stock() -> io::Result<()> {
             )
         };
         let note = single(NOTE)?;
+        let streamed_note = zip::zip_with_method(&[("note.txt", NOTE)], method, true, false)?;
         competing.push_str(&rule(&note, "Envelope")?);
+        competing.push_str(&rule(&streamed_note, "Envelope")?);
         archives.push(MemberCases {
             method: name,
             note,
+            streamed_note,
             unrelated: single(UNRELATED)?,
             tiny: single(TINY)?,
             note_first: ordered(NOTE, SCHEDULE)?,
@@ -116,6 +120,7 @@ fn verified_archive_zip_member_admission_matches_stock() -> io::Result<()> {
         for archive in &archives {
             for (label, bytes, stock, candidate) in [
                 ("note", &archive.note, MEMBER, MEMBER),
+                ("descriptor note", &archive.streamed_note, MEMBER, MEMBER),
                 ("unrelated note", &archive.unrelated, MISS, INCOMPLETE),
                 ("tiny note", &archive.tiny, MISS, INCOMPLETE),
                 ("note first", &archive.note_first, MEMBER, MEMBER),
@@ -161,7 +166,7 @@ fn verified_archive_zip_member_admission_matches_stock() -> io::Result<()> {
     }
     eprintln!("ZIP member matrix: {pairs} paired observations");
     assert!(mismatches.is_empty(), "Reply mismatches: {mismatches:?}");
-    assert_eq!(pairs, 60);
+    assert_eq!(pairs, 68);
     Ok(())
 }
 

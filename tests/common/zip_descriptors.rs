@@ -8,6 +8,19 @@ pub fn receipt_archive(descriptor: bool) -> io::Result<Vec<u8>> {
     zip::zip(&[("receipt.txt", NOTE)], true, descriptor, false)
 }
 
+pub fn receipt_archive_without_marker() -> io::Result<Vec<u8>> {
+    let mut archive = receipt_archive(true)?;
+    let end = archive.len() - 22;
+    let directory = u32::from_le_bytes(archive[end + 16..end + 20].try_into().unwrap());
+    // The marker is optional. Remove it from this one-entry archive and move the directory.
+    let marker = directory as usize - 16;
+    assert_eq!(&archive[marker..marker + 4], b"PK\x07\x08");
+    archive.drain(marker..marker + 4);
+    let offset_field = end - 4 + 16;
+    archive[offset_field..offset_field + 4].copy_from_slice(&(directory - 4).to_le_bytes());
+    Ok(archive)
+}
+
 pub fn with_attachment(archive: &[u8]) -> Vec<u8> {
     let mut report = b"Office report with an appended ZIP attachment.\n".to_vec();
     report.resize(2048, b' ');
