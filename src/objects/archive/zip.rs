@@ -4,9 +4,13 @@ use deflate64::InflaterManaged;
 use flate2::read::DeflateDecoder;
 use std::io::{self, Cursor, Read, Write};
 
+#[cfg(test)]
+mod codec_tests;
+
 const LOCAL: &[u8; 4] = b"PK\x03\x04";
 const CENTRAL: &[u8; 4] = b"PK\x01\x02";
 const END: &[u8; 4] = b"PK\x05\x06";
+const DEFLATE64_BLOCK_SIZE: usize = 8192;
 
 fn u16_at(data: &[u8], at: usize) -> u16 {
     u16::from_le_bytes(data[at..at + 2].try_into().unwrap())
@@ -143,6 +147,7 @@ impl<'a> Entry<'a> {
             }
             8 => self.scan(
                 ZipOutput::new(DeflateDecoder::new(self.compressed), max_file_size),
+                DeflateDecoder::total_in,
                 sink,
                 track_unpack,
                 complete_size,
@@ -150,6 +155,7 @@ impl<'a> Entry<'a> {
             9 => self.deflate64(sink, track_unpack, complete_size),
             12 => self.scan(
                 ZipOutput::new(bzip2::read::BzDecoder::new(self.compressed), max_file_size),
+                bzip2::read::BzDecoder::total_in,
                 sink,
                 track_unpack,
                 complete_size,
@@ -170,7 +176,8 @@ impl<'a> Entry<'a> {
         }
         let file_limit = sink.max_file_size();
         let mut count_before_spilling = sink.remaining() < file_limit;
-        loop {
+        let mut verify_end = true;
+        'unpack: loop {
             let mut child = denied
                 .is_none()
                 .then(|| Snapshot::new(sink.temporary_directory()));
@@ -178,15 +185,25 @@ impl<'a> Entry<'a> {
             let finished = {
                 let mut decoder = Box::new(InflaterManaged::new());
                 let mut input = self.compressed;
-                let mut block = [0; 8192];
+                let mut block = [0; DEFLATE64_BLOCK_SIZE];
                 loop {
-                    let Some(used) = deflate64_block(&mut decoder, &mut input, &mut block, sink)?
-                    else {
+                    let used =
+                        deflate64_block(&mut decoder, &mut input, &mut block, sink, verify_end)?;
+                    // A shorter final input slice can change the decoder's error or stop.
+                    // Retry with the usual chunking when the modified slice could be involved.
+                    if verify_end
+                        && input.len() <= block.len()
+                        && used.is_none_or(|used| used < block.len() && !decoder.finished())
+                    {
+                        verify_end = false;
+                        continue 'unpack;
+                    }
+                    let Some(used) = used else {
                         return Ok(Handling::Incomplete);
                     };
                     let next = size + used as u64;
                     if used == 0 || next > file_limit {
-                        break used == 0 && decoder.finished();
+                        break used == 0 && decoder.finished() && input.is_empty();
                     }
                     size = next;
                     if size > 5 && sink.skip_declared_size(size) {
@@ -208,11 +225,11 @@ impl<'a> Entry<'a> {
                         child.write_all(&block[..used])?;
                     }
                     if end {
-                        break decoder.finished();
+                        break decoder.finished() && input.is_empty();
                     }
                 }
             };
-            *complete_size = finished.then_some(size);
+            *complete_size = (verify_end && finished).then_some(size);
             // Stock skips outputs of at most five bytes before entering the child scanner.
             if size <= 5 {
                 return Ok(Handling::Complete);
@@ -237,9 +254,10 @@ impl<'a> Entry<'a> {
         }
     }
 
-    fn scan(
+    fn scan<R: Read>(
         &self,
-        mut reader: ZipOutput<impl Read>,
+        mut reader: ZipOutput<R>,
+        total_in: impl FnOnce(&R) -> u64,
         sink: &mut dyn ChildSink,
         track_unpack: bool,
         complete_size: &mut Option<u64>,
@@ -270,7 +288,9 @@ impl<'a> Entry<'a> {
             }
             let size = probe - stream.limit();
             let reached_probe = stream.limit() == 0;
-            *complete_size = (reader.reached_end && !reached_probe).then_some(size);
+            *complete_size = (!reached_probe
+                && reader.consumed_stream(self.compressed.len(), total_in))
+            .then_some(size);
             if size > 5 {
                 if sink.skip_declared_size(size) {
                     return Ok(Handling::Stopped);
@@ -292,7 +312,9 @@ impl<'a> Entry<'a> {
         let mut stream = (&mut reader).take(probe);
         let result = decoded(&mut stream, Some(self.name), false, sink)?;
         let size = probe - stream.limit();
-        *complete_size = (reader.reached_end && size <= remaining).then_some(size);
+        *complete_size = (size <= remaining
+            && reader.consumed_stream(self.compressed.len(), total_in))
+        .then_some(size);
         // Stock leaves the ZIP member loop when its child scanner exceeds MaxScanSize.
         if size > remaining {
             Ok(Handling::Stopped)
@@ -306,14 +328,14 @@ impl<'a> Entry<'a> {
 fn deflate64_block(
     decoder: &mut InflaterManaged,
     input: &mut &[u8],
-    block: &mut [u8; 8192],
+    block: &mut [u8; DEFLATE64_BLOCK_SIZE],
     sink: &mut dyn ChildSink,
+    verify_end: bool,
 ) -> io::Result<Option<usize>> {
     let mut used = 0;
     while used < block.len() {
         sink.check()?;
-        let part = &input[..input.len().min(block.len())];
-        let step = decoder.inflate(part, &mut block[used..]);
+        let step = inflate_deflate64(decoder, input, &mut block[used..], verify_end);
         if step.data_error {
             return Ok(None);
         }
@@ -328,6 +350,31 @@ fn deflate64_block(
         }
     }
     Ok(Some(used))
+}
+
+fn inflate_deflate64(
+    decoder: &mut InflaterManaged,
+    input: &[u8],
+    output: &mut [u8],
+    verify_end: bool,
+) -> deflate64::InflateResult {
+    // The inflater can read ahead into its bit buffer. For the receipt, supply
+    // the final byte only after the inflater needs it to finish the stream.
+    let part_len = input
+        .len()
+        .saturating_sub(usize::from(verify_end))
+        .min(DEFLATE64_BLOCK_SIZE);
+    let step = decoder.inflate(&input[..part_len], output);
+    if verify_end
+        && input.len() == 1
+        && step.bytes_written == 0
+        && !step.data_error
+        && !decoder.finished()
+    {
+        decoder.inflate(input, output)
+    } else {
+        step
+    }
 }
 
 // The reference writes compressed members in 8192-byte batches. When the final
@@ -350,6 +397,11 @@ impl<R: Read> ZipOutput<R> {
             tail: Cursor::default(),
             reached_end: false,
         }
+    }
+
+    fn consumed_stream(&self, compressed_len: usize, total_in: impl FnOnce(&R) -> u64) -> bool {
+        // flate2 1.1.11 and bzip2 0.6.1 report an error if input ends before StreamEnd.
+        self.reached_end && total_in(&self.reader) == compressed_len as u64
     }
 }
 

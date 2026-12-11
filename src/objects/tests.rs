@@ -176,13 +176,13 @@ fn zip_member_receipts_distinguish_admission_outcomes() -> io::Result<()> {
         (b"notes", StageOutcome::Unrecognized, None),
         (b"", StageOutcome::Unrecognized, None),
     ];
-    for deflate in [false, true] {
+    for method in [0, 8, 9, 12] {
         for (member, outcome, limit) in cases {
             let context = format!(
-                "deflate={deflate}, {outcome:?}, {limit:?}, {} bytes",
+                "method={method}, {outcome:?}, {limit:?}, {} bytes",
                 member.len()
             );
-            let archive = zip::zip(&[("note.txt", member)], deflate, false, false)?;
+            let archive = zip::zip_with_method(&[("note.txt", member)], method, false, false)?;
             let mut options = Options {
                 scan_html: false,
                 alert_exceeds_max: true,
@@ -211,7 +211,7 @@ fn zip_member_receipts_distinguish_admission_outcomes() -> io::Result<()> {
             assert_eq!(evidence.limit_reached, limit.is_some(), "{context}");
             assert_eq!(
                 evidence.skipped_object,
-                deflate && outcome == StageOutcome::Unrecognized,
+                matches!(method, 8 | 12) && outcome == StageOutcome::Unrecognized,
                 "{context}"
             );
             assert!(evidence.stage_evidence.receipts_accounted(), "{context}");
@@ -252,32 +252,69 @@ fn zip_member_receipts_distinguish_admission_outcomes() -> io::Result<()> {
 }
 
 #[test]
-fn zip_member_receipt_records_clipped_deflated_prefix() -> io::Result<()> {
+fn zip_member_receipt_records_clipped_compressed_prefix() -> io::Result<()> {
     let note = b"stationery delivery confirmed on Friday\n".repeat(256);
-    let archive = zip::zip(&[("note.txt", &note)], true, false, false)?;
     let scope = StageScope::Object("CL_TYPE_ZIP");
-    for max_file_size in [8192, 8193] {
+    for method in [8, 12] {
+        let archive = zip::zip_with_method(&[("note.txt", &note)], method, false, false)?;
+        for max_file_size in [8192, 8193] {
+            let options = Options {
+                max_file_size,
+                scan_html: false,
+                ..Options::default()
+            };
+            let mut children = 0;
+            let evidence = observe(&archive, &options, |object| {
+                if !object.parents.is_empty() {
+                    assert_eq!(object.parents.len(), 1);
+                    assert_eq!(object.parents[0].file_type, "CL_TYPE_ZIP");
+                    assert_eq!(object.bytes, &note[..8192]);
+                    children += 1;
+                }
+                Verdict::Miss
+            })?;
+            assert_eq!(children, 1, "method={method}, MaxFileSize={max_file_size}");
+            assert_eq!(evidence.verdict, Verdict::Miss);
+            assert!(!evidence.limit_reached);
+            assert!(evidence.stage_evidence.receipts_accounted());
+            let root = evidence
+                .stage_evidence
+                .receipts()
+                .find(|receipt| receipt.pattern.root)
+                .unwrap();
+            let members: Vec<_> = root
+                .pattern
+                .observations
+                .iter()
+                .filter(|entry| entry.stage == ReceiptStage::ZipMember)
+                .map(|entry| (entry.scope, entry.outcome, entry.count))
+                .collect();
+            assert_eq!(members, [(scope, StageOutcome::Incomplete, 1)]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn zip_member_receipts_finish_deflate64_ledger() -> io::Result<()> {
+    let archive = include_bytes!("../../tests/fixtures/zip/ledger-deflate64.zip");
+    for (max_file_size, expected) in [
+        (0, &[(StageOutcome::Returned, 2)][..]),
+        (
+            16384,
+            &[(StageOutcome::Returned, 1), (StageOutcome::Incomplete, 1)],
+        ),
+    ] {
         let options = Options {
             max_file_size,
-            scan_html: false,
             ..Options::default()
         };
-        let mut children = 0;
-        let evidence = observe(&archive, &options, |object| {
-            if !object.parents.is_empty() {
-                assert_eq!(object.parents.len(), 1);
-                assert_eq!(object.parents[0].file_type, "CL_TYPE_ZIP");
-                assert_eq!(object.bytes, &note[..8192]);
-                children += 1;
-            }
-            Verdict::Miss
-        })?;
-        assert_eq!(children, 1, "MaxFileSize={max_file_size}");
-        assert_eq!(evidence.verdict, Verdict::Miss);
-        assert!(!evidence.limit_reached);
-        assert!(evidence.stage_evidence.receipts_accounted());
+        let result = observe(archive, &options, |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Miss);
+        assert!(!result.limit_reached);
+        let evidence = &result.stage_evidence;
+        assert!(evidence.receipts_accounted());
         let root = evidence
-            .stage_evidence
             .receipts()
             .find(|receipt| receipt.pattern.root)
             .unwrap();
@@ -286,9 +323,12 @@ fn zip_member_receipt_records_clipped_deflated_prefix() -> io::Result<()> {
             .observations
             .iter()
             .filter(|entry| entry.stage == ReceiptStage::ZipMember)
-            .map(|entry| (entry.scope, entry.outcome, entry.count))
+            .map(|entry| {
+                assert_eq!(entry.scope, StageScope::Object("CL_TYPE_ZIP"));
+                (entry.outcome, entry.count)
+            })
             .collect();
-        assert_eq!(members, [(scope, StageOutcome::Incomplete, 1)]);
+        assert_eq!(members, expected, "MaxFileSize={max_file_size}");
     }
     Ok(())
 }

@@ -357,19 +357,24 @@ Barnacle returned `INCOMPLETE` for these scans with only signed rules.
 The [paired stage matrix](../tests/coverage_gate_document_stages.rs) also checks the file cap with a benign child rule loaded.
 Stock reported `Heuristics.Limits.Exceeded.MaxFiles` and Barnacle returned `INCOMPLETE` in all six capped pairs.
 
-A returning member needs an admitted child and observed output with the declared length.
-For compressed members, the bounded decoder reader must reach its end.
-Admission of a clipped prefix records incomplete even if traversal reports no limit.
-Compressed stream integrity requires separate qualification. The header matcher evaluates fields carried in the headers.
+A returning member needs an admitted child and output with the declared length.
+Deflate and BZIP2 need decoder EOF and a consumed-byte count equal to the declared compressed size.
+Deflate64 withholds the final byte until the decoder needs it, then requires completion with no unread input.
+If the changed chunking can affect the outcome, Barnacle retries with the original chunking and leaves completion unverified.
+A clipped prefix records incomplete even when traversal reports no limit.
+These receipts track input and output lengths. ZIP header and decoded-payload checksum agreement still requires qualification.
+Stock's ZIP metadata matcher checks the header fields separately. [Stock ZIP handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [Barnacle member extraction](../src/objects/archive/zip.rs)
 The catalog reconciliation counts retained records before the existing duplicate removal step.
 A deduplicated catalog needs separate evidence before it can qualify.
 Nested ZIP objects reconcile their own catalogs.
 The parent counts one visit for the enclosing member.
-The [ZIP member matrix](../tests/coverage_gate_zip_members.rs) compares ordinary stored and deflated members on both pinned feeds.
+The [ZIP member matrix](../tests/coverage_gate_zip_members.rs) compares stored, Deflate, Deflate64, and BZIP2 members on both pinned feeds.
 It covers member order, a member finding before an envelope finding, unrelated and tiny members, and exact and one-byte-short scan budgets.
-All 28 comparisons passed with 16 exact findings and 12 expected incomplete replies.
+It also checks an ordinary Deflate64 ledger as a root archive and as an embedded archive.
+All 60 comparisons met their expected replies. Barnacle returned 36 exact findings and 24 incomplete replies.
 The [native checks](../src/objects/tests.rs) compare member receipts with child admission counts and verify catalog reconciliation for nested ZIPs.
-They also check the deflated prefix at `MaxFileSize` 8192 and 8193.
+They check clipped Deflate and BZIP2 output at `MaxFileSize` 8192 and 8193, and a clipped Deflate64 ledger at 16384.
+The [codec controls](../src/objects/archive/zip/codec_tests.rs) verify completion evidence with ordinary compressed streams and unread suffix bytes.
 
 ```sh
 cargo test --release --locked --features qualification --bin barnacle \
@@ -387,7 +392,10 @@ Stock raw type recognition can enter ZIP context and scan a local member. [Stock
 Barnacle records the source dispatch and the embedded local-header check on separate objects. [Source dispatch](../src/objects.rs) · [Local header check](../src/objects/archive/zip.rs)
 Stock applies a file limit when collecting raw ZIP matches, separately from the child scan limits. [Stock type matcher](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher-ac.c#L1517-L1545)
 Barnacle records observed candidate selection for both built-in and configured ZIP recognition.
-Raw hits omitted before selection and data descriptors in the raw local-header path still need separate evidence.
+Raw hits omitted before selection still need separate evidence.
+Stock's `cli_unzip_single` passes no central header to the local parser.
+When the data descriptor flag is set, stock checks local metadata and returns without extracting a child.
+Barnacle currently records that local-header receipt as incomplete. A pinned comparison must verify the exclusion before it can qualify. [Stock ZIP handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [Barnacle local ZIP handler](../src/objects/archive/zip.rs)
 
 The [pinned Office header matrix](../tests/coverage_gate_office_headers.rs) checks the exact types and the later generic ZIP pass on both signed feeds.
 It compares rule order, member and envelope hashes, missing headers, a disabled archive parser, and `MaxFiles 1`.
