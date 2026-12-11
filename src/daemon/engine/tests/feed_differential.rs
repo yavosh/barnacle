@@ -87,6 +87,7 @@ fn corpus() -> io::Result<Vec<Case>> {
 enum Outcome {
     Found(String),
     Miss,
+    Clean,
     Incomplete,
     Skipped,
     Error(String),
@@ -95,6 +96,7 @@ enum Outcome {
 fn reported(result: io::Result<ScanResult>) -> Outcome {
     match result {
         Ok(ScanResult::Found(hit)) => Outcome::Found(hit.name),
+        Ok(ScanResult::Clean) => Outcome::Clean,
         Ok(ScanResult::Incomplete) => Outcome::Incomplete,
         Ok(ScanResult::Skipped) => Outcome::Skipped,
         Err(error) => Outcome::Error(format!("{:?}: {error}", error.kind())),

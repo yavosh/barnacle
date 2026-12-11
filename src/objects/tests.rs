@@ -51,6 +51,15 @@ fn traversal_evidence_distinguishes_walk_omission_and_stop() -> io::Result<()> {
             ["CL_TYPE_ZIP", "CL_TYPE_TEXT_ASCII"]
         );
         assert_eq!(evidence.skipped_object, skipped);
+        assert!(evidence.stage_evidence.receipts_accounted());
+        let children: Vec<_> = evidence
+            .stage_evidence
+            .receipts()
+            .filter(|r| r.pattern.kind == ReceiptKind::Classified && !r.pattern.root)
+            .collect();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].count, if skipped { 1 } else { 2 });
+        assert_eq!(children[0].pattern.initial_type, "CL_TYPE_TEXT_ASCII");
         assert_eq!(
             evidence.stage_evidence.count(
                 StageScope::Object("CL_TYPE_TEXT_ASCII"),
@@ -79,6 +88,10 @@ fn traversal_evidence_distinguishes_walk_omission_and_stop() -> io::Result<()> {
     assert_eq!(evidence.root_type, Some("CL_TYPE_ZIP"));
     assert_eq!(evidence.encountered_types, ["CL_TYPE_ZIP"]);
     assert!(evidence.limit_reached);
+    assert!(evidence.stage_evidence.receipts_accounted());
+    let receipts: Vec<_> = evidence.stage_evidence.receipts().collect();
+    assert_eq!(receipts.len(), 1);
+    assert!(receipts[0].pattern.root);
     assert_eq!(
         evidence.stage_evidence.count(
             StageScope::Object("CL_TYPE_TEXT_ASCII"),
@@ -112,6 +125,13 @@ fn traversal_evidence_distinguishes_walk_omission_and_stop() -> io::Result<()> {
         ["CL_TYPE_ZIP", "CL_TYPE_TEXT_ASCII"]
     );
     assert!(!evidence.finished);
+    assert!(evidence.stage_evidence.receipts_accounted());
+    assert!(
+        evidence
+            .stage_evidence
+            .receipts()
+            .all(|r| r.pattern.terminal == ReceiptTerminal::Stopped)
+    );
     assert_eq!(
         evidence.stage_evidence.count(
             StageScope::Object("CL_TYPE_TEXT_ASCII"),
@@ -165,6 +185,24 @@ fn traversal_evidence_includes_normalized_text_views() -> io::Result<()> {
                 StageOutcome::Returned
             ),
             0
+        );
+        assert!(evidence.stage_evidence.receipts_accounted());
+        let receipts: Vec<_> = evidence.stage_evidence.receipts().collect();
+        assert_eq!(receipts.len(), 2);
+        let view = receipts
+            .iter()
+            .find(|r| r.pattern.kind == ReceiptKind::Virtual)
+            .unwrap();
+        assert!(!view.pattern.root);
+        assert_eq!(view.pattern.encountered_types, ["CL_TYPE_TEXT_ASCII"]);
+        assert_eq!(view.pattern.terminal, ReceiptTerminal::Returned);
+        let root = receipts.iter().find(|r| r.pattern.root).unwrap();
+        assert_eq!(root.pattern.encountered_types, ["CL_TYPE_TEXT_UTF16LE"]);
+        assert!(
+            root.pattern
+                .observations
+                .iter()
+                .all(|o| o.scope == StageScope::Object("CL_TYPE_TEXT_UTF16LE"))
         );
         assert!(evidence.finished);
         assert!(!evidence.skipped_object);
@@ -257,6 +295,60 @@ fn document_stage_evidence_records_parser_dispatch() -> io::Result<()> {
         let evidence = observe(bytes, &Options::default(), |_| Verdict::Miss)?;
         let scope = StageScope::Object(file_type);
         assert_eq!(evidence.root_type, Some(*file_type));
+        assert!(
+            evidence.stage_evidence.receipts_accounted(),
+            "{file_type}: {:?}",
+            evidence.stage_evidence
+        );
+        let roots: Vec<_> = evidence
+            .stage_evidence
+            .receipts()
+            .filter(|r| r.pattern.root)
+            .collect();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].count, 1);
+        assert_eq!(roots[0].pattern.initial_type, *file_type);
+        let has = |stage, outcome| {
+            roots[0]
+                .pattern
+                .observations
+                .iter()
+                .any(|o| o.scope == scope && o.stage == stage && o.outcome == outcome)
+        };
+        match *file_type {
+            "CL_TYPE_PDF" => {
+                assert!(has(ReceiptStage::PdfInventory, StageOutcome::Returned));
+                assert!(has(ReceiptStage::PdfStream, StageOutcome::Returned));
+            }
+            "CL_TYPE_OOXML_WORD" | "CL_TYPE_OOXML_XL" | "CL_TYPE_OOXML_PPT" => {
+                assert!(has(ReceiptStage::ZipMembers, StageOutcome::Returned));
+                assert!(has(ReceiptStage::ZipMember, StageOutcome::Returned));
+            }
+            "CL_TYPE_MSOLE2" => {
+                assert!(has(ReceiptStage::OleInventory, StageOutcome::Returned));
+                if *bytes == include_bytes!("../../tests/fixtures/legacy-office/inventory.ppt") {
+                    assert!(has(ReceiptStage::OlePowerPoint, StageOutcome::Unrecognized));
+                }
+                if *outcome == StageOutcome::Incomplete {
+                    assert_eq!(roots[0].pattern.terminal, ReceiptTerminal::Incomplete);
+                    assert!(has(
+                        ReceiptStage::BeforeRawDispatch,
+                        StageOutcome::Incomplete
+                    ));
+                } else {
+                    assert!(
+                        roots[0]
+                            .pattern
+                            .observations
+                            .iter()
+                            .any(|o| o.scope == scope && o.stage == ReceiptStage::OleOfficeKind),
+                        "{file_type}: {:?}",
+                        roots[0].pattern
+                    );
+                }
+            }
+            _ => unreachable!(),
+        }
         assert_eq!(
             evidence
                 .stage_evidence
@@ -289,6 +381,8 @@ fn traversal_evidence_does_not_classify_tiny_root() -> io::Result<()> {
     assert_eq!(evidence.verdict, Verdict::Miss);
     assert_eq!(evidence.root_type, None);
     assert!(evidence.encountered_types.is_empty());
+    assert!(evidence.stage_evidence.receipts_accounted());
+    assert_eq!(evidence.stage_evidence.receipts().count(), 0);
     assert_eq!(
         evidence.stage_evidence.entries().collect::<Vec<_>>(),
         [StageCount {
@@ -300,6 +394,46 @@ fn traversal_evidence_does_not_classify_tiny_root() -> io::Result<()> {
     );
     assert!(evidence.skipped_object);
     assert!(evidence.finished);
+    Ok(())
+}
+
+#[test]
+fn pdf_security_receipts_distinguish_open_and_locked_documents() -> io::Result<()> {
+    let cases: &[(&[u8], StageOutcome)] = &[
+        (
+            include_bytes!("../../tests/fixtures/pdf/open/r4.pdf"),
+            StageOutcome::Returned,
+        ),
+        (
+            include_bytes!("../../tests/fixtures/pdf/open/locked.pdf"),
+            StageOutcome::Incomplete,
+        ),
+    ];
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    for (bytes, outcome) in cases {
+        let evidence = observe(bytes, &Options::default(), |_| Verdict::Miss)?;
+        assert!(evidence.stage_evidence.receipts_accounted());
+        assert_eq!(
+            evidence
+                .stage_evidence
+                .count(scope, Stage::PdfSecurity, *outcome),
+            1
+        );
+        let root = evidence
+            .stage_evidence
+            .receipts()
+            .find(|receipt| receipt.pattern.root)
+            .expect("root receipt");
+        assert!(
+            root.pattern
+                .observations
+                .iter()
+                .any(|entry| entry.scope == scope
+                    && entry.stage == ReceiptStage::PdfSecurity
+                    && entry.outcome == *outcome
+                    && entry.count == 1)
+        );
+    }
     Ok(())
 }
 
@@ -349,6 +483,9 @@ fn stage_evidence_distinguishes_returns_from_absent_calls() -> io::Result<()> {
 
     let incomplete = observe(bytes, &options, |_| Verdict::Incomplete)?;
     assert_eq!(incomplete.verdict, Verdict::Incomplete);
+    assert!(incomplete.stage_evidence.receipts_accounted());
+    let receipt = incomplete.stage_evidence.receipts().next().unwrap();
+    assert_eq!(receipt.pattern.terminal, ReceiptTerminal::Incomplete);
     assert_eq!(
         incomplete.stage_evidence.count(
             scope,
@@ -362,6 +499,155 @@ fn stage_evidence_distinguishes_returns_from_absent_calls() -> io::Result<()> {
             .stage_evidence
             .entries()
             .any(|entry| matches!(entry.stage, Stage::AfterRawDispatch | Stage::Finalization))
+    );
+    Ok(())
+}
+
+#[test]
+fn receipts_distinguish_same_type_children_with_different_returns() -> io::Result<()> {
+    let note = b"ordinary office filing note for the inventory";
+    let receipt = b"ordinary office stationery receipt";
+    let bytes = zip::zip(
+        &[("notes.txt", note), ("receipt.txt", receipt)],
+        true,
+        false,
+        false,
+    )?;
+    let evidence = observe(&bytes, &Options::default(), |object| {
+        if object.bytes == receipt {
+            Verdict::Found("Local.Receipt".into())
+        } else {
+            Verdict::Miss
+        }
+    })?;
+    assert_eq!(evidence.verdict, Verdict::Found("Local.Receipt".into()));
+    assert!(evidence.stage_evidence.receipts_accounted());
+    let children: Vec<_> = evidence
+        .stage_evidence
+        .receipts()
+        .filter(|r| {
+            r.pattern.kind == ReceiptKind::Classified
+                && !r.pattern.root
+                && r.pattern.initial_type == "CL_TYPE_TEXT_ASCII"
+        })
+        .collect();
+    assert_eq!(children.len(), 2);
+    assert!(children.iter().all(|r| r.count == 1));
+    assert!(
+        children
+            .iter()
+            .any(|r| r.pattern.terminal == ReceiptTerminal::Returned)
+    );
+    assert!(
+        children
+            .iter()
+            .any(|r| r.pattern.terminal == ReceiptTerminal::Stopped)
+    );
+    let root = evidence
+        .stage_evidence
+        .receipts()
+        .find(|r| r.pattern.root)
+        .unwrap();
+    assert_eq!(root.pattern.terminal, ReceiptTerminal::Stopped);
+    assert_eq!(root.pattern.encountered_types, ["CL_TYPE_ZIP"]);
+    assert!(
+        root.pattern
+            .observations
+            .iter()
+            .all(|o| o.scope == StageScope::Object("CL_TYPE_ZIP"))
+    );
+    Ok(())
+}
+
+#[test]
+fn receipts_attribute_direct_archive_map_and_children_separately() -> io::Result<()> {
+    // Exercise the common embedded-map call boundary with an ordinary ZIP.
+    // This does not exercise recognition of an embedded carrier.
+    let bytes = zip::zip(
+        &[("receipt.txt", b"office stationery received on Tuesday")],
+        true,
+        false,
+        false,
+    )?;
+    let directory = tempfile::tempdir()?;
+    let options = Options::default();
+    let mut matcher = |_: Object<'_>, _: &mut dyn FnMut() -> io::Result<()>| Ok(Verdict::Miss);
+    let mut walk = Traversal {
+        options: &options,
+        early_raw: false,
+        temporary_directory: directory.path(),
+        section_hashes: None,
+        import_hashes: None,
+        certificates: None,
+        metadata: None,
+        phishing: None,
+        file_magic: None,
+        allowlist: None,
+        root_hashes: None,
+        allowed: false,
+        parents: Vec::new(),
+        root_type: None,
+        encountered_types: Vec::new(),
+        stage_evidence: StageEvidence::default(),
+        normalized_depth: 0,
+        bytes_scanned: 0,
+        files_scanned: 0,
+        stopped: None,
+        consumed_stop: false,
+        skipped_object: false,
+        handler_omission: false,
+        first_limit: None,
+        deferred_heuristic: None,
+        last_handler_hash: [0; 16],
+        pdf_hooks: None,
+        pe_hooks: None,
+        pe_hook_hits: Vec::new(),
+        pdf_hook_hits: Vec::new(),
+        matcher: &mut matcher,
+        check: &mut || Ok(()),
+    };
+    let root = walk.stage_evidence.open(ReceiptKind::Classified, None);
+    walk.record_classified_type("CL_TYPE_TEXT_ASCII");
+    walk.parents.push(Layer {
+        normalized: false,
+        file_type: "CL_TYPE_TEXT_ASCII",
+        target: Target::Ascii,
+        name: None,
+        size: 32,
+    });
+    assert_eq!(
+        walk.embedded_archive("CL_TYPE_ZIP", &bytes)?,
+        Handling::Complete
+    );
+    walk.parents.pop();
+    walk.stage_evidence.close(root, ReceiptTerminal::Returned);
+    assert!(walk.stage_evidence.receipts_accounted());
+    let embedded = walk
+        .stage_evidence
+        .receipts()
+        .find(|r| r.pattern.kind == ReceiptKind::Embedded)
+        .unwrap();
+    assert_eq!(embedded.count, 1);
+    assert_eq!(embedded.pattern.initial_type, "CL_TYPE_ZIP");
+    assert_eq!(embedded.pattern.encountered_types, ["CL_TYPE_ZIP"]);
+    assert!(
+        embedded.pattern.observations.iter().any(
+            |o| o.stage == ReceiptStage::EmbeddedHandler && o.outcome == StageOutcome::Returned
+        )
+    );
+    assert!(
+        embedded
+            .pattern
+            .observations
+            .iter()
+            .any(|o| o.stage == ReceiptStage::ZipMember && o.outcome == StageOutcome::Returned)
+    );
+    assert!(
+        walk.stage_evidence
+            .receipts()
+            .any(|r| r.pattern.kind == ReceiptKind::Classified
+                && !r.pattern.root
+                && r.pattern.initial_type == "CL_TYPE_TEXT_ASCII")
     );
     Ok(())
 }

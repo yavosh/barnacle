@@ -1,7 +1,7 @@
 //! Metadata attached to one PDF parser invocation, independent of its current input map.
 use super::{
-    ChildSink, Dictionary, Filter, Handling, HookControl, Id, MAX_OBJECTS, TOKEN_BLOCK, Tokens,
-    number, white,
+    ChildSink, Dictionary, Filter, Handling, HookControl, Id, MAX_OBJECTS, Stage, StageOutcome,
+    TOKEN_BLOCK, Tokens, number, white,
 };
 use crate::bytecode::{PdfHookContext, PdfHookObject, PdfPhase};
 use memchr::memmem;
@@ -84,7 +84,7 @@ impl<'a> Hooks<'a> {
         sink: &mut dyn ChildSink,
     ) -> io::Result<HookControl> {
         sink.check()?;
-        sink.run_pdf_hooks(
+        let result = sink.run_pdf_hooks(
             input,
             PdfHookContext {
                 phase,
@@ -93,7 +93,21 @@ impl<'a> Hooks<'a> {
                 start: self.start,
                 size: self.parent.len() - self.start,
             },
-        )
+        )?;
+        let stage = match phase {
+            PdfPhase::Pre => Stage::PdfHookPre,
+            PdfPhase::Parsed => Stage::PdfHookParsed,
+            PdfPhase::PostDump => Stage::PdfHookPostDump,
+            PdfPhase::End => Stage::PdfHookEnd,
+        };
+        sink.record_native_stage(
+            stage,
+            match result {
+                HookControl::Continue => StageOutcome::Returned,
+                HookControl::Break | HookControl::Found => StageOutcome::Stopped,
+            },
+        );
+        Ok(result)
     }
 
     pub fn parent_phase(

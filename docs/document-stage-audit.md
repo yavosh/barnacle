@@ -62,15 +62,40 @@ Two stock applicability expectations differed from the earlier local-only compar
 Both verified generations selected the same ordinary spreadsheet member rule, and Barnacle agreed.
 The isolated stylesheet rule produced four stock OK and candidate incomplete responses.
 This does not provide a positive normalization control for that stylesheet under the full-feed profile.
-Legacy DOC and PPT still need parser-produced content controls.
+The legacy PPT raw-stream matrix compares the ordinary presentation stream against its container and unrelated text.
+The initial 16 paired observations produced eight exact findings and eight incomplete replies.
+The standard reader could not extract a stream from the ordinary DOC fixture.
+A separate normal inventory DOC generation had the same result.
+No repair or alternate parser was attempted.
+Legacy DOC child matching and PPT attachment extraction remain unqualified.
 
-The final replay pins all 58 paired outcomes and passed without reply mismatches.
+The receipt revision replayed all 58 stage and stylesheet pairs and all 16 PPT pairs.
+Every pinned outcome passed without reply mismatches.
 Run the two comparisons with the verified archive inputs:
 
 ```sh
 cargo test --release --locked --features qualification --test coverage_gate_document_stages \
+  --test coverage_gate_legacy_stages \
   -- --ignored --nocapture --test-threads=1
 ```
+
+The receipt revision also replayed 80 qpdf comparisons and 80 ordinary document and hash controls.
+Eight additional benign PDF observations checked each hook phase under both bytecode settings and both verified generations.
+The locked and open security controls checked distinct receipt outcomes.
+
+```sh
+cargo test --release --locked --features qualification --bin barnacle \
+  signed_pdf_native_stage_receipts_follow_profile -- --ignored --nocapture
+```
+
+The receipt revision passed 455 safe regression tests, with 197 ignored.
+The specialized overlap-trigger tests remained excluded.
+The time-limit matrix passed all 14 pairs on a standalone retry.
+The first run timed out while waiting for a daemon to start.
+The expanded preflight report is byte-identical to the previous candidate report.
+The new raw logs are under `revision-object-receipts/` in the ignored qualification artifact directory.
+
+### Earlier stage audit verification
 
 The regression run passed 436 tests, with 195 ignored and specialized overlap-trigger tests excluded.
 A prior parallel run encountered a local listener port collision. The serial replay passed.
@@ -119,8 +144,28 @@ The ledger does not establish stage applicability or completion.
 Counts combine calls from objects with the same type.
 An absent count does not establish non-applicability.
 An I/O failure returns an error rather than a traversal ledger.
-The ledger cannot prove that each object discharged its own required stages.
-The parser-specific phases below still need explicit dispositions.
+The per-object receipts retain these call boundaries for each admitted map or view.
+They distinguish raw recognition preparation, finish, and dispatch.
+The receipt counts must reconcile with the aggregate stage counts.
+Missing identity, ambiguous attribution, unclosed frames, and overflow reject qualification.
+
+The ledger also observes these native document calls.
+
+| Native stage | Observed boundary |
+| --- | --- |
+| `PdfInventory` | The PDF parser returns its inventory or reports incomplete processing. |
+| `PdfSecurity` | The document security handler returns an access outcome. |
+| `PdfStream`, `PdfText` | Calls to scan recovered stream content and produce page text return. |
+| `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. |
+| `ZipMembers`, `ZipMember` | The ZIP handler and member visit calls return. |
+| `OleInventory`, `OleOfficeKind` | Compound storage inventory and stream classification calls return. |
+| `OleStream`, `OleNativePayload` | Raw stream and native payload scan calls return. |
+| `OleTemporaryPass`, `OleWorkbookPass`, `OlePowerPoint` | Applicable Office-specific pass calls return. |
+
+A returned native call is still an observation, not a proof that every applicable operation completed.
+The approved scope registry must contain independently qualified stage and object dispositions.
+No scope is approved yet.
+The gate also rejects unverified build identities and unqualified scratch directory ordering.
 
 ## PDF
 

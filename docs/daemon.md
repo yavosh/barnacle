@@ -47,6 +47,8 @@ The experimental Stage 1 candidate scans authenticated official generations and 
 It returns incomplete coverage for misses, traversal skips, deferred findings, and recorded limits or handler omissions.
 The root size and tiny-file policies remain separate.
 No type group qualifies for clean verdicts yet. [Qualification evidence](coverage-gates.md)
+The private clean-verdict policy requires an approved generation, profile, and per-object receipt scope.
+Its production approval registry is empty.
 See the [body signature inventory and comparison](body-patterns.md).
 Set `ExtendedDetectionInfo yes` to include the file's MD5 and byte count in detection logs.
 INSTREAM log entries identify the Unix connection or IPv4 peer. FILDES logs the resolved path when available.

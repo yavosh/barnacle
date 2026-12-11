@@ -135,3 +135,61 @@ fn signed_qpdf_document_qualification() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires pinned Debian clamd and verified archives in BARNACLE_CVD_DIR and one later daily environment path"]
+fn signed_pdf_native_stage_receipts_follow_profile() -> io::Result<()> {
+    use barnacle::objects::{ReceiptStage, Stage, StageOutcome, StageScope};
+
+    let cases: &[&[u8]] = &[
+        include_bytes!("../../../../../tests/fixtures/pdf/open/ordinary.pdf"),
+        include_bytes!("../../../../../tests/fixtures/pdf/open/r4.pdf"),
+    ];
+    let later = later_daily_from_env()?;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        for enabled in [true, false] {
+            f.config.bytecode = enabled;
+            let db = Generation::load(&f.config)?;
+            let scope = StageScope::Object("CL_TYPE_PDF");
+            for (index, bytes) in cases.iter().enumerate() {
+                let mut observed = false;
+                let result = db.scan_checked_observed(
+                    *bytes,
+                    || Ok(()),
+                    |result| {
+                        observed = true;
+                        let evidence = &result.stage_evidence;
+                        assert!(evidence.receipts_accounted());
+                        let root = evidence.receipts()
+                            .find(|receipt| receipt.pattern.root).expect("root receipt");
+                        assert_eq!(root.count, 1);
+                        assert_eq!(root.pattern.initial_type, "CL_TYPE_PDF");
+                        assert_eq!(evidence.count(scope, Stage::PdfInventory, StageOutcome::Returned), 1);
+                        assert!(evidence.count(scope, Stage::PdfStream, StageOutcome::Returned) > 0);
+                        assert_eq!(evidence.count(scope, Stage::PdfSecurity, StageOutcome::Returned), index as u64);
+                        for (stage, receipt_stage, expected) in [
+                            (Stage::PdfHookPre, ReceiptStage::PdfHookPre, enabled),
+                            (Stage::PdfHookParsed, ReceiptStage::PdfHookParsed, enabled),
+                            (Stage::PdfHookPostDump, ReceiptStage::PdfHookPostDump, enabled),
+                            (Stage::PdfHookEnd, ReceiptStage::PdfHookEnd, enabled && index == 1),
+                        ] {
+                            let count = evidence.count(scope, stage, StageOutcome::Returned);
+                            assert_eq!(count > 0, expected);
+                            assert_eq!(root.pattern.observations.iter()
+                                .filter(|entry| entry.scope == scope && entry.stage == receipt_stage
+                                    && entry.outcome == StageOutcome::Returned)
+                                .map(|entry| entry.count).sum::<u64>(), count);
+                        }
+                        println!("{version}: Bytecode={enabled} PDF control {index}: end-phase returns={}",
+                            evidence.count(scope, Stage::PdfHookEnd, StageOutcome::Returned));
+                    },
+                )?;
+                assert!(observed);
+                assert!(matches!(result, ScanResult::Incomplete));
+            }
+        }
+    }
+    Ok(())
+}

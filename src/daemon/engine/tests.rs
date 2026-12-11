@@ -153,6 +153,7 @@ fn qualified_finding(db: &Generation, payload: &[u8]) -> io::Result<Option<Strin
     let public = match public {
         ScanResult::Found(hit) => Some(hit.name),
         ScanResult::Incomplete => None,
+        ScanResult::Clean => panic!("verified control unexpectedly qualified"),
         ScanResult::Skipped => panic!("verified control skipped"),
     };
     let expected_public = if unqualified {

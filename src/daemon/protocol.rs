@@ -265,7 +265,7 @@ impl Reply<'_> {
                 }
                 format!("{name} FOUND")
             }
-            Ok(ScanResult::Skipped) => "OK".to_owned(),
+            Ok(ScanResult::Clean | ScanResult::Skipped) => "OK".to_owned(),
             Ok(ScanResult::Incomplete) => INCOMPLETE.to_owned(),
             Err(error) => format!("{error}. ERROR"),
         };

@@ -11,7 +11,7 @@ use std::io;
 const HEAP_KIB: u32 = 8 * 1024;
 
 /// PCRE limits for one immutable signature generation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PcreLimits {
     /// Skip PCRE on larger objects. Zero disables this size limit.
     pub max_file_size: u64,

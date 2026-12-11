@@ -31,7 +31,37 @@ A normal return does not establish complete parser coverage.
 An unrecognized dispatch does not establish a qualified policy exclusion.
 An unobserved stage has no count.
 The aggregate cannot establish that each individual object completed its required stages.
-Per-object stage dispositions and approved generation and profile scopes remain required before clean verdicts.
+Per-object receipts now record the observed call boundaries for each classified object, virtual view, and embedded map.
+They distinguish the root and retain reclassifications within the same receipt.
+Identical receipts share an occurrence count.
+The ledger limits active frames and distinct receipt patterns; overflow rejects qualification.
+The ledger checks attribution and aggregate counts against the grouped receipts.
+These checks do not prove a parser enumerated every applicable object or stage.
+
+## Clean-verdict gate
+
+The [daemon coverage policy](../src/daemon/engine/coverage.rs) binds approved scopes to verified archive provenance and the requested and effective scan profile.
+Only an archive-only generation with verified main, daily, and bytecode archives can have a qualification identity.
+Extra database entries and path exclusions keep the generation out of the approved scope.
+The identity includes the reference and candidate platform settings.
+It also binds the configured scratch directory, canonical path, device, and inode.
+The gate rechecks the binding at generation load and scan boundaries.
+Matching metadata does not prove directory ordering.
+The approved scope needs independent evidence of scratch stability and ordering.
+The actual source revision and build need independent attestation.
+The production build identity remains explicitly unverified.
+
+A clean verdict requires a matcher miss, an approved root type, and matching per-object receipt patterns and encountered types.
+The scan must reach finalization without unresolved stops, omitted objects, incomplete outcomes, or limits.
+Each classified object must have its classification observation.
+The gate rejects unaccounted receipts and incomplete or stopped stage observations.
+An unrecognized observation requires explicit approval of its applicability.
+
+The built-in scope registry is empty.
+The daemon has a distinct clean result, but no production document qualifies for it.
+Unverified build or scratch ordering evidence rejects clean even for a matching scope.
+The policy tests use fixed test-only modeled attestations and scopes.
+Do not populate the registry from observed call patterns alone.
 
 ## Stage inventory
 

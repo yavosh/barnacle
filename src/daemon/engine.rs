@@ -1,4 +1,5 @@
 //! One immutable database generation, shared by all commands in an active scan.
+mod coverage;
 mod cud;
 mod cvd;
 mod dconf;
@@ -174,6 +175,7 @@ pub(super) struct Detection {
 
 pub(super) enum ScanResult {
     Found(Detection),
+    Clean,
     Incomplete,
     Skipped,
 }
@@ -200,6 +202,7 @@ pub(super) struct Generation {
     disable_cache: bool,
     scan_time: Duration,
     has_archive: bool,
+    qualification_identity: Option<coverage::QualificationIdentity>,
     needs_hashes: bool,
     has_hash_rules: bool,
 }
@@ -242,11 +245,13 @@ impl Generation {
     fn load_sources(config: &Config, load_certificates: bool) -> io::Result<Self> {
         let pua = config.pua_policy()?;
         let inputs = sources(config)?;
+        let scratch_binding = coverage::ScratchBinding::capture(&config.temporary_directory);
         let temp = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&config.temporary_directory)?;
         let mut archives = cvd::open_archives(&inputs, temp.path())?;
         let has_archive = !archives.is_empty();
+        let archive_only = coverage::archive_inputs_only(config, &inputs, archives.len());
         let daily = archives.values().find_map(cvd::VerifiedArchive::daily);
         if let Some(days) = config.fail_if_cvd_older_than {
             let now = SystemTime::now()
@@ -536,6 +541,29 @@ impl Generation {
             body.needs_normalized_script() || logical.needs_normalized_script();
         objects.map_normalized_script =
             body.needs_normalized_script_map() || logical.needs_normalized_script_map();
+        let qualification_identity = coverage::QualificationIdentity::capture(
+            config,
+            &inputs,
+            archive_only,
+            &archive_provenance,
+            scratch_binding,
+            pua,
+            coverage::EffectiveProfile {
+                objects: objects.clone(),
+                dconf_imports: settings.imports,
+                load_certificates,
+                certificates_loaded: certificates.is_some(),
+                phishing_loaded: phishing.is_some(),
+                file_magic_loaded: file_magic.is_some(),
+                section_hashes_loaded: section_hashes.is_some(),
+                import_hashes_loaded: import_hashes.is_some(),
+                allowlist_active: !allowlist.is_empty(),
+                scan_limit,
+                early_raw,
+                needs_hashes,
+                has_hash_rules,
+            },
+        );
         Ok(Self {
             sources: inputs,
             index,
@@ -555,6 +583,7 @@ impl Generation {
             disable_cache: config.disable_cache,
             scan_time: config.max_scan_time,
             has_archive,
+            qualification_identity,
             needs_hashes,
             has_hash_rules,
             version: if let Some((version, timestamp)) = daily {
@@ -587,7 +616,7 @@ impl Generation {
     fn scan(&self, reader: impl Read) -> io::Result<Option<Detection>> {
         Ok(match self.scan_checked(reader, || Ok(()))? {
             ScanResult::Found(hit) => Some(hit),
-            ScanResult::Incomplete | ScanResult::Skipped => None,
+            ScanResult::Clean | ScanResult::Incomplete | ScanResult::Skipped => None,
         })
     }
 
@@ -675,6 +704,10 @@ impl Generation {
         if size > i32::MAX as u64 {
             return Ok(ScanResult::Incomplete);
         }
+        let clean_identity = coverage::identity_for_scan(
+            self.qualification_identity.as_ref(),
+            &self.temporary_directory,
+        );
         let deadline = (!self.scan_time.is_zero())
             .then(|| Instant::now().checked_add(self.scan_time))
             .flatten();
@@ -806,6 +839,11 @@ impl Generation {
         }
         Ok(match result.verdict {
             Verdict::Found(name) => ScanResult::Found(Detection { name, hashes }),
+            Verdict::Miss
+                if coverage::permits_clean(clean_identity, &self.temporary_directory, &result) =>
+            {
+                ScanResult::Clean
+            }
             Verdict::Incomplete | Verdict::Miss | Verdict::Handlers { .. } => {
                 ScanResult::Incomplete
             }

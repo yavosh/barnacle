@@ -9,7 +9,111 @@ pub enum Stage {
     RawTypeRecognition,
     AfterRawDispatch,
     EmbeddedHandler,
+    PdfInventory,
+    PdfSecurity,
+    PdfStream,
+    PdfText,
+    PdfHookPre,
+    PdfHookParsed,
+    PdfHookPostDump,
+    PdfHookEnd,
+    ZipMembers,
+    ZipMember,
+    OleInventory,
+    OleStream,
+    OleNativePayload,
+    OleOfficeKind,
+    OleTemporaryPass,
+    OleWorkbookPass,
+    OlePowerPoint,
     Finalization,
+}
+
+/// Object receipt call boundaries, distinguishing raw recognition phases.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ReceiptStage {
+    Classification,
+    BeforeRawDispatch,
+    RawSignatureEvaluation,
+    RawTypePrepare,
+    RawTypeFinish,
+    RawTypeDispatch,
+    AfterRawDispatch,
+    EmbeddedHandler,
+    PdfInventory,
+    PdfSecurity,
+    PdfStream,
+    PdfText,
+    PdfHookPre,
+    PdfHookParsed,
+    PdfHookPostDump,
+    PdfHookEnd,
+    ZipMembers,
+    ZipMember,
+    OleInventory,
+    OleStream,
+    OleNativePayload,
+    OleOfficeKind,
+    OleTemporaryPass,
+    OleWorkbookPass,
+    OlePowerPoint,
+    Finalization,
+}
+
+impl ReceiptStage {
+    fn aggregate(self) -> Stage {
+        match self {
+            Self::RawTypePrepare | Self::RawTypeFinish | Self::RawTypeDispatch => {
+                Stage::RawTypeRecognition
+            }
+            Self::Classification => Stage::Classification,
+            Self::BeforeRawDispatch => Stage::BeforeRawDispatch,
+            Self::RawSignatureEvaluation => Stage::RawSignatureEvaluation,
+            Self::AfterRawDispatch => Stage::AfterRawDispatch,
+            Self::EmbeddedHandler => Stage::EmbeddedHandler,
+            Self::PdfInventory => Stage::PdfInventory,
+            Self::PdfSecurity => Stage::PdfSecurity,
+            Self::PdfStream => Stage::PdfStream,
+            Self::PdfText => Stage::PdfText,
+            Self::PdfHookPre => Stage::PdfHookPre,
+            Self::PdfHookParsed => Stage::PdfHookParsed,
+            Self::PdfHookPostDump => Stage::PdfHookPostDump,
+            Self::PdfHookEnd => Stage::PdfHookEnd,
+            Self::ZipMembers => Stage::ZipMembers,
+            Self::ZipMember => Stage::ZipMember,
+            Self::OleInventory => Stage::OleInventory,
+            Self::OleStream => Stage::OleStream,
+            Self::OleNativePayload => Stage::OleNativePayload,
+            Self::OleOfficeKind => Stage::OleOfficeKind,
+            Self::OleTemporaryPass => Stage::OleTemporaryPass,
+            Self::OleWorkbookPass => Stage::OleWorkbookPass,
+            Self::OlePowerPoint => Stage::OlePowerPoint,
+            Self::Finalization => Stage::Finalization,
+        }
+    }
+
+    fn native(stage: Stage) -> Option<Self> {
+        Some(match stage {
+            Stage::PdfInventory => Self::PdfInventory,
+            Stage::PdfSecurity => Self::PdfSecurity,
+            Stage::PdfStream => Self::PdfStream,
+            Stage::PdfText => Self::PdfText,
+            Stage::PdfHookPre => Self::PdfHookPre,
+            Stage::PdfHookParsed => Self::PdfHookParsed,
+            Stage::PdfHookPostDump => Self::PdfHookPostDump,
+            Stage::PdfHookEnd => Self::PdfHookEnd,
+            Stage::ZipMembers => Self::ZipMembers,
+            Stage::ZipMember => Self::ZipMember,
+            Stage::OleInventory => Self::OleInventory,
+            Stage::OleStream => Self::OleStream,
+            Stage::OleNativePayload => Self::OleNativePayload,
+            Stage::OleOfficeKind => Self::OleOfficeKind,
+            Stage::OleTemporaryPass => Self::OleTemporaryPass,
+            Stage::OleWorkbookPass => Self::OleWorkbookPass,
+            Stage::OlePowerPoint => Self::OlePowerPoint,
+            _ => return None,
+        })
+    }
 }
 
 /// Type names are static scanner classifications, never input names.
@@ -41,19 +145,273 @@ pub struct StageCount {
     pub count: u64,
 }
 
-/// Counts common call returns. Nested and repeated calls can share the same entry.
-/// Raw type preparation, finishing, and dispatch each count as observed calls.
-/// This is not a per-object trace or proof of parser coverage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiptKind {
+    Classified,
+    Virtual,
+    Embedded,
+}
+
+/// Observed termination or consumed stop of a map or view.
+/// Returned is not proof of complete coverage.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ReceiptTerminal {
+    Returned,
+    Skipped,
+    Stopped,
+    Incomplete,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReceiptObservation {
+    pub scope: StageScope,
+    pub stage: ReceiptStage,
+    pub outcome: StageOutcome,
+    pub count: u64,
+}
+
+/// Observations attributed to one object or view, not a full execution trace.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptPattern {
+    pub kind: ReceiptKind,
+    pub root: bool,
+    pub initial_type: &'static str,
+    pub encountered_types: Vec<&'static str>,
+    pub observations: Vec<ReceiptObservation>,
+    pub terminal: ReceiptTerminal,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct ReceiptCount {
+    pub pattern: ReceiptPattern,
+    pub count: u64,
+}
+
+type Observations = BTreeMap<(StageScope, ReceiptStage, StageOutcome), u64>;
+
+#[derive(Debug)]
+struct Frame {
+    id: u64,
+    kind: ReceiptKind,
+    root: bool,
+    initial_type: Option<&'static str>,
+    current_type: Option<&'static str>,
+    encountered_types: Vec<&'static str>,
+    observations: Observations,
+    terminal: ReceiptTerminal,
+}
+
+impl Frame {
+    fn encounter(&mut self, file_type: &'static str) {
+        self.current_type = Some(file_type);
+        if !self.encountered_types.contains(&file_type) {
+            self.encountered_types.push(file_type);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct FrameToken {
+    id: u64,
+    depth: usize,
+}
+
+const MAX_PATTERNS: usize = 256;
+const MAX_ACTIVE_FRAMES: usize = 128;
+
+/// Counts call returns and groups identical object receipts. No count proves parser coverage.
+/// Raw type preparation, finishing, and dispatch retain one aggregate stage.
 #[derive(Debug, Default)]
 pub struct StageEvidence {
     counts: BTreeMap<(StageScope, Stage, StageOutcome), u64>,
+    frames: Vec<Frame>,
+    receipts: Vec<ReceiptCount>,
+    overflow_depth: usize,
+    next_id: u64,
+    invalid: bool,
 }
 
+fn increment(count: &mut u64, invalid: &mut bool) {
+    match count.checked_add(1) {
+        Some(next) => *count = next,
+        None => *invalid = true,
+    }
+}
 impl StageEvidence {
-    pub(super) fn record(&mut self, scope: StageScope, stage: Stage, outcome: StageOutcome) {
-        // One entry per static type, stage, and outcome, regardless of object count.
-        let count = self.counts.entry((scope, stage, outcome)).or_default();
-        *count = count.saturating_add(1);
+    pub(super) fn open(
+        &mut self,
+        kind: ReceiptKind,
+        initial_type: Option<&'static str>,
+    ) -> FrameToken {
+        let id = self.next_id;
+        increment(&mut self.next_id, &mut self.invalid);
+        if self.overflow_depth > 0 || self.frames.len() == MAX_ACTIVE_FRAMES {
+            self.invalid = true;
+            self.overflow_depth = self.overflow_depth.saturating_add(1);
+        } else {
+            let mut frame = Frame {
+                id,
+                kind,
+                root: kind == ReceiptKind::Classified && self.frames.is_empty(),
+                initial_type,
+                current_type: None,
+                encountered_types: Vec::new(),
+                observations: BTreeMap::new(),
+                terminal: ReceiptTerminal::Returned,
+            };
+            if let Some(file_type) = initial_type {
+                frame.encounter(file_type);
+            }
+            self.frames.push(frame);
+        }
+        FrameToken {
+            id,
+            depth: self.frames.len().saturating_add(self.overflow_depth),
+        }
+    }
+
+    pub(super) fn identify(&mut self, file_type: &'static str) {
+        if self.overflow_depth > 0 {
+            return;
+        }
+        match self.frames.last_mut() {
+            Some(frame)
+                if frame.initial_type.is_none() && frame.kind == ReceiptKind::Classified =>
+            {
+                frame.initial_type = Some(file_type);
+                frame.encounter(file_type);
+            }
+            _ => self.invalid = true,
+        }
+    }
+
+    pub(super) fn encounter(&mut self, file_type: &'static str) {
+        if self.overflow_depth > 0 {
+            return;
+        }
+        match self.frames.last_mut() {
+            Some(frame) if frame.initial_type.is_some() => frame.encounter(file_type),
+            _ => self.invalid = true,
+        }
+    }
+
+    pub(super) fn mark_terminal(&mut self, terminal: ReceiptTerminal) {
+        if self.overflow_depth > 0 {
+            return;
+        }
+        match self.frames.last_mut() {
+            Some(frame) => frame.terminal = frame.terminal.max(terminal),
+            None => self.invalid = true,
+        }
+    }
+
+    pub(super) fn close(&mut self, token: FrameToken, terminal: ReceiptTerminal) {
+        let depth = self.frames.len().saturating_add(self.overflow_depth);
+        if depth == 0 || depth != token.depth {
+            self.invalid = true;
+            return;
+        }
+        if self.overflow_depth > 0 {
+            self.overflow_depth -= 1;
+            return;
+        }
+        if !self.frames.last().is_some_and(|frame| frame.id == token.id) {
+            self.invalid = true;
+            return;
+        }
+        let frame = self.frames.pop().expect("checked frame depth");
+        let Some(initial_type) = frame.initial_type else {
+            self.invalid = true;
+            return;
+        };
+        let pattern = ReceiptPattern {
+            kind: frame.kind,
+            root: frame.root,
+            initial_type,
+            encountered_types: frame.encountered_types,
+            observations: frame
+                .observations
+                .into_iter()
+                .map(|((scope, stage, outcome), count)| ReceiptObservation {
+                    scope,
+                    stage,
+                    outcome,
+                    count,
+                })
+                .collect(),
+            terminal: frame.terminal.max(terminal),
+        };
+        if let Some(existing) = self
+            .receipts
+            .iter_mut()
+            .find(|existing| existing.pattern == pattern)
+        {
+            increment(&mut existing.count, &mut self.invalid);
+        } else if self.receipts.len() == MAX_PATTERNS {
+            self.invalid = true;
+        } else {
+            self.receipts.push(ReceiptCount { pattern, count: 1 });
+        }
+    }
+
+    pub(super) fn record(&mut self, scope: StageScope, stage: ReceiptStage, outcome: StageOutcome) {
+        increment(
+            self.counts
+                .entry((scope, stage.aggregate(), outcome))
+                .or_default(),
+            &mut self.invalid,
+        );
+        match scope {
+            StageScope::Scan => {
+                if stage != ReceiptStage::Finalization
+                    || !self.frames.is_empty()
+                    || self.overflow_depth > 0
+                {
+                    self.invalid = true;
+                }
+            }
+            StageScope::Object(file_type) => {
+                if self.overflow_depth > 0 {
+                    return;
+                }
+                match self.frames.last_mut() {
+                    Some(frame)
+                        if stage != ReceiptStage::Finalization
+                            && frame.encountered_types.contains(&file_type) =>
+                    {
+                        increment(
+                            frame
+                                .observations
+                                .entry((scope, stage, outcome))
+                                .or_default(),
+                            &mut self.invalid,
+                        );
+                    }
+                    _ => self.invalid = true,
+                }
+            }
+        }
+    }
+
+    pub(super) fn record_native(
+        &mut self,
+        layer_type: Option<&'static str>,
+        stage: Stage,
+        outcome: StageOutcome,
+    ) {
+        let stage = ReceiptStage::native(stage);
+        let current = self.frames.last().and_then(|frame| frame.current_type);
+        if self.overflow_depth > 0 {
+            // The omitted frame has no reliable type identity.
+            return;
+        }
+        match (stage, current, layer_type) {
+            (Some(stage), Some(file_type), Some(layer_type)) if file_type == layer_type => {
+                self.record(StageScope::Object(file_type), stage, outcome)
+            }
+            _ => self.invalid = true,
+        }
     }
 
     pub fn count(&self, scope: StageScope, stage: Stage, outcome: StageOutcome) -> u64 {
@@ -73,4 +431,42 @@ impl StageEvidence {
                 count,
             })
     }
+
+    pub fn receipts(&self) -> impl Iterator<Item = &ReceiptCount> {
+        self.receipts.iter()
+    }
+
+    /// Grouped receipt counts account for all observed object calls.
+    /// This does not prove all applicable calls occurred or all objects were admitted.
+    pub fn receipts_accounted(&self) -> bool {
+        if self.invalid || !self.frames.is_empty() || self.overflow_depth != 0 {
+            return false;
+        }
+        let mut attributed = BTreeMap::<_, u64>::new();
+        for receipt in &self.receipts {
+            for observation in &receipt.pattern.observations {
+                let Some(weighted) = receipt.count.checked_mul(observation.count) else {
+                    return false;
+                };
+                let entry = attributed
+                    .entry((
+                        observation.scope,
+                        observation.stage.aggregate(),
+                        observation.outcome,
+                    ))
+                    .or_default();
+                let Some(total) = entry.checked_add(weighted) else {
+                    return false;
+                };
+                *entry = total;
+            }
+        }
+        self.counts
+            .iter()
+            .filter(|((scope, _, _), _)| matches!(scope, StageScope::Object(_)))
+            .eq(attributed.iter())
+    }
 }
+
+#[cfg(test)]
+mod tests;

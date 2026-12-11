@@ -14,6 +14,12 @@ pub(super) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BytecodeMode {
+    Auto,
+    ForceInterpreter,
+}
+
 #[derive(Debug)]
 pub(super) struct Config {
     pub database_directory: PathBuf,
@@ -27,6 +33,7 @@ pub(super) struct Config {
     pub phishing_signatures: bool,
     pub bytecode: bool,
     pub bytecode_unsigned: bool,
+    pub bytecode_mode: BytecodeMode,
     pub bytecode_timeout: Duration,
     pub stream_max_length: u64,
     pub objects: Options,
@@ -87,6 +94,7 @@ impl Default for Config {
             phishing_signatures: true,
             bytecode: true,
             bytecode_unsigned: false,
+            bytecode_mode: BytecodeMode::Auto,
             bytecode_timeout: Duration::from_millis(10_000),
             stream_max_length: 100 << 20,
             objects: Options::default(),
@@ -182,7 +190,10 @@ impl Config {
                 self.bytecode_timeout =
                     Duration::from_millis(if millis == 0 { 60_000 } else { millis });
             }
-            "BytecodeMode" if matches!(value, "Auto" | "ForceInterpreter") => {}
+            "BytecodeMode" if value == "Auto" => self.bytecode_mode = BytecodeMode::Auto,
+            "BytecodeMode" if value == "ForceInterpreter" => {
+                self.bytecode_mode = BytecodeMode::ForceInterpreter
+            }
             "MaxFileSize" => self.objects.max_file_size = size(value)?,
             "MaxScanSize" => self.objects.max_scan_size = size(value)?,
             "MaxFiles" => self.objects.max_files = number(value)?,

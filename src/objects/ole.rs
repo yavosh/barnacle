@@ -1,5 +1,5 @@
 //! Extract ordinary compound-file streams and native Package attachments.
-use super::{ChildSink, Handling};
+use super::{ChildSink, Handling, Stage, StageOutcome};
 use cfb::CompoundFile;
 use directory::{Inventory, Stream};
 use input::Input;
@@ -86,9 +86,16 @@ fn raw(
         return Ok(filename.map(|_| Handling::Complete));
     }
     let mut stream = Input::open(doc, directory, entry)?;
-    Ok(sink
-        .child(&mut stream, None, filename)?
-        .then_some(Handling::Stopped))
+    let stopped = sink.child(&mut stream, None, filename)?;
+    sink.record_native_stage(
+        Stage::OleStream,
+        if stopped {
+            StageOutcome::Stopped
+        } else {
+            StageOutcome::Returned
+        },
+    );
+    Ok(stopped.then_some(Handling::Stopped))
 }
 
 // Stock scans the temporary stream files under their hashed names on the Package path.
@@ -120,8 +127,22 @@ fn native_payload(
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
     match payload(Input::open(doc, directory, entry)?, sink) {
-        Err(e) if input::malformed(&e) && e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
-        result => result,
+        Err(e) if input::malformed(&e) && e.kind() == io::ErrorKind::UnexpectedEof => {
+            sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
+            Ok(false)
+        }
+        Ok(stopped) => {
+            sink.record_native_stage(
+                Stage::OleNativePayload,
+                if stopped {
+                    StageOutcome::Stopped
+                } else {
+                    StageOutcome::Returned
+                },
+            );
+            Ok(stopped)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -131,7 +152,16 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         sink.record_handler_omission();
         return Ok(Handling::Complete);
     }
-    let Some(directory) = Inventory::read(bytes, sink)? else {
+    let inventory = Inventory::read(bytes, sink)?;
+    sink.record_native_stage(
+        Stage::OleInventory,
+        if inventory.is_some() {
+            StageOutcome::Returned
+        } else {
+            StageOutcome::Incomplete
+        },
+    );
+    let Some(directory) = inventory else {
         return Ok(Handling::Incomplete);
     };
     sink.check()?;
@@ -175,7 +205,16 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         if temporary_pass && named(entry, &["_vba_project", "dir"]) {
             return Ok(Handling::Incomplete);
         }
-        match office::kind(&mut doc, &directory, entry, sink)? {
+        let kind = office::kind(&mut doc, &directory, entry, sink)?;
+        sink.record_native_stage(
+            Stage::OleOfficeKind,
+            if matches!(&kind, office::Kind::Unsupported) {
+                StageOutcome::Incomplete
+            } else {
+                StageOutcome::Returned
+            },
+        );
+        match kind {
             office::Kind::Ordinary => {}
             office::Kind::Pictures => pictures = true,
             office::Kind::Unsupported => return Ok(Handling::Incomplete),
@@ -183,7 +222,9 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     }
     if !temporary_pass {
         if pictures {
-            return temporary::workbooks(&mut doc, &directory, sink);
+            let result = temporary::workbooks(&mut doc, &directory, sink)?;
+            sink.record_native_handling(Stage::OleWorkbookPass, result);
+            return Ok(result);
         }
         for (preceding, entry) in directory.streams.iter().enumerate() {
             sink.check()?;
@@ -197,7 +238,9 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         return Ok(Handling::Complete);
     }
     if pictures {
-        return temporary::scan(&mut doc, &directory, true, sink);
+        let result = temporary::scan(&mut doc, &directory, true, sink)?;
+        sink.record_native_handling(Stage::OleTemporaryPass, result);
+        return Ok(result);
     }
     let mut candidates = directory
         .streams
@@ -208,7 +251,9 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         return Ok(Handling::Complete);
     };
     if candidates.next().is_some() {
-        return temporary::scan(&mut doc, &directory, false, sink);
+        let result = temporary::scan(&mut doc, &directory, false, sink)?;
+        sink.record_native_handling(Stage::OleTemporaryPass, result);
+        return Ok(result);
     }
     let Some(normalized) = normalized_name(&entry.name) else {
         return Ok(Handling::Incomplete);

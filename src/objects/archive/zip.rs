@@ -1,5 +1,5 @@
 use super::{ChildSink, Handling, decoded};
-use crate::objects::Snapshot;
+use crate::objects::{Snapshot, Stage};
 use deflate64::InflaterManaged;
 use flate2::read::DeflateDecoder;
 use std::io::{self, Cursor, Read, Write};
@@ -78,6 +78,12 @@ impl<'a> Entry<'a> {
     }
 
     fn visit(&self, sink: &mut dyn ChildSink, track_unpack: bool) -> io::Result<Handling> {
+        let result = self.visit_inner(sink, track_unpack)?;
+        sink.record_native_handling(Stage::ZipMember, result);
+        Ok(result)
+    }
+
+    fn visit_inner(&self, sink: &mut dyn ChildSink, track_unpack: bool) -> io::Result<Handling> {
         if self.flags & 0x2000 != 0 {
             return Ok(Handling::Incomplete);
         }
@@ -611,6 +617,12 @@ pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::
 }
 
 pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
+    let result = extract_members(bytes, sink)?;
+    sink.record_native_handling(Stage::ZipMembers, result);
+    Ok(result)
+}
+
+fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     if let Some(Directory {
         offset: directory_offset,
         count,

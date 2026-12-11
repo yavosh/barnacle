@@ -1,5 +1,5 @@
 //! Scan PDF streams after the raw PDF matcher, in physical indirect-object order.
-use super::{ChildSink, Handling, HookControl, Limit, ObjectBytes, Snapshot};
+use super::{ChildSink, Handling, HookControl, Limit, ObjectBytes, Snapshot, Stage, StageOutcome};
 use crate::bytecode::PdfPhase;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -804,7 +804,16 @@ fn parse<'a>(
         {
             return Ok(None);
         }
-        match security::Security::open(id, dict, &data[at..]) {
+        let access = security::Security::open(id, dict, &data[at..]);
+        sink.record_native_stage(
+            Stage::PdfSecurity,
+            if matches!(&access, Some(security::Access::Open(_))) {
+                StageOutcome::Returned
+            } else {
+                StageOutcome::Incomplete
+            },
+        );
+        match access {
             Some(security::Access::Open(handler)) => pdf.security = Some(*handler),
             Some(security::Access::Locked) => pdf.locked = true,
             None => return Ok(None),
@@ -858,13 +867,21 @@ pub(super) fn extract(
     }
     let data = &data[start..];
 
-    let Some(mut pdf) = parse(
+    let parsed = parse(
         data,
         options.heuristic_alerts || hooks.is_some(),
         hooks.as_mut(),
         sink,
-    )?
-    else {
+    )?;
+    sink.record_native_stage(
+        Stage::PdfInventory,
+        if parsed.is_some() {
+            StageOutcome::Returned
+        } else {
+            StageOutcome::Incomplete
+        },
+    );
+    let Some(mut pdf) = parsed else {
         return Ok(Handling::Incomplete);
     };
     sink.check()?;
@@ -1273,7 +1290,16 @@ fn visit_dump(
     let post = hooks.filter(|_| {
         sink.child_limit().is_none() && !data.is_empty() && (data.len() as u64) <= sink.remaining()
     });
-    if sink.child_bytes(data, None)? {
+    let stopped = sink.child_bytes(data, None)?;
+    sink.record_native_stage(
+        Stage::PdfStream,
+        if stopped {
+            StageOutcome::Stopped
+        } else {
+            StageOutcome::Returned
+        },
+    );
+    if stopped {
         return Ok(true);
     }
     if let Some(hooks) = post
@@ -1296,12 +1322,14 @@ fn scan_page_text(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {
     if denied || may_exceed_size {
         let stop_after = if may_exceed_size { remaining.max(5) } else { 5 };
         let size = page_text(data, sink, None, stop_after)?;
+        sink.record_native_stage(Stage::PdfText, StageOutcome::Returned);
         if size <= 5 || sink.skip_declared_size(size) || !sink.can_enter_child() {
             return Ok(false);
         }
     }
     let mut snapshot = Snapshot::new(sink.temporary_directory());
     let size = page_text(data, sink, Some(&mut snapshot), u64::MAX)?;
+    sink.record_native_stage(Stage::PdfText, StageOutcome::Returned);
     if size <= 5 {
         return Ok(false);
     }
