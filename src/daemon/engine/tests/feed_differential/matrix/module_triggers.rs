@@ -340,7 +340,56 @@ fn portable_executable(parts: &[Part]) -> Option<Vec<u8>> {
     Some(image)
 }
 
-/// An input of the trigger's target type, or `None` when this builder has no carrier.
+/// A PDF whose single unfiltered stream holds `body`.
+fn pdf(body: &[u8]) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Length ".to_vec();
+    pdf.extend(format!("{} >>\nstream\n", body.len()).as_bytes());
+    pdf.extend(body);
+    pdf.extend(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    pdf
+}
+
+/// An uncompressed Flash file with free parts inside one metadata tag.
+/// Absolute parts must already match the file header.
+fn flash(parts: &[Part], filler: u8) -> Option<Vec<u8>> {
+    let mut payload = Vec::new();
+    for part in parts {
+        match part.at {
+            At::Any => {
+                for _ in 0..part.copies {
+                    let at = payload.len();
+                    put(&mut payload, at, &[filler])?;
+                    let at = payload.len();
+                    put(&mut payload, at, &part.bytes)?;
+                }
+            }
+            At::Absolute(_) => (),
+            At::EntryPoint(_) | At::Section(..) | At::EndOfFile(_) => return None,
+        }
+    }
+    // A zero-sized stage, 12 frames per second, and one frame.
+    let mut body = vec![8, 0, 0, 12, 1, 0];
+    // Metadata tag 77 with a long-form length.
+    body.extend(((77u16 << 6) | 63).to_le_bytes());
+    body.extend(u32::try_from(payload.len()).ok()?.to_le_bytes());
+    body.extend(payload);
+    // ShowFrame and End tags.
+    body.extend([0x40, 0, 0, 0]);
+    let mut file = b"FWS\x0d".to_vec();
+    file.extend(u32::try_from(8 + body.len()).ok()?.to_le_bytes());
+    file.extend(body);
+    for part in parts.iter().filter(|part| part.copies > 0) {
+        if let At::Absolute(at) = part.at {
+            let end = at.checked_add(part.bytes.len())?;
+            if file.get(at..end)? != part.bytes {
+                return None;
+            }
+        }
+    }
+    Some(file)
+}
+
+/// An input that carries the trigger's target type, or `None` when this builder has no carrier.
 fn carrier(trigger: &str) -> Option<(u32, Vec<u8>)> {
     let target = trigger
         .split(';')
@@ -349,6 +398,11 @@ fn carrier(trigger: &str) -> Option<(u32, Vec<u8>)> {
         .find_map(|attribute| attribute.strip_prefix("Target:"))?
         .parse::<u32>()
         .ok()?;
+    let in_pdf = trigger
+        .split(';')
+        .nth(1)?
+        .split(',')
+        .any(|attribute| attribute == "Container:CL_TYPE_PDF");
     let mut filler = if matches!(target, 3 | 7) { b'x' } else { 0 };
     // Filler must not form a subsignature whose count condition requires it to be absent.
     if parts(trigger, filler)?.iter().any(|part| part.copies == 0) {
@@ -368,14 +422,10 @@ fn carrier(trigger: &str) -> Option<(u32, Vec<u8>)> {
             text.push(b'\n');
             text
         }
-        10 => {
-            let body = flat(&parts, Vec::new(), b'\n')?;
-            let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Length ".to_vec();
-            pdf.extend(format!("{} >>\nstream\n", body.len()).as_bytes());
-            pdf.extend(&body);
-            pdf.extend(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
-            pdf
-        }
+        // A graphics trigger restricted to PDF containers matches an extracted stream.
+        5 if in_pdf => pdf(&flat(&parts, Vec::new(), filler)?),
+        10 => pdf(&flat(&parts, Vec::new(), b'\n')?),
+        11 => flash(&parts, filler)?,
         _ => return None,
     };
     Some((target, bytes))
@@ -392,11 +442,11 @@ fn slow_stock_outcome(socket: &Path, bytes: &[u8]) -> Outcome {
     stock_reply(request())
 }
 
-#[test]
-#[ignore = "requires pinned Debian clamd and BARNACLE_CVD_DIR"]
-fn signed_module_triggers() -> io::Result<()> {
-    let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap()).canonicalize()?;
-    let (name, length, digest) = barnacle::bytecode::PINNED_ARCHIVE;
+/// The archive member count, eligible triggers, and an optional input for each trigger.
+type Inputs = (usize, Vec<String>, Vec<Option<(u32, Vec<u8>)>>);
+
+fn trigger_inputs(snapshot: &Path) -> io::Result<Inputs> {
+    let (name, _, _) = barnacle::bytecode::PINNED_ARCHIVE;
     let (mut members, mut triggers) = (0, Vec::new());
     barnacle::bytecode::visit_verified_members(File::open(snapshot.join(name))?, |_, bytes| {
         members += 1;
@@ -410,7 +460,16 @@ fn signed_module_triggers() -> io::Result<()> {
         }
         Ok(())
     })?;
-    let carriers: Vec<_> = triggers.iter().map(|trigger| carrier(trigger)).collect();
+    let carriers = triggers.iter().map(|trigger| carrier(trigger)).collect();
+    Ok((members, triggers, carriers))
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and BARNACLE_CVD_DIR"]
+fn signed_module_triggers() -> io::Result<()> {
+    let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap()).canonicalize()?;
+    let (name, length, digest) = barnacle::bytecode::PINNED_ARCHIVE;
+    let (members, triggers, carriers) = trigger_inputs(&snapshot)?;
 
     let mut f = Fixture::new();
     link_verified_archive(&f, &snapshot.join(name), name, length, digest);
@@ -468,14 +527,14 @@ fn signed_module_triggers() -> io::Result<()> {
     // One input runs a logical module until the 10-second bytecode timeout in both engines.
     // Stock ran 0.7 to 1.9 billion opcodes per run in two traces without finishing.
     // The opcode count depends on host speed. Every run ended in a miss.
-    assert_eq!((members, triggers.len(), built, entered), (85, 82, 76, 71));
+    assert_eq!((members, triggers.len(), built, entered), (85, 82, 79, 74));
     assert_eq!(
         (
             summary.exact_findings,
             summary.complete_misses,
             summary.incomplete
         ),
-        (9, 63, 4),
+        (9, 66, 4),
         "{summary:?}"
     );
     assert_eq!(
@@ -486,11 +545,93 @@ fn signed_module_triggers() -> io::Result<()> {
     assert_eq!(
         distinct,
         qualification::DistinctCounts {
-            logical: 65,
+            logical: 67,
             pdf: 2,
             pe_all: 2,
             pe_unpacker: 5,
         }
     );
+    Ok(())
+}
+
+/// The same inputs against the complete signed feed. Ordinary signatures can win first.
+#[test]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR, and BARNACLE_LATER_DAILY_CVD"]
+fn signed_triggers_full_feed() -> io::Result<()> {
+    let snapshot = PathBuf::from(std::env::var_os("BARNACLE_CVD_DIR").unwrap()).canonicalize()?;
+    let later =
+        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let (_, _, carriers) = trigger_inputs(&snapshot)?;
+    for (daily, version) in [
+        (None, PINNED_VERSION),
+        (Some(later.as_path()), LATER_VERSION),
+    ] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        let stock: Vec<_> = {
+            let (_daemon, socket) = start_verified_stock(&f, STOCK_OPTIONS, version)?;
+            carriers
+                .iter()
+                .map(|carrier| {
+                    carrier
+                        .as_ref()
+                        .map(|(_, bytes)| slow_stock_outcome(&socket, bytes))
+                })
+                .collect()
+        };
+        let mut db = Generation::load(&f.config)?;
+        assert_eq!(db.version(), version);
+        db.partial_only = false;
+        db.needs_hashes = db.has_hash_rules;
+        qualification::take_distinct();
+        let mut summary = Summary::default();
+        for (index, (carrier, stock)) in carriers.iter().zip(stock).enumerate() {
+            let (Some((target, bytes)), Some(stock)) = (carrier, stock) else {
+                continue;
+            };
+            let (reported, internal, counts) = qualified_scan(&db, bytes);
+            summary.record(&stock, &internal);
+            println!(
+                "{version}\t{index}\ttarget={target}\tstock={stock:?}\treported={reported:?}\tinternal={internal:?}\tinvocations={counts:?}"
+            );
+            let expected_reported = match &internal {
+                Outcome::Found(name) => Outcome::Found(name.clone()),
+                Outcome::Miss | Outcome::Incomplete => Outcome::Incomplete,
+                other => panic!("input {index}: unexpected internal outcome {other:?}"),
+            };
+            assert_eq!(
+                reported, expected_reported,
+                "{version} input {index} reported"
+            );
+        }
+        let distinct = qualification::take_distinct();
+        println!("{version}\tsummary={summary:?}\tdistinct={distinct:?}");
+        // Barnacle no longer enters the signed EICAR module, and it enters the Windows
+        // imaging module. The counts stay the same.
+        assert_eq!(
+            (
+                summary.exact_findings,
+                summary.complete_misses,
+                summary.incomplete
+            ),
+            (9, 67, 3),
+            "{version}: {summary:?}"
+        );
+        assert_eq!(
+            summary.disagreements + summary.errors + summary.skipped,
+            0,
+            "{version}: full-feed trigger coverage is not qualified: {summary:?}"
+        );
+        assert_eq!(
+            distinct,
+            qualification::DistinctCounts {
+                logical: 67,
+                pdf: 2,
+                pe_all: 2,
+                pe_unpacker: 5,
+            },
+            "{version}"
+        );
+    }
     Ok(())
 }
