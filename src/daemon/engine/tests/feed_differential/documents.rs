@@ -1,6 +1,8 @@
 //! Signed-feed differential for standard qpdf-generated document fixtures.
 use super::*;
 
+#[path = "../../../../../tests/common/pdf_artwork.rs"]
+mod pdf_artwork;
 #[path = "../../../../../tests/common/pdf_page.rs"]
 mod pdf_page;
 
@@ -148,6 +150,7 @@ fn signed_pdf_native_stage_receipts_follow_profile() -> io::Result<()> {
         include_bytes!("../../../../../tests/fixtures/pdf/open/ordinary.pdf"),
         include_bytes!("../../../../../tests/fixtures/pdf/open/r4.pdf"),
     ];
+    let image = pdf_artwork::artwork_page(true)?;
     let later = later_daily_from_env()?;
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
@@ -192,6 +195,33 @@ fn signed_pdf_native_stage_receipts_follow_profile() -> io::Result<()> {
                 assert!(observed);
                 assert!(matches!(result, ScanResult::Incomplete));
             }
+            let mut observed = false;
+            let result = db.scan_checked_observed(
+                image.as_slice(),
+                || Ok(()),
+                |result| {
+                    observed = true;
+                    let evidence = &result.stage_evidence;
+                    assert!(evidence.receipts_accounted());
+                    assert_eq!(
+                        evidence.count(scope, Stage::PdfHookParsed, StageOutcome::Returned),
+                        u64::from(enabled)
+                    );
+                    for (outcome, count) in [
+                        (StageOutcome::Returned, 1),
+                        (StageOutcome::Unrecognized, if enabled { 0 } else { 5 }),
+                        (StageOutcome::Incomplete, if enabled { 5 } else { 0 }),
+                    ] {
+                        assert_eq!(
+                            evidence.count(scope, Stage::PdfPhysicalObject, outcome),
+                            count,
+                            "{version}: Bytecode={enabled} image {outcome:?}",
+                        );
+                    }
+                },
+            )?;
+            assert!(observed);
+            assert!(matches!(result, ScanResult::Incomplete));
         }
     }
     Ok(())

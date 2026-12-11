@@ -30,6 +30,10 @@ pub fn page(content: &[u8], filter: Option<&str>) -> io::Result<Vec<u8>> {
         &stream,
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ];
+    document(objects)
+}
+
+pub fn document(objects: &[&[u8]]) -> io::Result<Vec<u8>> {
     let mut pdf = b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets = Vec::new();
     for (index, object) in objects.iter().enumerate() {

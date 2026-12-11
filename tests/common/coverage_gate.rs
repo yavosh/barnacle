@@ -127,6 +127,11 @@ pub fn paired_scan(
         let scratch = tempfile::tempdir_in(root)?;
         let config = scratch.path().join("config");
         let socket = scratch.path().join("sock");
+        let bytecode_default = if options.lines().any(|line| line.starts_with("Bytecode ")) {
+            ""
+        } else {
+            "Bytecode yes\n"
+        };
         let unsigned_default = if options
             .lines()
             .any(|line| line.starts_with("BytecodeUnsigned "))
@@ -139,7 +144,7 @@ pub fn paired_scan(
             &config,
             format!(
                 "Foreground yes\nDisableCache yes\nSelfCheck 0\nDetectPUA no\n\
-                 Bytecode yes\n{unsigned_default}BytecodeMode ForceInterpreter\n\
+                 {bytecode_default}{unsigned_default}BytecodeMode ForceInterpreter\n\
                  DatabaseDirectory {}\nLocalSocket {}\nTemporaryDirectory {}\n{options}",
                 db.display(),
                 socket.display(),

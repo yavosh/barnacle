@@ -217,6 +217,7 @@ The ledger also observes these native document calls.
 | `PdfStream` | The recovered stream enters child scanning, produces a stop, is too short to scan, or is denied admission. |
 | `PdfPackedDirectory` | An inspected carrier needs the declared member count, distinct member IDs within the carrier, nonempty bodies, and a consumed numeric index. An uninspected carrier records `Incomplete` on normal return. |
 | `PdfPackedMembers` | The deferred member pass records its outcome. A denied member or page-text view records `Incomplete`, even if the pass can continue. |
+| `PdfPhysicalObject` | Each accounted physical object records its dump or exclusion outcome on the enclosing PDF. A denied selected view, unresolved exclusion, or inventory discrepancy records `Incomplete`. |
 | `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |
 | `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. |
 | `ScriptNormalization` | The source object records the normalized view's result, a source-size policy exclusion, or denied admission. The view's matcher has its own receipt. |
@@ -271,6 +272,28 @@ cargo test --release --locked --test object_pdf_streams \
 
 Cross-carrier identity, cross-reference handling, and remaining decoder paths still need evidence.
 The raw logs are under `revision-pdf-packed-receipts/` in the ignored qualification artifact directory.
+
+Stock applies dump flags per object and skips non-DCT images unless bytecode forces a dump. [Stock dump selection](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1379-L1395)
+Barnacle reconciles parser discoveries with retained objects and ordinary no-dump objects.
+It also accounts for passive destinations promoted into the scan list.
+When PDF hooks apply, dump exclusions with unresolved override behavior remain incomplete.
+The physical object outcome includes the decoded stream and any applicable page-text admission.
+The local controls compare object counts, a passive destination, and separate file-count denials before and after the raw page stream.
+A valid incremental font update also repeats a physical object identity. The earlier revision returned inventory evidence for this file. The revised receipt marks the inventory incomplete.
+The paired controls use the same inert bytes as an image and as an attachment, with bytecode disabled.
+They also check the earlier page-stream finding and the attachment's exact file-count boundary.
+All 10 comparisons produced the expected replies, with six exact findings and four incomplete replies.
+The signed receipt test checks how enabling bytecode changes the image exclusion on both feeds.
+
+```sh
+cargo test --locked --test coverage_gate_pdf_text pdf_physical_receipts_account_for_inventory_and_admission
+cargo test --release --locked --test coverage_gate_pdf_text \
+  verified_archive_pdf_physical_selection_matches_stock -- --ignored --nocapture
+cargo test --release --locked --features qualification --bin barnacle \
+  signed_pdf_native_stage_receipts_follow_profile -- --ignored --nocapture
+```
+
+The raw logs are under `revision-pdf-physical-receipts/` in the ignored qualification artifact directory.
 
 ## Modern Office
 
