@@ -51,6 +51,14 @@ fn traversal_evidence_distinguishes_walk_omission_and_stop() -> io::Result<()> {
             ["CL_TYPE_ZIP", "CL_TYPE_TEXT_ASCII"]
         );
         assert_eq!(evidence.skipped_object, skipped);
+        assert_eq!(
+            evidence.stage_evidence.count(
+                StageScope::Object("CL_TYPE_TEXT_ASCII"),
+                Stage::Classification,
+                StageOutcome::Returned
+            ),
+            if skipped { 1 } else { 2 }
+        );
         assert!(evidence.finished);
         assert!(!evidence.limit_reached);
         assert!(!evidence.handler_omission);
@@ -71,6 +79,22 @@ fn traversal_evidence_distinguishes_walk_omission_and_stop() -> io::Result<()> {
     assert_eq!(evidence.root_type, Some("CL_TYPE_ZIP"));
     assert_eq!(evidence.encountered_types, ["CL_TYPE_ZIP"]);
     assert!(evidence.limit_reached);
+    assert_eq!(
+        evidence.stage_evidence.count(
+            StageScope::Object("CL_TYPE_TEXT_ASCII"),
+            Stage::Classification,
+            StageOutcome::Returned
+        ),
+        0
+    );
+    assert_eq!(
+        evidence.stage_evidence.count(
+            StageScope::Scan,
+            Stage::Finalization,
+            StageOutcome::Returned
+        ),
+        1
+    );
     assert!(!evidence.skipped_object);
     assert!(!evidence.handler_omission);
 
@@ -88,6 +112,20 @@ fn traversal_evidence_distinguishes_walk_omission_and_stop() -> io::Result<()> {
         ["CL_TYPE_ZIP", "CL_TYPE_TEXT_ASCII"]
     );
     assert!(!evidence.finished);
+    assert_eq!(
+        evidence.stage_evidence.count(
+            StageScope::Object("CL_TYPE_TEXT_ASCII"),
+            Stage::RawSignatureEvaluation,
+            StageOutcome::Stopped
+        ),
+        1
+    );
+    assert!(
+        !evidence
+            .stage_evidence
+            .entries()
+            .any(|entry| entry.scope == StageScope::Scan)
+    );
     assert!(!evidence.skipped_object);
     assert!(!evidence.limit_reached);
     assert!(!evidence.handler_omission);
@@ -112,6 +150,22 @@ fn traversal_evidence_includes_normalized_text_views() -> io::Result<()> {
             evidence.encountered_types,
             ["CL_TYPE_TEXT_UTF16LE", "CL_TYPE_TEXT_ASCII"]
         );
+        assert_eq!(
+            evidence.stage_evidence.count(
+                StageScope::Object("CL_TYPE_TEXT_ASCII"),
+                Stage::RawSignatureEvaluation,
+                StageOutcome::Returned
+            ),
+            1
+        );
+        assert_eq!(
+            evidence.stage_evidence.count(
+                StageScope::Object("CL_TYPE_TEXT_ASCII"),
+                Stage::Classification,
+                StageOutcome::Returned
+            ),
+            0
+        );
         assert!(evidence.finished);
         assert!(!evidence.skipped_object);
         assert!(!evidence.limit_reached);
@@ -131,10 +185,101 @@ fn traversal_evidence_records_ole_budget_omission() -> io::Result<()> {
     assert_eq!(evidence.verdict, Verdict::Miss);
     assert_eq!(evidence.root_type, Some("CL_TYPE_MSOLE2"));
     assert!(evidence.handler_omission);
+    assert_eq!(
+        evidence.stage_evidence.count(
+            StageScope::Object("CL_TYPE_MSOLE2"),
+            Stage::BeforeRawDispatch,
+            StageOutcome::Returned
+        ),
+        1
+    );
     assert!(evidence.finished);
     assert!(!evidence.limit_reached);
     let evidence = observe(bytes, &Options::default(), |_| Verdict::Miss)?;
     assert!(!evidence.handler_omission);
+    Ok(())
+}
+
+#[test]
+fn document_stage_evidence_records_parser_dispatch() -> io::Result<()> {
+    let cases: &[(&[u8], &str, Stage, StageOutcome, u64)] = &[
+        (
+            include_bytes!("../../tests/fixtures/pdf/open/ordinary.pdf"),
+            "CL_TYPE_PDF",
+            Stage::AfterRawDispatch,
+            StageOutcome::Returned,
+            1,
+        ),
+        (
+            include_bytes!("../../tests/fixtures/ooxml/report.docx"),
+            "CL_TYPE_OOXML_WORD",
+            Stage::BeforeRawDispatch,
+            StageOutcome::Returned,
+            1,
+        ),
+        (
+            include_bytes!("../../tests/fixtures/ooxml/report.xlsx"),
+            "CL_TYPE_OOXML_XL",
+            Stage::BeforeRawDispatch,
+            StageOutcome::Returned,
+            1,
+        ),
+        (
+            include_bytes!("../../tests/fixtures/ooxml/report.pptx"),
+            "CL_TYPE_OOXML_PPT",
+            Stage::BeforeRawDispatch,
+            StageOutcome::Returned,
+            1,
+        ),
+        (
+            include_bytes!("../../tests/fixtures/xls/arithmetic.xls"),
+            "CL_TYPE_MSOLE2",
+            Stage::BeforeRawDispatch,
+            StageOutcome::Returned,
+            1,
+        ),
+        (
+            include_bytes!("../../tests/fixtures/legacy-office/inventory.doc"),
+            "CL_TYPE_MSOLE2",
+            Stage::BeforeRawDispatch,
+            StageOutcome::Incomplete,
+            0,
+        ),
+        (
+            include_bytes!("../../tests/fixtures/legacy-office/inventory.ppt"),
+            "CL_TYPE_MSOLE2",
+            Stage::BeforeRawDispatch,
+            StageOutcome::Returned,
+            1,
+        ),
+    ];
+    for (bytes, file_type, parser_phase, outcome, raw_returns) in cases {
+        let evidence = observe(bytes, &Options::default(), |_| Verdict::Miss)?;
+        let scope = StageScope::Object(file_type);
+        assert_eq!(evidence.root_type, Some(*file_type));
+        assert_eq!(
+            evidence
+                .stage_evidence
+                .count(scope, Stage::Classification, StageOutcome::Returned),
+            1
+        );
+        assert_eq!(
+            evidence
+                .stage_evidence
+                .count(scope, *parser_phase, *outcome),
+            1,
+            "{file_type}: {:?}",
+            evidence.stage_evidence
+        );
+        assert_eq!(
+            evidence.stage_evidence.count(
+                scope,
+                Stage::RawSignatureEvaluation,
+                StageOutcome::Returned
+            ),
+            *raw_returns
+        );
+    }
     Ok(())
 }
 
@@ -144,7 +289,79 @@ fn traversal_evidence_does_not_classify_tiny_root() -> io::Result<()> {
     assert_eq!(evidence.verdict, Verdict::Miss);
     assert_eq!(evidence.root_type, None);
     assert!(evidence.encountered_types.is_empty());
+    assert_eq!(
+        evidence.stage_evidence.entries().collect::<Vec<_>>(),
+        [StageCount {
+            scope: StageScope::Scan,
+            stage: Stage::Finalization,
+            outcome: StageOutcome::Returned,
+            count: 1
+        }]
+    );
     assert!(evidence.skipped_object);
     assert!(evidence.finished);
+    Ok(())
+}
+
+#[test]
+fn stage_evidence_distinguishes_returns_from_absent_calls() -> io::Result<()> {
+    let bytes = b"please file the ordinary office receipt";
+    let options = Options {
+        scan_normalized_script: false,
+        ..Options::default()
+    };
+    let scope = StageScope::Object("CL_TYPE_TEXT_ASCII");
+    let miss = observe(bytes, &options, |_| Verdict::Miss)?;
+    assert_eq!(
+        miss.stage_evidence
+            .count(scope, Stage::Classification, StageOutcome::Returned),
+        1
+    );
+    assert_eq!(
+        miss.stage_evidence
+            .count(scope, Stage::BeforeRawDispatch, StageOutcome::Unrecognized),
+        1
+    );
+    assert_eq!(
+        miss.stage_evidence
+            .count(scope, Stage::RawSignatureEvaluation, StageOutcome::Returned),
+        1
+    );
+    assert_eq!(
+        miss.stage_evidence
+            .count(scope, Stage::AfterRawDispatch, StageOutcome::Unrecognized),
+        1
+    );
+    assert_eq!(
+        miss.stage_evidence.count(
+            StageScope::Scan,
+            Stage::Finalization,
+            StageOutcome::Returned
+        ),
+        1
+    );
+    assert!(
+        !miss
+            .stage_evidence
+            .entries()
+            .any(|entry| entry.stage == Stage::EmbeddedHandler)
+    );
+
+    let incomplete = observe(bytes, &options, |_| Verdict::Incomplete)?;
+    assert_eq!(incomplete.verdict, Verdict::Incomplete);
+    assert_eq!(
+        incomplete.stage_evidence.count(
+            scope,
+            Stage::RawSignatureEvaluation,
+            StageOutcome::Incomplete
+        ),
+        1
+    );
+    assert!(
+        !incomplete
+            .stage_evidence
+            .entries()
+            .any(|entry| matches!(entry.stage, Stage::AfterRawDispatch | Stage::Finalization))
+    );
     Ok(())
 }

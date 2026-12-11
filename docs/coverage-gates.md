@@ -26,9 +26,17 @@ Other native parser-level omissions that bypass the common visit paths remain un
 These flags do not establish that every enabled stage or object type received complete coverage.
 [Traversal](../src/objects.rs) · [Daemon policy](../src/daemon/engine.rs) · [Policy tests](../src/daemon/engine/tests.rs)
 
+The [stage evidence](../src/objects/coverage.rs) counts observed common dispatch returns by type, stage, and outcome.
+A normal return does not establish complete parser coverage.
+An unrecognized dispatch does not establish a qualified policy exclusion.
+An unobserved stage has no count.
+The aggregate cannot establish that each individual object completed its required stages.
+Per-object stage dispositions and approved generation and profile scopes remain required before clean verdicts.
+
 ## Stage inventory
 
 Use the ClamAV 1.4.3 `scanners.c` dispatch as the reference, including the raw recognition and post-processing stages.
+The [document stage audit](document-stage-audit.md) maps the applicable phases for PDF and all six Office formats.
 The compatibility matrix records coverage by configuration, rule family, and object handler.
 This inventory identifies the evidence to consult. It does not prove complete stage qualification.
 

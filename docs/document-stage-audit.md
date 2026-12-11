@@ -1,0 +1,215 @@
+# Document scan stage audit
+
+## Scope
+
+This audit covers PDF, DOCX, XLSX, PPTX, DOC, XLS, and PPT.
+Use the ClamAV 1.4.3+dfsg-1 Debian 13 arm64 daemon as the reference.
+The pinned [scanner dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c) defines the applicable stages.
+The local `stock-scanners.c` reference copy has SHA-256 `591abfd9c277089836150216fe33c45d2d92830d16e8f917b7996f11688dc1d1`.
+`cli_magic_scan` runs the common stages and dispatches each classified object to its handlers.
+It also dispatches objects produced by other handlers.
+
+The implementation audit starts from the Barnacle candidate at commit `8a2ce3f`.
+The runtime stage evidence described below extends that baseline.
+It does not qualify clean verdicts or authorize deployment.
+Keep stock clamd authoritative.
+
+## Evidence status
+
+Use these three terms consistently:
+
+- **Supported:** Barnacle implements a stage for some inputs and options.
+- **Observed:** A specified comparison exercised a supported stage or its public outcome.
+- **Qualified:** Evidence establishes the required behavior for the entire approved scope.
+
+A stage can be supported and observed without being qualified.
+A stock clean reply and a Barnacle matcher miss do not establish completeness.
+The tables identify existing implementation and evidence, then state the evidence still required.
+No document group qualifies for a clean verdict.
+
+## Qualification inputs
+
+The [coverage gate evidence](coverage-gates.md) pins the reference package and archive digests.
+Use main v63, bytecode v339, and daily v28187 or the independently verified daily v28197 representation.
+Treat the later CVD and CLD as distinct inputs.
+A daily version reply alone does not identify the database bytes.
+[`VerifiedArchive::provenance`](../src/daemon/engine/cvd.rs) records the verified archive SHA-256.
+The generation's `has_archive` flag only identifies the presence of authenticated archives.
+It does not establish membership in a qualified profile.
+
+Bind approval to the exact archive bytes, local overlay set, binary revision, and reference platform.
+Record the effective detection options and dynamic module settings.
+Include object parsing, bytecode, PUA, phishing, PCRE, scan limits, and detection precedence.
+An archive update or configuration change needs qualification for the resulting profile.
+
+The document comparisons use both verified daily generations and the ordinary corpus recorded in the coverage gate evidence.
+They cover 33 documents across the seven formats.
+The 66 stock clean replies correspond to 66 Barnacle incomplete replies.
+Seven local whole-file hash controls per generation produce 12 exact findings and two incomplete replies.
+The controls verify those envelope outcomes, not the full content of any format.
+The [PDF document comparisons](bytecode.md#standard-qpdf-document-qualification) broaden ordinary PDF and bytecode evidence.
+The [strict limit and policy comparisons](coverage-gates.md#omission-evidence-and-alternate-archive-run) add bounded coverage under different settings.
+
+## Stage-specific controls
+
+The [stage matrix](../tests/coverage_gate_document_stages.rs) uses fixed local rules for ordinary extracted content.
+It verifies PDF attachments, Office package members, and legacy XLS picture and report views.
+It compares child-only and competing envelope and child rules.
+It also tests disabled parsers and scan-size boundaries.
+
+The first full-feed run recorded 54 observations: 40 exact findings and 14 incomplete replies.
+Two stock applicability expectations differed from the earlier local-only comparison.
+Both verified generations selected the same ordinary spreadsheet member rule, and Barnacle agreed.
+The isolated stylesheet rule produced four stock OK and candidate incomplete responses.
+This does not provide a positive normalization control for that stylesheet under the full-feed profile.
+Legacy DOC and PPT still need parser-produced content controls.
+
+The final replay pins all 58 paired outcomes and passed without reply mismatches.
+Run the two comparisons with the verified archive inputs:
+
+```sh
+cargo test --release --locked --features qualification --test coverage_gate_document_stages \
+  -- --ignored --nocapture --test-threads=1
+```
+
+The regression run passed 436 tests, with 195 ignored and specialized overlap-trigger tests excluded.
+A prior parallel run encountered a local listener port collision. The serial replay passed.
+Formatting, Clippy, and build passed.
+The ignored qualification artifact directory contains the raw logs under `revision-document-stage-audit/`.
+
+## Common stages
+
+A generation has one database preparation stage.
+Apply the object stages to the root object and each admitted nested object.
+Finalization applies to the whole scan.
+A handler can create new objects, normalized views, or additional matching passes over the same bytes.
+Each such stage has its own applicability and completion status.
+
+| Stock stage | Barnacle implementation and observed evidence | Remaining qualification |
+| --- | --- | --- |
+| Engine and database preparation. `cl_load` and `cl_engine_compile` activate rule families before `cli_magic_scan`. | [`Generation::load_sources`](../src/daemon/engine.rs) validates archive inputs and builds immutable indexes. [Database coverage and reload tests](compatibility-matrix.md#database-coverage) | Bind qualification to authenticated archive bytes, local rules, active rule eligibility, and the exact effective options. Reject unknown or unqualified scope. |
+| Object admission, classification, and context. `cli_magic_scan` updates limits and determines the file type. | [`Traversal::visit` and `visit_map`](../src/objects.rs), [`FileType`](../src/objects/classify.rs), and [file magic](../src/objects/file_magic.rs) preserve parent context. Ordinary document tests record the first root type and encountered types. | Qualify the classifier and the admission, skip, limit, and error outcomes at every depth. Include reclassified and match-only views. |
+| Cache, hashes, and prescan policy. `cli_magic_scan` checks the cache and calculates a map digest when required. | [`Generation::scan_checked_observed` and `scan_upload`](../src/daemon/engine.rs) capture bytes and root hashes. [Allowlist and configuration tests](compatibility-matrix.md#database-coverage) cover selected policies. | Compare applicable cache, certificate, allowlist, and suppression behavior. Use the same options for stock and Barnacle. |
+| Pre-parser raw matching with self-protection rules. `cli_magic_scan` runs `scanraw` before normal handlers when those rules are active. | [`Traversal::scan_classified`](../src/objects.rs) supports this order. [Signature-family tests](compatibility-matrix.md#database-coverage) exercise local self-protection controls. | Verify the effective rule family, early findings, later-stage precedence, and errors on the approved document profiles. |
+| Before-raw parsers, `scanraw`, and after-raw parsers. `cli_magic_scan` selects the applicable handlers and matching order. | [`FileType::before_raw` and `after_raw`](../src/objects/classify.rs) and [`Traversal::match_layer`](../src/objects.rs) implement the existing phases. [Object order comparisons](object-handling.md#reference-order-and-limits) cover selected nested findings. | Establish explicit stage completion for each applicable phase. Keep parser omissions distinct from verified policy exclusions. |
+| Raw and typed signature evaluation. `scanraw` and `cli_scan_fmap` apply active matching rules and may recognize another type. | [`Generation::scan_prepared`](../src/daemon/engine.rs), [body matching](../src/body/), [hash indexes](../src/index.rs), and the [bytecode interpreter](../src/bytecode.rs) evaluate supported rules. [Signature coverage](compatibility-matrix.md#database-coverage) | Qualify all eligible rule families, exact names, matching context, and precedence. Account for handler requests and any unresolved evaluation. |
+| Nested objects. `cli_magic_scan_nested_fmap_type`, `cli_magic_scan_desc_type`, and `cli_magic_scan_dir` return extracted content to the scanner. | [`ChildSink` and `Traversal`](../src/objects.rs) admit extracted snapshots, normalized views, and nested maps. [Object tests](object-handling.md#reference-handlers) compare selected children and limit behavior. | Check child enumeration and matching, retained parent context, shared budgets, omitted objects, and nested errors. Every visited type must have qualified stages. |
+| Finalization. `result_should_goto_done` and `cli_magic_scan` resolve return status, detection evidence, and postscan policy. | [`TraversalResult`](../src/objects.rs) and [`Generation::scan_prepared`](../src/daemon/engine.rs) record observed types, stops, limits, known omissions, and the verdict. [Policy tests](../src/daemon/engine/tests.rs) preserve incomplete replies. | Prove completion of all required stages before allowing a clean verdict. Qualify exact winners and errors under immediate and deferred precedence. |
+
+The common matcher includes whole-file and section hashes, body patterns, logical rules, metadata rules, bytecode, and heuristics.
+Some stages also use local rule formats, PUA settings, dynamic configuration, ignore lists, and file allowlists.
+A rule family being loaded does not establish its matching behavior.
+Use the [signature matrix](compatibility-matrix.md#database-coverage) to track each applicable family and its remaining evidence.
+
+### Runtime stage evidence
+
+The [stage ledger](../src/objects/coverage.rs) observes these call boundaries.
+The ledger does not establish stage applicability or completion.
+
+| Stage | Observed boundary |
+| --- | --- |
+| `Classification` | Common classification returns for admitted or explicitly ignored maps. |
+| `BeforeRawDispatch` | Before-raw dispatch returns for a classified object or retyped view. |
+| `RawSignatureEvaluation` | Common matching returns, including match-only views. |
+| `RawTypeRecognition` | Raw recognition setup, finish-call, and dispatch returns. |
+| `AfterRawDispatch` | After-raw dispatch returns for a classified object. |
+| `EmbeddedHandler` | Tracked embedded-handler returns. |
+| `Finalization` | Scan-level finalization when the traversal reaches it. |
+
+Counts combine calls from objects with the same type.
+An absent count does not establish non-applicability.
+An I/O failure returns an error rather than a traversal ledger.
+The ledger cannot prove that each object discharged its own required stages.
+The parser-specific phases below still need explicit dispositions.
+
+## PDF
+
+Stock dispatches `CL_TYPE_PDF` through `cli_scanpdf` to `cli_pdf` after the ordinary raw scan.
+`ScanPDF` and the PDF dynamic module determine whether that handler is active.
+Raw matching remains a separate applicable stage.
+An embedded PDF can also enter the PDF handler through raw recognition.
+
+| Stock PDF stage | Barnacle implementation and observed evidence | Remaining qualification |
+| --- | --- | --- |
+| PDF identification and parser dispatch. `cli_magic_scan`, `scanraw`, and `cli_scanpdf`. | [Classifier](../src/objects/classify.rs), [type recognition](../src/objects/file_magic.rs), and [`pdf::extract`](../src/objects/pdf.rs). Ordinary qpdf files cover root dispatch. | Qualify both root and nested PDF dispatch under the applicable options. Check that parser entry or a verified exclusion is recorded. |
+| PDF object inventory, document security, and stream extraction. `cli_pdf` in the [pinned PDF parser](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c). | [PDF parser](../src/objects/pdf.rs), [object streams](../src/objects/pdf/object_stream.rs), and [security handling](../src/objects/pdf/security.rs). [PDF comparisons](../tests/object_pdf.rs), [stream comparisons](../tests/object_pdf_streams.rs), and [security comparisons](../tests/object_pdf_security.rs) cover selected layouts. | Establish coverage for every supported object and security mode in the approved scope. Record unsupported content and incomplete extraction. A locked document does not prove content was visited. |
+| Stream decoding, normalized content, and extracted document children. `cli_pdf` and nested scan dispatch. | [Filter implementation](../src/objects/pdf/filters.rs), [PDF child and page-text handling](../src/objects/pdf.rs), and common traversal. [PDF extraction comparisons](object-handling.md#reference-handlers) exercise ordinary attachments and selected decoded data. | Demonstrate complete accounting for applicable objects, decoded streams, normalized views, and nested types. Qualify parser and scan limit outcomes. |
+| PDF bytecode phases and heuristic evaluation. `cli_pdf` invokes eligible hooks. | [PDF hook state](../src/objects/pdf/hooks.rs), [bytecode runtime](../src/bytecode.rs), and [phase comparisons](bytecode.md#standard-qpdf-document-qualification). The qpdf corpus observes two distinct PDF modules. | Validate scope of applicable hooks, metadata, and completion status. The observed modules and phases do not qualify all detection branches. |
+| PDF findings and finalization. `cli_magic_scan` resolves the raw and parser results. | [Traversal finalization](../src/objects.rs) retains findings, known omissions, and ambiguous outcomes. [Document tests](../tests/coverage_gate_documents.rs) keep ordinary misses incomplete. | Compare benign positive and negative content controls, option variations, competing findings, and parser errors. Do not qualify a root solely because its outer hash misses. |
+
+The PDF implementation has substantial ordinary extraction and hook evidence.
+It does not establish complete applicable stage coverage for all PDFs.
+
+## Modern Office
+
+Stock identifies `CL_TYPE_OOXML_WORD`, `CL_TYPE_OOXML_XL`, and `CL_TYPE_OOXML_PPT` separately.
+`cli_magic_scan` can run `cli_process_ooxml` when XML document processing and metadata collection apply.
+It then dispatches to `cli_unzip` when archive parsing and the ZIP module are active.
+The ordinary raw scan follows the before-raw handlers.
+
+| Stock OOXML stage | Barnacle implementation and observed evidence | Remaining qualification |
+| --- | --- | --- |
+| Package type recognition. `cli_determine_fmap_type` and `cli_magic_scan`. | [`office::classify`](../src/objects/office.rs) and [file magic](../src/objects/file_magic.rs) distinguish Word, Excel, and PowerPoint packages. [Office package tests](../tests/object_office_packages.rs) exercise ordinary package types. | Qualify package classification and context. Do not treat a recognized package type as proof its members were visited. |
+| Optional OOXML semantic metadata collection. `cli_process_ooxml` under `SCAN_COLLECT_METADATA`, an active metadata property context, XML document options, and module policy. | Barnacle has Office classification and signature-oriented container metadata handling. A general reference-equivalent OOXML metadata collection stage is not qualified. | Establish whether collection is active in the approved profile. Qualify applicable metadata and errors, or prove a policy exclusion. |
+| ZIP member enumeration and extraction. `cli_unzip` before raw matching. | [ZIP handler](../src/objects/archive/zip.rs) and [archive traversal](../src/objects/archive.rs). [Ordinary archive and document controls](object-handling.md#reference-handlers) cover extraction and selected limits. | Qualify member eligibility, enumeration, decoded content, and error/limit disposition. Record native omissions. Optional ZIP raw recognition remains unqualified. |
+| Recursive processing of package XML, media, embedded documents, and attachments. Stock dispatches each extracted object through the common scanner. | [XML](../src/objects/xml.rs), [text](../src/objects/text.rs), [OLE](../src/objects/ole.rs), [PDF](../src/objects/pdf.rs), and the [common traversal](../src/objects.rs). Public POI controls cover ordinary package content. | Qualify all required nested stages and normalization. Include supported embedded content and match-only views. A macro-free fixture does not qualify macro-enabled content. |
+| Raw package and nested signature evaluation, then finalization. `scanraw` and `cli_magic_scan`. | [Daemon matcher and publication policy](../src/daemon/engine.rs). [Document local hash controls](../tests/coverage_gate_documents.rs) verify outer rule publication on three ordinary OOXML formats. | Qualify applicable families and exact ordering of parent, child, and deferred findings. Keep ordinary misses incomplete until all required stages have known completion. |
+
+The modern Office controls test ordinary package behavior.
+Two benign XLSX observations in the prior comparisons recorded omitted objects.
+The corpus therefore does not prove complete package traversal.
+
+## Legacy Office
+
+Stock dispatches DOC, XLS, and PPT files through `CL_TYPE_MSOLE2` when it identifies the compound format.
+The before-raw `cli_scanole2` handler requires `ScanOLE2` and the OLE2 dynamic module.
+It calls `cli_ole2_extract` and, when applicable, `cli_ole2_scan_tempdir`.
+That function coordinates document summary metadata, native attachments, macro analysis, image analysis, and recursive scans.
+
+| Stock OLE stage | Barnacle implementation and observed evidence | Remaining qualification |
+| --- | --- | --- |
+| Compound-directory inventory and stream admission. `cli_ole2_extract`. | [OLE inventory](../src/objects/ole/directory.rs), [OLE input handling](../src/objects/ole/input.rs), and [`ole::visit`](../src/objects/ole.rs). [OLE comparisons](../tests/object_ole.rs) cover ordinary streams and limits. | Qualify inventory and stream enumeration, supported container versions, admission, and parser errors. |
+| Ordinary stream matching and native attachments. `cli_ole2_tempdir_scan_embedded_ole10` and recursive scans. | [OLE payload and storage walk](../src/objects/ole.rs) and [temporary layout](../src/objects/ole/temporary.rs). [Mixed Office controls](object-handling.md#reference-handlers) compare selected native attachments and traversal order. | Demonstrate applicable attachment and stream coverage with bounded child scans. Account for native handler omissions. |
+| Legacy document metadata. `cli_ole2_tempdir_scan_summary` when metadata collection and its property context are active. | General reference-equivalent document summary collection remains unqualified. | Determine whether collection applies to the approved profile. Qualify applicable effects and errors, or verify a policy exclusion. |
+| Word and Excel macro processing. `cli_ole2_tempdir_scan_vba`, `cli_ole2_tempdir_scan_vba_new`, and the XLM pass in `cli_ole2_scan_tempdir`. | [Office stream classification](../src/objects/ole/office.rs) and [OLE handler](../src/objects/ole.rs) support selected ordinary stream cases. VBA and XLM coverage remain open. | Establish applicable macro recognition, extraction, normalized matching, and alert policy. Ordinary macro-free DOC or XLS controls cannot qualify macro behavior. |
+| Excel workbook and image passes, and PowerPoint embedded object handling. `cli_ole2_tempdir_scan_for_xlm_and_images` and OLE extraction. | [Workbook and drawing traversal](../src/objects/ole/drawing.rs), [temporary workbook traversal](../src/objects/ole/temporary.rs), and [PowerPoint handling](../src/objects/ole/powerpoint.rs). [XLS](../tests/object_ole_xls.rs) and [PPT](../tests/object_ole_ppt.rs) comparisons cover selected ordinary cases. | Establish coverage of applicable workbook, formula, image, and embedded object stages. Track unresolved layout and limit behavior. |
+| Compound-document security and encrypted content. `cli_ole2_extract` and the applicable alert policy. | [OLE handler](../src/objects/ole.rs) preserves incomplete outcomes for unsupported content. [Compatibility matrix](compatibility-matrix.md#object-handling-coverage) records additional encryption gaps. | Qualify content handling and security policy. Keep uncertain or unsupported outcomes incomplete. |
+| Recursive raw scans and final matching. `cli_magic_scan_dir`, `scanraw`, and `cli_magic_scan`. | [Temporary storage traversal](../src/objects/ole/temporary.rs) and [common matcher](../src/daemon/engine.rs). The ordinary DOC, XLS, and PPT envelope tests cover fixed local whole-file hashes. | Account for all applicable storage passes and descendants. Verify exact finding precedence and incomplete versus clean behavior. |
+
+Legacy Office has separate workbook, native attachment, and PowerPoint comparisons.
+The macro and encryption gaps remain open.
+The new OLE omission flag records one budget-related omission, not every possible native parser omission.
+
+## Nested dispatch scope
+
+The root type does not determine all applicable stages.
+Stock reclassifies and scans recovered data through the common scanner.
+The Barnacle traversal observes each distinct encountered type, but this is not a complete inventory of expected children.
+
+| Nested type family | Applicable handling to qualify |
+| --- | --- |
+| Generic data and text | Raw and typed matching, file type recognition, and applicable script, XML, HTML, or text normalization. |
+| PDFs, package documents, compound files, RTF, HWP, and OneNote | Their applicable document stages, recursively extracted children, and normalization. |
+| Archives, compressed streams, and installers | Member and object discovery, decoding, metadata, extraction, limit handling, and recursive scans. |
+| Executables and embedded program resources | Applicable executable classification, raw matching, section or import metadata, resources, unpacking, certificate handling, and hooks. |
+| Images, multimedia, and disk objects | Applicable media parsing, image matching, embedded data, partition parsing, and child scans. |
+
+Use the [object coverage matrix](compatibility-matrix.md#object-handling-coverage) and [handler inventory](coverage-gates.md#stage-inventory) for the precise supported types.
+Every encountered type must fall inside the approved qualification scope.
+An unrecognized type or unresolved native stage must not produce a clean verdict.
+
+## Clean-verdict qualification requirements
+
+Track applicability and outcome for every required stage.
+A qualified scan needs an explicit disposition for each stage and nested object.
+The disposition must distinguish completed work, policy exclusions, omissions, limits, cancellation, and unsupported behavior.
+The effective profile defines verified policy exclusions.
+An unsupported or unverified outcome remains incomplete.
+
+Record the approved generation, profile, stage inventory, per-format evidence, and all nested type dispositions.
+Compare stock and candidate using fixed ordinary public controls and harmless local positive and negative signatures.
+Verify extracted-content matching separately from whole-file matching.
+Include relevant option variations, exact winning names, error outcomes, and limit behavior.
+Do not use internal matcher misses as a substitute for completion evidence.
+
+Until those requirements pass, PDF, modern Office, and legacy Office remain unqualified for clean verdicts.

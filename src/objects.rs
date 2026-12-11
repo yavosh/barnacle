@@ -11,6 +11,8 @@ use std::time::Duration;
 mod archive;
 mod autoit;
 mod classify;
+mod coverage;
+pub use coverage::{Stage, StageCount, StageEvidence, StageOutcome, StageScope};
 mod cryptff;
 mod dmg;
 mod embedded;
@@ -473,6 +475,7 @@ struct Traversal<'a> {
     parents: Vec<Layer>,
     root_type: Option<&'static str>,
     encountered_types: Vec<&'static str>,
+    stage_evidence: StageEvidence,
     normalized_depth: usize,
     bytes_scanned: u64,
     files_scanned: usize,
@@ -634,6 +637,8 @@ pub struct TraversalResult {
     pub root_type: Option<&'static str>,
     /// Deduplicated types of classified, retyped, and match-only layers in first-seen order.
     pub encountered_types: Vec<&'static str>,
+    /// Observed common call returns, aggregated by stage and type.
+    pub stage_evidence: StageEvidence,
     /// The finding was chosen by deferred heuristic, PUA, or limit finalization.
     pub deferred_finding: bool,
     /// A traversal limit prevented visiting an object or completing a stage.
@@ -671,6 +676,7 @@ pub fn scan_with_file_magic_result(
         parents: Vec::new(),
         root_type: None,
         encountered_types: Vec::new(),
+        stage_evidence: StageEvidence::default(),
         normalized_depth: 0,
         bytes_scanned: 0,
         files_scanned: 0,
@@ -695,6 +701,7 @@ pub fn scan_with_file_magic_result(
             verdict,
             root_type: walk.root_type,
             encountered_types: walk.encountered_types,
+            stage_evidence: walk.stage_evidence,
             deferred_finding: false,
             limit_reached,
             skipped_object: walk.skipped_object,
@@ -713,9 +720,19 @@ pub fn scan_with_file_magic_result(
         (None, Some((limit, _))) => Verdict::Found(limit.signature()),
         (None, None) => Verdict::Miss,
     };
+    let outcome = if verdict == Verdict::Incomplete {
+        StageOutcome::Incomplete
+    } else if walk.consumed_stop {
+        StageOutcome::Stopped
+    } else {
+        StageOutcome::Returned
+    };
+    walk.stage_evidence
+        .record(StageScope::Scan, Stage::Finalization, outcome);
     Ok(TraversalResult {
         root_type: walk.root_type,
         encountered_types: walk.encountered_types,
+        stage_evidence: walk.stage_evidence,
         deferred_finding: matches!(verdict, Verdict::Found(_)),
         limit_reached,
         skipped_object: walk.skipped_object,
@@ -743,6 +760,22 @@ impl Traversal<'_> {
             self.root_type = Some(file_type);
         }
         self.record_type(file_type);
+        self.stage_evidence.record(
+            StageScope::Object(file_type),
+            Stage::Classification,
+            StageOutcome::Returned,
+        );
+    }
+
+    fn record_handling(&mut self, file_type: &'static str, stage: Stage, handling: Handling) {
+        let outcome = match (handling, &self.stopped) {
+            (Handling::Incomplete, _) | (_, Some(Verdict::Incomplete)) => StageOutcome::Incomplete,
+            (Handling::Stopped, _) | (_, Some(_)) => StageOutcome::Stopped,
+            (Handling::Unrecognized, None) => StageOutcome::Unrecognized,
+            (Handling::Complete, None) => StageOutcome::Returned,
+        };
+        self.stage_evidence
+            .record(StageScope::Object(file_type), stage, outcome);
     }
 
     fn take_stop(&mut self) -> Option<Verdict> {
@@ -925,6 +958,7 @@ impl Traversal<'_> {
             }
         }
         let handling = file_type.before_raw(bytes, self.options, self)?;
+        self.record_handling(file_type.name, Stage::BeforeRawDispatch, handling);
         if handling == Handling::Incomplete {
             self.stopped = Some(Verdict::Incomplete);
         }
@@ -937,7 +971,17 @@ impl Traversal<'_> {
             && recognize
             && let Some(magic) = self.file_magic
         {
-            magic.raw_scan(bytes, file_type, self.options.max_files)?
+            let scan = magic.raw_scan(bytes, file_type, self.options.max_files)?;
+            self.stage_evidence.record(
+                StageScope::Object(file_type.name),
+                Stage::RawTypeRecognition,
+                if scan.is_some() {
+                    StageOutcome::Returned
+                } else {
+                    StageOutcome::Unrecognized
+                },
+            );
+            scan
         } else {
             None
         };
@@ -958,7 +1002,16 @@ impl Traversal<'_> {
         }
         if self.stopped.is_none() {
             let types = type_scan.map(|scan| scan.finish(self.check)).transpose()?;
-            if self.after_raw(bytes, file_type, recognize, types)? == Handling::Incomplete {
+            if types.is_some() {
+                self.stage_evidence.record(
+                    StageScope::Object(file_type.name),
+                    Stage::RawTypeRecognition,
+                    StageOutcome::Returned,
+                );
+            }
+            let handling = self.after_raw(bytes, file_type, recognize, types)?;
+            self.record_handling(file_type.name, Stage::AfterRawDispatch, handling);
+            if handling == Handling::Incomplete {
                 self.stopped = Some(Verdict::Incomplete);
             }
             // Stock's final binary pass checks the same map with no reference digest.
@@ -985,7 +1038,8 @@ impl Traversal<'_> {
         logical_rescan: bool,
         raw_order: Option<&dyn RawPatternOrder>,
     ) -> io::Result<bool> {
-        self.match_steps(bytes, None, raw_order, |walk, step| {
+        let file_type = self.parents.last().expect("current layer").file_type;
+        self.match_steps(bytes, file_type, None, raw_order, |walk, step| {
             let (layer, parents) = walk.parents.split_last().expect("current layer");
             let object = Object {
                 logical_step: step,
@@ -1016,19 +1070,31 @@ impl Traversal<'_> {
     fn match_steps(
         &mut self,
         bytes: &[u8],
+        file_type: &'static str,
         virtual_layer: Option<&Layer>,
         raw_order: Option<&dyn RawPatternOrder>,
         evaluate: impl FnMut(&mut Self, LogicalStep<'_>) -> io::Result<Verdict>,
     ) -> io::Result<bool> {
         let owner = self.allowed;
-        if let Some(layer) = virtual_layer {
+        let result = if let Some(layer) = virtual_layer {
             self.record_type(layer.file_type);
             self.with_map(bytes, |walk| {
                 walk.match_map_steps(bytes, virtual_layer, owner, raw_order, evaluate)
             })
         } else {
             self.match_map_steps(bytes, virtual_layer, owner, raw_order, evaluate)
-        }
+        }?;
+        let outcome = match &self.stopped {
+            Some(Verdict::Incomplete) => StageOutcome::Incomplete,
+            Some(_) => StageOutcome::Stopped,
+            None => StageOutcome::Returned,
+        };
+        self.stage_evidence.record(
+            StageScope::Object(file_type),
+            Stage::RawSignatureEvaluation,
+            outcome,
+        );
+        Ok(result)
     }
 
     fn match_map_steps(
@@ -1272,6 +1338,7 @@ impl Traversal<'_> {
         if recognize {
             let status =
                 self.dispatch_raw_types(bytes, file_type, !replaces_files, types.as_ref())?;
+            self.record_handling(file_type.name, Stage::RawTypeRecognition, status);
             if matches!(status, Handling::Incomplete | Handling::Stopped) || self.stopped.is_some()
             {
                 return Ok(status);
@@ -1304,6 +1371,7 @@ impl Traversal<'_> {
                 layer.file_type = name;
                 layer.target = target;
                 let status = text::before_raw(parser, bytes, self)?;
+                self.record_handling(name, Stage::BeforeRawDispatch, status);
                 if matches!(status, Handling::Incomplete | Handling::Stopped)
                     || self.stopped.is_some()
                 {
@@ -1429,7 +1497,9 @@ impl Traversal<'_> {
                 let (_, disk) = disks.next().expect("queued disk");
                 self.record_type(disk.name());
                 self.parents.last_mut().expect("current image").file_type = disk.name();
-                disk.extract(bytes, self)?
+                let status = disk.extract(bytes, self)?;
+                self.record_handling(disk.name(), Stage::EmbeddedHandler, status);
+                status
             } else if let Some(hit) = hits.next() {
                 self.check()?;
                 if !embedded::can_queue(hit.name, count, self.options.max_files) {
@@ -1475,7 +1545,9 @@ impl Traversal<'_> {
         if let Some(disk) = disk {
             self.record_type(disk.name());
             self.parents.last_mut().expect("current layer").file_type = disk.name();
-            return disk.extract(bytes, self);
+            let status = disk.extract(bytes, self)?;
+            self.record_handling(disk.name(), Stage::EmbeddedHandler, status);
+            return Ok(status);
         }
         if kind == "CL_TYPE_ISO9660" && self.options.scan_archive {
             let volume = iso::Layout::recognize(bytes)
@@ -1487,7 +1559,9 @@ impl Traversal<'_> {
             };
             self.record_type(kind);
             self.parents.last_mut().expect("current layer").file_type = kind;
-            return iso::extract(volume, layout, self);
+            let status = iso::extract(volume, layout, self)?;
+            self.record_handling(kind, Stage::EmbeddedHandler, status);
+            return Ok(status);
         }
         if xdp::can_retype(current) {
             let xml = match kind {
@@ -1499,7 +1573,9 @@ impl Traversal<'_> {
             if let Some(xml) = xml.filter(|_| self.options.scan_xml_docs) {
                 self.record_type(kind);
                 self.parents.last_mut().expect("current layer").file_type = kind;
-                return xml.extract(bytes, self);
+                let status = xml.extract(bytes, self)?;
+                self.record_handling(kind, Stage::EmbeddedHandler, status);
+                return Ok(status);
             }
             if kind == "CL_TYPE_XDP" && self.options.scan_pdf {
                 return self.embedded_xdp(bytes);
@@ -1507,7 +1583,9 @@ impl Traversal<'_> {
             if kind == "CL_TYPE_MHTML" && self.options.scan_mail {
                 self.record_type(kind);
                 self.parents.last_mut().expect("current layer").file_type = kind;
-                return text::before_raw(classify::Parser::Mail, bytes, self);
+                let status = text::before_raw(classify::Parser::Mail, bytes, self)?;
+                self.record_handling(kind, Stage::EmbeddedHandler, status);
+                return Ok(status);
             }
         }
         let Some(suffix) = bytes.get(offset..) else {
@@ -1827,7 +1905,7 @@ impl ChildSink for Traversal<'_> {
             name: None,
             size: bytes.len(),
         };
-        self.match_steps(bytes, Some(&layer), None, |walk, step| {
+        self.match_steps(bytes, layer.file_type, Some(&layer), None, |walk, step| {
             let object = Object {
                 logical_step: step,
                 bytes,
@@ -1860,7 +1938,9 @@ impl ChildSink for Traversal<'_> {
         }
         layer.file_type = "CL_TYPE_XDP";
         self.record_type("CL_TYPE_XDP");
-        xdp::extract(bytes, self)
+        let status = xdp::extract(bytes, self)?;
+        self.record_handling("CL_TYPE_XDP", Stage::EmbeddedHandler, status);
+        Ok(status)
     }
 
     fn cooked_iso(
@@ -1876,7 +1956,9 @@ impl ChildSink for Traversal<'_> {
         }
         layer.file_type = "CL_TYPE_ISO9660";
         self.record_type("CL_TYPE_ISO9660");
-        iso::extract(bytes, layout, self)
+        let status = iso::extract(bytes, layout, self)?;
+        self.record_handling("CL_TYPE_ISO9660", Stage::EmbeddedHandler, status);
+        Ok(status)
     }
 
     fn partition_bytes(&mut self, bytes: &[u8], name: Option<&[u8]>) -> io::Result<bool> {
@@ -1935,7 +2017,9 @@ impl ChildSink for Traversal<'_> {
         });
         let result = self.with_map(bytes, |walk| embedded::contents(bytes, kind, walk));
         self.parents.pop();
-        result
+        let status = result?;
+        self.record_handling(kind, Stage::EmbeddedHandler, status);
+        Ok(status)
     }
 
     fn mailbox_letters(&mut self, letters: &mut text::SavedLetters) -> io::Result<Handling> {
@@ -2092,33 +2176,41 @@ impl ChildSink for Traversal<'_> {
         if !mapped {
             self.record_type(layer.file_type);
         }
-        self.match_steps(bytes, mapped.then_some(&layer), None, |walk, step| {
-            let (owner, parents) = walk
-                .parents
-                .split_last()
-                .expect("view has an owning object");
-            let object = Object {
-                logical_step: step,
-                bytes,
-                context: &context,
-                layer: &layer,
-                parents: if mapped { &walk.parents } else { parents },
-                normalized: true,
-                body_only: !mapped,
-                logical_rescan: false,
-                logical: LogicalObject {
-                    parents: Layer::logical_parents(&walk.parents),
-                    recursion_level: parents.len() + walk.normalized_depth + usize::from(mapped),
-                    file_size: if mapped { bytes.len() } else { owner.size },
-                    unmapped_script: !mapped,
-                    script_source: Some(source),
-                },
-                handled_format: true,
-                pe_hook_hits: None,
-                pdf_hook_hits: None,
-            };
-            (walk.matcher)(object, walk.check)
-        })?;
+        self.match_steps(
+            bytes,
+            layer.file_type,
+            mapped.then_some(&layer),
+            None,
+            |walk, step| {
+                let (owner, parents) = walk
+                    .parents
+                    .split_last()
+                    .expect("view has an owning object");
+                let object = Object {
+                    logical_step: step,
+                    bytes,
+                    context: &context,
+                    layer: &layer,
+                    parents: if mapped { &walk.parents } else { parents },
+                    normalized: true,
+                    body_only: !mapped,
+                    logical_rescan: false,
+                    logical: LogicalObject {
+                        parents: Layer::logical_parents(&walk.parents),
+                        recursion_level: parents.len()
+                            + walk.normalized_depth
+                            + usize::from(mapped),
+                        file_size: if mapped { bytes.len() } else { owner.size },
+                        unmapped_script: !mapped,
+                        script_source: Some(source),
+                    },
+                    handled_format: true,
+                    pe_hook_hits: None,
+                    pdf_hook_hits: None,
+                };
+                (walk.matcher)(object, walk.check)
+            },
+        )?;
         Ok(self.stopped.is_some())
     }
 
