@@ -133,6 +133,26 @@ cargo test --release --locked --features qualification --bin barnacle \
 The safe serial suite passed 457 tests, and the expanded preflight report matched the prior baseline.
 The raw logs are under `revision-page-text-and-payloads/` in the ignored qualification artifact directory.
 
+### Script normalization
+
+The [script matrix](../tests/coverage_gate_script.rs) compares ordinary mixed-case text and its normalized view.
+It checks matching precedence, an unrelated text control, stage disablement, and the normalization and scan-size boundaries.
+Both pinned generations produced the expected replies in all 16 comparisons, with eight exact findings and eight incomplete replies.
+The [PDF receipt check](../src/daemon/engine/tests/feed_differential/documents.rs) attributes the budget denial to the classified ASCII source inside the PDF.
+The default exact-budget profile records one denied script normalization and a PDF page-text finding.
+The diagnostic profile with HTML processing disabled records zero such denials and publishes the local finding.
+
+```sh
+cargo test --release --locked --features qualification --test coverage_gate_script \
+  -- --ignored --nocapture --test-threads=1
+cargo test --release --locked --features qualification --bin barnacle \
+  signed_pdf_text_budget_receipts -- --ignored --nocapture
+```
+
+Eleven modeled gate tests passed, including rejection of a missing required stage in an otherwise matching receipt.
+The safe serial suite passed 461 tests with 201 ignored.
+The raw logs are under `revision-stage-dispositions/` in the ignored qualification artifact directory.
+
 ## Common stages
 
 A generation has one database preparation stage.
@@ -189,6 +209,7 @@ The ledger also observes these native document calls.
 | `PdfStream` | A call to scan recovered stream content returns. |
 | `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |
 | `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. |
+| `ScriptNormalization` | The source object records the normalized view's result, a source-size policy exclusion, or denied admission. The view's matcher has its own receipt. |
 | `ZipMembers`, `ZipMember` | The ZIP handler and member visit calls return. |
 | `OleInventory`, `OleOfficeKind` | Compound storage inventory and stream classification calls return. |
 | `OleStream`, `OleNativePayload` | Raw stream and native payload scan calls return. |
@@ -279,6 +300,8 @@ An unrecognized type or unresolved native stage must not produce a clean verdict
 
 Track applicability and outcome for every required stage.
 A qualified scan needs an explicit disposition for each stage and nested object.
+Every approved receipt pattern enumerates the runtime stage inventory for each encountered type.
+The gate checks expected `Returned` and `Unrecognized` counts and requires a reason for each excluded stage.
 The disposition must distinguish completed work, policy exclusions, omissions, limits, cancellation, and unsupported behavior.
 The effective profile defines verified policy exclusions.
 An unsupported or unverified outcome remains incomplete.

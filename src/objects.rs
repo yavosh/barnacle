@@ -2214,10 +2214,12 @@ impl ChildSink for Traversal<'_> {
             if source.len() as u64 > self.remaining() {
                 let size = text::NormalizedText::new(source).size(self.check)?;
                 if self.skip_declared_size(size) {
+                    self.record_native_stage(Stage::ScriptNormalization, StageOutcome::Incomplete);
                     return Ok(false);
                 }
             }
             if !self.can_enter_child() {
+                self.record_native_stage(Stage::ScriptNormalization, StageOutcome::Incomplete);
                 return Ok(false);
             }
         }
@@ -2267,7 +2269,16 @@ impl ChildSink for Traversal<'_> {
                 (walk.matcher)(object, walk.check)
             },
         )?;
-        Ok(self.stopped.is_some())
+        let stopped = self.stopped.is_some();
+        self.record_native_handling(
+            Stage::ScriptNormalization,
+            if stopped {
+                Handling::Stopped
+            } else {
+                Handling::Complete
+            },
+        );
+        Ok(stopped)
     }
 
     fn check(&mut self) -> io::Result<()> {

@@ -17,6 +17,7 @@ pub enum Stage {
     PdfHookParsed,
     PdfHookPostDump,
     PdfHookEnd,
+    ScriptNormalization,
     ZipMembers,
     ZipMember,
     OleInventory,
@@ -29,9 +30,23 @@ pub enum Stage {
     Finalization,
 }
 
-/// Object receipt call boundaries, distinguishing raw recognition phases.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum ReceiptStage {
+// Keep the gate's object-stage inventory in sync with the receipt variants.
+macro_rules! object_receipt_stages {
+    ($($stage:ident),+ $(,)?) => {
+        /// Receipt boundaries with separate stages for raw recognition.
+        #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+        pub enum ReceiptStage {
+            $($stage,)+
+            Finalization,
+        }
+
+        impl ReceiptStage {
+            pub const OBJECT_STAGES: &[Self] = &[$(Self::$stage),+];
+        }
+    };
+}
+
+object_receipt_stages! {
     Classification,
     BeforeRawDispatch,
     RawSignatureEvaluation,
@@ -48,6 +63,7 @@ pub enum ReceiptStage {
     PdfHookParsed,
     PdfHookPostDump,
     PdfHookEnd,
+    ScriptNormalization,
     ZipMembers,
     ZipMember,
     OleInventory,
@@ -57,7 +73,6 @@ pub enum ReceiptStage {
     OleTemporaryPass,
     OleWorkbookPass,
     OlePowerPoint,
-    Finalization,
 }
 
 impl ReceiptStage {
@@ -79,6 +94,7 @@ impl ReceiptStage {
             Self::PdfHookParsed => Stage::PdfHookParsed,
             Self::PdfHookPostDump => Stage::PdfHookPostDump,
             Self::PdfHookEnd => Stage::PdfHookEnd,
+            Self::ScriptNormalization => Stage::ScriptNormalization,
             Self::ZipMembers => Stage::ZipMembers,
             Self::ZipMember => Stage::ZipMember,
             Self::OleInventory => Stage::OleInventory,
@@ -102,6 +118,7 @@ impl ReceiptStage {
             Stage::PdfHookParsed => Self::PdfHookParsed,
             Stage::PdfHookPostDump => Self::PdfHookPostDump,
             Stage::PdfHookEnd => Self::PdfHookEnd,
+            Stage::ScriptNormalization => Self::ScriptNormalization,
             Stage::ZipMembers => Self::ZipMembers,
             Stage::ZipMember => Self::ZipMember,
             Stage::OleInventory => Self::OleInventory,

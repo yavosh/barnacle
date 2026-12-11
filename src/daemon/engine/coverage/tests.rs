@@ -76,7 +76,7 @@ fn observed_receipt_for(
 }
 
 fn modeled_scope(identity: &QualificationIdentity, result: &TraversalResult) -> ApprovedScope {
-    // Only this test models an approval from observed patterns. Real approval requires a stage audit.
+    // Model an exact receipt separately from the authored policy for the ordinary text fixture.
     ApprovedScope {
         identity: identity.clone(),
         scratch_ordering: ScratchOrderingEvidence::ModeledVerified(identity.scratch.clone()),
@@ -85,9 +85,66 @@ fn modeled_scope(identity: &QualificationIdentity, result: &TraversalResult) -> 
         patterns: result
             .stage_evidence
             .receipts()
-            .map(|receipt| receipt.pattern.clone())
+            .map(|receipt| ApprovedPattern {
+                receipt: receipt.pattern.clone(),
+                stages: modeled_text_stages(receipt.pattern.kind),
+            })
             .collect(),
     }
+}
+
+fn modeled_text_stages(kind: ReceiptKind) -> Vec<StagePolicy> {
+    ReceiptStage::OBJECT_STAGES
+        .iter()
+        .map(|&stage| {
+            let disposition = match (kind, stage) {
+                (_, ReceiptStage::RawSignatureEvaluation) => StageDisposition::Observed {
+                    returned: 1,
+                    unrecognized: 0,
+                    rationale: "The modeled matcher evaluated the text map or script view.",
+                },
+                (ReceiptKind::Classified, ReceiptStage::Classification) => {
+                    StageDisposition::Observed {
+                        returned: 1,
+                        unrecognized: 0,
+                        rationale: "The built-in classifier identified basic ASCII text.",
+                    }
+                }
+                (
+                    ReceiptKind::Classified,
+                    ReceiptStage::BeforeRawDispatch | ReceiptStage::RawTypeDispatch,
+                ) => StageDisposition::Observed {
+                    returned: 0,
+                    unrecognized: 1,
+                    rationale: "The plain text needs no early parser and has no embedded object.",
+                },
+                (
+                    ReceiptKind::Classified,
+                    ReceiptStage::AfterRawDispatch | ReceiptStage::ScriptNormalization,
+                ) => StageDisposition::Observed {
+                    returned: 1,
+                    unrecognized: 0,
+                    rationale: "The scanner passed the ordinary text through script normalization.",
+                },
+                (ReceiptKind::Virtual, _) => StageDisposition::Excluded {
+                    rationale: "The script view is match-only and has no classified child or parser.",
+                },
+                (_, ReceiptStage::RawTypePrepare | ReceiptStage::RawTypeFinish) => {
+                    StageDisposition::Excluded {
+                        rationale: "The modeled scanner has no file magic table.",
+                    }
+                }
+                _ => StageDisposition::Excluded {
+                    rationale: "The modeled plain ASCII note has no container or document format.",
+                },
+            };
+            StagePolicy {
+                file_type: "CL_TYPE_TEXT_ASCII",
+                stage,
+                disposition,
+            }
+        })
+        .collect()
 }
 
 #[test]
@@ -203,20 +260,169 @@ fn clean_gate_requires_exact_identity_and_receipt_patterns() -> io::Result<()> {
     let index = scope
         .patterns
         .iter()
-        .position(|pattern| pattern.root)
+        .position(|pattern| pattern.receipt.root)
         .unwrap();
-    scope.patterns[index].root = false;
+    scope.patterns[index].receipt.root = false;
     assert!(!scope.permits(&identity, root.path(), &result));
-    scope.patterns[index].root = true;
-    scope.patterns[index].observations[0].count += 1;
+    scope.patterns[index].receipt.root = true;
+    scope.patterns[index].receipt.observations[0].count += 1;
     assert!(!scope.permits(&identity, root.path(), &result));
-    scope.patterns[index].observations[0].count -= 1;
+    scope.patterns[index].receipt.observations[0].count -= 1;
     assert!(scope.permits(&identity, root.path(), &result));
     scope.patterns.pop();
     assert!(!scope.permits(&identity, root.path(), &result));
     scope.patterns.clear();
     result.stage_evidence = StageEvidence::default();
     assert!(!scope.permits(&identity, root.path(), &result));
+    Ok(())
+}
+
+#[test]
+fn exact_receipt_requires_an_explicit_policy_for_absent_stages() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let identity = modeled_identity(root.path());
+    let result = observed_receipt(root.path(), Verdict::Miss)?;
+    let mut scope = modeled_scope(&identity, &result);
+    assert!(scope.permits(&identity, root.path(), &result));
+
+    let stage = ReceiptStage::RawTypePrepare;
+    let index = scope.patterns.iter().position(|p| p.receipt.root).unwrap();
+    let pattern = &mut scope.patterns[index];
+    assert!(
+        !pattern
+            .receipt
+            .observations
+            .iter()
+            .any(|o| o.stage == stage)
+    );
+    let slot = pattern
+        .stages
+        .iter()
+        .position(|policy| policy.stage == stage)
+        .unwrap();
+    pattern.stages[slot].disposition = StageDisposition::Observed {
+        returned: 1,
+        unrecognized: 0,
+        rationale: "This modeled audit requires a file magic preparation call.",
+    };
+    assert!(!scope.permits(&identity, root.path(), &result));
+
+    scope.patterns[index].stages.remove(slot);
+    assert!(!scope.permits(&identity, root.path(), &result));
+    scope.patterns[index].stages.push(StagePolicy {
+        file_type: "CL_TYPE_TEXT_ASCII",
+        stage,
+        disposition: StageDisposition::Excluded { rationale: " \n" },
+    });
+    assert!(!scope.permits(&identity, root.path(), &result));
+    Ok(())
+}
+
+#[test]
+fn stage_policy_rejects_duplicate_or_foreign_pairs() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let result = observed_receipt(root.path(), Verdict::Miss)?;
+    let mut scope = modeled_scope(&modeled_identity(root.path()), &result);
+    let pattern = scope.patterns.iter_mut().find(|p| p.receipt.root).unwrap();
+    assert!(pattern.stages_cover(&pattern.receipt));
+
+    let slot = pattern
+        .stages
+        .iter()
+        .position(|p| p.stage == ReceiptStage::PdfText)
+        .unwrap();
+    pattern.stages[slot].stage = ReceiptStage::PdfInventory;
+    assert!(!pattern.stages_cover(&pattern.receipt));
+    pattern.stages[slot].stage = ReceiptStage::Finalization;
+    assert!(!pattern.stages_cover(&pattern.receipt));
+    pattern.stages[slot].stage = ReceiptStage::PdfText;
+    pattern.stages[slot].file_type = "CL_TYPE_UNQUALIFIED_TEST";
+    assert!(!pattern.stages_cover(&pattern.receipt));
+
+    pattern.stages[slot].file_type = "CL_TYPE_TEXT_ASCII";
+    let mut receipt = pattern.receipt.clone();
+    receipt.encountered_types.push("CL_TYPE_PDF");
+    assert!(!pattern.stages_cover(&receipt));
+    receipt.encountered_types.pop();
+    receipt.encountered_types.push("CL_TYPE_TEXT_ASCII");
+    assert!(!pattern.stages_cover(&receipt));
+    Ok(())
+}
+
+#[test]
+fn stage_policy_matches_normal_returns_and_reviewed_no_output() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let result = observed_receipt(root.path(), Verdict::Miss)?;
+    let mut scope = modeled_scope(&modeled_identity(root.path()), &result);
+    let pattern = scope.patterns.iter_mut().find(|p| p.receipt.root).unwrap();
+    let stage = ReceiptStage::RawTypeDispatch;
+    let slot = pattern
+        .stages
+        .iter()
+        .position(|p| p.stage == stage)
+        .unwrap();
+    assert!(pattern.stages_cover(&pattern.receipt));
+    for (returned, unrecognized, rationale) in [
+        (1, 0, "The audit expects a normal return."),
+        (0, 0, "No call counts cannot qualify an observation."),
+        (0, 2, "The audit requires exactly two no-output calls."),
+        (0, 1, " \t"),
+        (
+            u64::MAX,
+            1,
+            "Overflowing counts cannot qualify an observation.",
+        ),
+    ] {
+        pattern.stages[slot].disposition = StageDisposition::Observed {
+            returned,
+            unrecognized,
+            rationale,
+        };
+        assert!(!pattern.stages_cover(&pattern.receipt));
+    }
+    pattern.stages[slot].disposition = StageDisposition::Excluded {
+        rationale: "This modeled audit expects no raw type dispatch.",
+    };
+    assert!(!pattern.stages_cover(&pattern.receipt));
+
+    let mut receipt = pattern.receipt.clone();
+    let index = receipt
+        .observations
+        .iter()
+        .position(|o| o.stage == stage)
+        .unwrap();
+    let mut normal_return = receipt.observations[index];
+    normal_return.outcome = StageOutcome::Returned;
+    normal_return.count = 2;
+    receipt.observations.push(normal_return);
+    pattern.stages[slot].disposition = StageDisposition::Observed {
+        returned: 2,
+        unrecognized: 1,
+        rationale: "The modeled dispatcher returns twice and recognizes no work on one call.",
+    };
+    assert!(pattern.stages_cover(&receipt));
+
+    let last = receipt.observations.len() - 1;
+    receipt.observations.push(normal_return);
+    assert!(!pattern.stages_cover(&receipt));
+    receipt.observations.pop();
+    for count in [0, u64::MAX] {
+        receipt.observations[last].count = count;
+        assert!(!pattern.stages_cover(&receipt));
+    }
+    receipt.observations[last] = normal_return;
+    for outcome in [StageOutcome::Stopped, StageOutcome::Incomplete] {
+        receipt.observations[last].outcome = outcome;
+        assert!(!pattern.stages_cover(&receipt));
+    }
+    receipt.observations[last] = normal_return;
+    for stage_scope in [StageScope::Object("CL_TYPE_PDF"), StageScope::Scan] {
+        receipt.observations[last].scope = stage_scope;
+        assert!(!pattern.stages_cover(&receipt));
+    }
+    receipt.observations[last] = normal_return;
+    receipt.observations[last].stage = ReceiptStage::Finalization;
+    assert!(!pattern.stages_cover(&receipt));
     Ok(())
 }
 

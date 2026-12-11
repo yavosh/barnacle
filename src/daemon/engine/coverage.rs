@@ -7,6 +7,7 @@ use barnacle::objects::{
     StageScope, TraversalResult, Verdict,
 };
 use barnacle::{PINNED_FLEVEL, PuaPolicy};
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -295,8 +296,93 @@ struct ApprovedScope {
     scratch_ordering: ScratchOrderingEvidence,
     root_type: &'static str,
     encountered_types: Vec<&'static str>,
-    // Every distinct, attributed receipt pattern must exactly match an audited pattern.
-    patterns: Vec<ReceiptPattern>,
+    patterns: Vec<ApprovedPattern>,
+}
+
+/// Bind an exact attributed receipt to an independently authored applicability audit.
+struct ApprovedPattern {
+    receipt: ReceiptPattern,
+    stages: Vec<StagePolicy>,
+}
+
+struct StagePolicy {
+    file_type: &'static str,
+    stage: ReceiptStage,
+    disposition: StageDisposition,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the production registry is empty")
+)]
+enum StageDisposition {
+    /// The audit explains the stage-specific meaning of each expected outcome.
+    Observed {
+        returned: u64,
+        unrecognized: u64,
+        rationale: &'static str,
+    },
+    /// The audit explains why this stage must be absent for this type in this receipt.
+    Excluded { rationale: &'static str },
+}
+
+impl StageDisposition {
+    fn matches(&self, observed: (u64, u64)) -> bool {
+        match *self {
+            Self::Observed {
+                returned,
+                unrecognized,
+                rationale,
+            } => {
+                observed == (returned, unrecognized)
+                    && returned
+                        .checked_add(unrecognized)
+                        .is_some_and(|count| count != 0 && count != u64::MAX)
+                    && !rationale.trim().is_empty()
+            }
+            Self::Excluded { rationale } => observed == (0, 0) && !rationale.trim().is_empty(),
+        }
+    }
+}
+
+impl ApprovedPattern {
+    fn stages_cover(&self, receipt: &ReceiptPattern) -> bool {
+        let mut remaining = BTreeMap::new();
+        for &file_type in &receipt.encountered_types {
+            for &stage in ReceiptStage::OBJECT_STAGES.iter() {
+                if remaining.insert((file_type, stage), (0, 0)).is_some() {
+                    return false;
+                }
+            }
+        }
+        for observation in &receipt.observations {
+            let StageScope::Object(file_type) = observation.scope else {
+                return false;
+            };
+            let Some((returned, unrecognized)) = remaining.get_mut(&(file_type, observation.stage))
+            else {
+                return false;
+            };
+            let count = match observation.outcome {
+                StageOutcome::Returned => returned,
+                StageOutcome::Unrecognized => unrecognized,
+                StageOutcome::Stopped | StageOutcome::Incomplete => return false,
+            };
+            if *count != 0 || observation.count == 0 || observation.count == u64::MAX {
+                return false;
+            }
+            *count = observation.count;
+        }
+        for policy in &self.stages {
+            let Some(counts) = remaining.remove(&(policy.file_type, policy.stage)) else {
+                return false;
+            };
+            if !policy.disposition.matches(counts) {
+                return false;
+            }
+        }
+        remaining.is_empty()
+    }
 }
 
 // Intentionally empty. Adding an entry requires independently demonstrating complete parser,
@@ -419,18 +505,23 @@ impl ApprovedScope {
                 || receipt.count == u64::MAX
                 || pattern.terminal != ReceiptTerminal::Returned
                 || !pattern.encountered_types.contains(&pattern.initial_type)
-                || pattern.encountered_types.iter().any(|ty| !result.encountered_types.contains(ty))
+                || pattern
+                    .encountered_types
+                    .iter()
+                    .any(|ty| !result.encountered_types.contains(ty))
                 || pattern.observations.is_empty()
                 || !valid_classification(pattern)
-                || pattern.observations.iter().any(|observation| {
-                    observation.count == 0
-                        || observation.count == u64::MAX
-                        || observation.stage == ReceiptStage::Finalization
-                        || !matches!(observation.outcome, StageOutcome::Returned | StageOutcome::Unrecognized)
-                        || !matches!(observation.scope, StageScope::Object(kind) if pattern.encountered_types.contains(&kind))
-                })
-                || !self.patterns.contains(pattern)
             {
+                return false;
+            }
+            let Some(approved) = self
+                .patterns
+                .iter()
+                .find(|approved| &approved.receipt == pattern)
+            else {
+                return false;
+            };
+            if !approved.stages_cover(pattern) {
                 return false;
             }
             if pattern.root {

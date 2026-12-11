@@ -52,6 +52,11 @@ The actual source revision and build need independent attestation.
 The production build identity remains explicitly unverified.
 
 A clean verdict requires a matcher miss, an approved root type, and matching per-object receipt patterns and encountered types.
+Each approved pattern assigns a disposition to every receipt stage for each type in the pattern.
+An observed disposition specifies expected `Returned` and `Unrecognized` counts.
+The audit rationale explains the stage-specific meaning of those outcomes.
+An excluded disposition specifies an audit rationale and requires zero observations.
+The gate rejects missing entries and any disagreement between the approved dispositions and the receipt counts.
 The scan must reach finalization without unresolved stops, omitted objects, incomplete outcomes, or limits.
 Each classified object must have its classification observation.
 The gate rejects unaccounted receipts and incomplete or stopped stage observations.

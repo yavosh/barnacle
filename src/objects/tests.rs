@@ -215,6 +215,87 @@ fn traversal_evidence_includes_normalized_text_views() -> io::Result<()> {
 }
 
 #[test]
+fn script_normalization_receipts_distinguish_admission_outcomes() -> io::Result<()> {
+    let source = b"DocUMent     Key";
+    let normalized = b"document key";
+    let budget = (source.len() + normalized.len()) as u64;
+    let baseline = Options {
+        map_normalized_script: true,
+        max_scan_size: budget,
+        ..Options::default()
+    };
+    let cases = [
+        (baseline.clone(), Some(StageOutcome::Returned), false, false),
+        (baseline.clone(), Some(StageOutcome::Stopped), false, true),
+        (
+            Options {
+                max_scan_size: budget - 1,
+                ..baseline.clone()
+            },
+            Some(StageOutcome::Incomplete),
+            true,
+            false,
+        ),
+        (
+            Options {
+                max_script_normalize: source.len() as u64 - 1,
+                ..baseline.clone()
+            },
+            Some(StageOutcome::Unrecognized),
+            false,
+            false,
+        ),
+        (
+            Options {
+                scan_html: false,
+                ..baseline
+            },
+            None,
+            false,
+            false,
+        ),
+    ];
+    let scope = StageScope::Object("CL_TYPE_TEXT_ASCII");
+    for (options, expected, limit, stop) in cases {
+        let mut matched = false;
+        let evidence = observe(source, &options, |object| {
+            if object.bytes == normalized {
+                matched = true;
+                if stop {
+                    return Verdict::Found("Script.View".to_owned());
+                }
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(
+            matched,
+            matches!(
+                expected,
+                Some(StageOutcome::Returned | StageOutcome::Stopped)
+            )
+        );
+        assert_eq!(evidence.limit_reached, limit);
+        assert!(evidence.stage_evidence.receipts_accounted());
+        let root = evidence
+            .stage_evidence
+            .receipts()
+            .find(|r| r.pattern.root)
+            .unwrap();
+        let outcomes = root
+            .pattern
+            .observations
+            .iter()
+            .filter(|entry| {
+                entry.scope == scope && entry.stage == ReceiptStage::ScriptNormalization
+            })
+            .map(|entry| (entry.outcome, entry.count))
+            .collect::<Vec<_>>();
+        assert_eq!(outcomes, expected.map(|outcome| (outcome, 1)).as_slice());
+    }
+    Ok(())
+}
+
+#[test]
 fn traversal_evidence_records_ole_budget_omission() -> io::Result<()> {
     let bytes = include_bytes!("../../tests/fixtures/xls/ledger-summary.xls");
     let options = Options {

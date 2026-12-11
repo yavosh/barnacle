@@ -200,7 +200,7 @@ fn signed_pdf_native_stage_receipts_follow_profile() -> io::Result<()> {
 #[test]
 #[ignore = "requires verified archives in BARNACLE_CVD_DIR and one later daily environment path"]
 fn signed_pdf_text_budget_receipts() -> io::Result<()> {
-    use barnacle::objects::{Stage, StageOutcome, StageScope};
+    use barnacle::objects::{ReceiptKind, ReceiptStage, Stage, StageOutcome, StageScope};
 
     const TEXT: &str = "CoverageGate.PdfPage.Text.UNOFFICIAL";
     let page = pdf_page::flate_page(pdf_page::ORDINARY_PAGE_CONTENT)?;
@@ -243,6 +243,34 @@ fn signed_pdf_text_budget_receipts() -> io::Result<()> {
                             .stage_evidence
                             .count(scope, Stage::PdfText, text_outcome),
                         1
+                    );
+                    let script_limits: u64 = result
+                        .stage_evidence
+                        .receipts()
+                        .filter(|receipt| {
+                            !receipt.pattern.root
+                                && receipt.pattern.kind == ReceiptKind::Classified
+                                && receipt.pattern.initial_type == "CL_TYPE_TEXT_ASCII"
+                        })
+                        .map(|receipt| {
+                            receipt.count
+                                * receipt
+                                    .pattern
+                                    .observations
+                                    .iter()
+                                    .filter(|entry| {
+                                        entry.scope == StageScope::Object("CL_TYPE_TEXT_ASCII")
+                                            && entry.stage == ReceiptStage::ScriptNormalization
+                                            && entry.outcome == StageOutcome::Incomplete
+                                    })
+                                    .map(|entry| entry.count)
+                                    .sum::<u64>()
+                        })
+                        .sum();
+                    assert_eq!(
+                        script_limits,
+                        u64::from(scan_html),
+                        "{version:?} {max_scan_size}"
                     );
                     let expected = if max_scan_size == budget {
                         Verdict::Found(TEXT.to_owned())
