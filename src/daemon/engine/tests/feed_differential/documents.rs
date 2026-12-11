@@ -173,6 +173,7 @@ fn signed_pdf_native_stage_receipts_follow_profile() -> io::Result<()> {
                         assert_eq!(root.count, 1);
                         assert_eq!(root.pattern.initial_type, "CL_TYPE_PDF");
                         assert_eq!(evidence.count(scope, Stage::PdfInventory, StageOutcome::Returned), 1);
+                        assert_eq!(evidence.count(scope, Stage::PdfCrossReference, StageOutcome::Returned), 1);
                         assert!(evidence.count(scope, Stage::PdfStream, StageOutcome::Returned) > 0);
                         assert_eq!(evidence.count(scope, Stage::PdfSecurity, StageOutcome::Returned), index as u64);
                         for (stage, receipt_stage, expected) in [
@@ -218,6 +219,29 @@ fn signed_pdf_native_stage_receipts_follow_profile() -> io::Result<()> {
                             "{version}: Bytecode={enabled} image {outcome:?}",
                         );
                     }
+                },
+            )?;
+            assert!(observed);
+            assert!(matches!(result, ScanResult::Incomplete));
+            let packed = include_bytes!("../../../../../tests/fixtures/pdf/qpdf-object-stream.pdf");
+            let mut observed = false;
+            let result = db.scan_checked_observed(
+                packed.as_slice(),
+                || Ok(()),
+                |result| {
+                    observed = true;
+                    let evidence = &result.stage_evidence;
+                    assert!(evidence.receipts_accounted());
+                    assert_eq!(
+                        evidence.count(scope, Stage::PdfCrossReference, StageOutcome::Returned),
+                        1,
+                        "{version}: Bytecode={enabled} qpdf cross-reference"
+                    );
+                    assert_eq!(
+                        evidence.count(scope, Stage::PdfPackedDirectory, StageOutcome::Incomplete),
+                        1,
+                        "{version}: Bytecode={enabled} qpdf packed directory"
+                    );
                 },
             )?;
             assert!(observed);

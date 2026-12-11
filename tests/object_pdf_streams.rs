@@ -1163,31 +1163,45 @@ fn packed_receipts_account_for_identity_across_revisions() -> io::Result<()> {
     let pdfs = revised_pdfs()?;
     let scratch = tempfile::tempdir()?;
     let scope = StageScope::Object("CL_TYPE_PDF");
+    let qpdf = include_bytes!("fixtures/pdf/qpdf-object-stream.pdf").as_slice();
     for (label, file, rule, returned, incomplete) in [
-        ("original", &pdfs.original.file, None, 1, 0),
-        ("packed to packed", &pdfs.repacked_info, None, 1, 1),
-        ("packed to physical", &pdfs.physical_info, None, 0, 1),
+        ("original", pdfs.original.file.as_slice(), None, 1, 0),
+        (
+            "packed to packed",
+            pdfs.repacked_info.as_slice(),
+            None,
+            1,
+            1,
+        ),
+        (
+            "packed to physical",
+            pdfs.physical_info.as_slice(),
+            None,
+            0,
+            1,
+        ),
         (
             "undumped physical to packed",
-            &pdfs.repacked_font,
+            pdfs.repacked_font.as_slice(),
             None,
             0,
             1,
         ),
         (
             "earlier packed hit",
-            &pdfs.repacked_info,
+            pdfs.repacked_info.as_slice(),
             Some(pdfs.original.directory.as_slice()),
             1,
             0,
         ),
         (
             "later packed hit",
-            &pdfs.repacked_info,
+            pdfs.repacked_info.as_slice(),
             Some(pdfs.info_carrier.as_slice()),
             1,
             1,
         ),
+        ("verified qpdf layout", qpdf, None, 0, 1),
     ] {
         let result = scan_with_file_magic_result(
             file,
@@ -1245,6 +1259,12 @@ fn packed_receipts_account_for_identity_across_revisions() -> io::Result<()> {
             1,
             "{label}"
         );
+        let xref = if label == "verified qpdf layout" {
+            StageOutcome::Returned
+        } else {
+            StageOutcome::Incomplete
+        };
+        assert_eq!(count(ReceiptStage::PdfCrossReference, xref), 1, "{label}");
         assert_eq!(
             count(ReceiptStage::PdfPackedDirectory, StageOutcome::Returned),
             returned,

@@ -25,21 +25,62 @@ fn rule(bytes: &[u8], name: &str) -> io::Result<String> {
     ))
 }
 
-fn revised_font_page() -> io::Result<Vec<u8>> {
+fn revised_page(replace_font: bool) -> io::Result<Vec<u8>> {
     use std::io::Write;
 
     let mut page = flate_page(ORDINARY_PAGE_CONTENT)?;
     let prior = page.windows(7).position(|w| w == b"xref\n0 ").unwrap();
     let object = page.len();
-    page.extend_from_slice(
-        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n",
-    );
+    let (id, info) = if replace_font {
+        page.extend_from_slice(
+            b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n",
+        );
+        (5, "")
+    } else {
+        page.extend_from_slice(b"6 0 obj\n<< /Title (Updated receipt) >>\nendobj\n");
+        (6, " /Info 6 0 R")
+    };
     let xref = page.len();
     writeln!(
         page,
-        "xref\n5 1\n{object:010} 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R /Prev {prior} >>\nstartxref\n{xref}\n%%EOF"
+        "xref\n{id} 1\n{object:010} 00000 n \ntrailer\n<< /Size {} /Root 1 0 R /Prev {prior}{info} >>\nstartxref\n{xref}\n%%EOF",
+        id + 1,
     )?;
     Ok(page)
+}
+
+fn split_xref_page() -> io::Result<Vec<u8>> {
+    let page = flate_page(ORDINARY_PAGE_CONTENT)?;
+    let marker = b"xref\n0 6\n";
+    let at = page
+        .windows(marker.len())
+        .rposition(|w| w == marker)
+        .unwrap();
+    let rows = at + marker.len();
+    let row_len = b"0000000000 65535 f \n".len();
+    let split = rows + 3 * row_len;
+    let trailer = rows + 6 * row_len;
+    let trailer_text = std::str::from_utf8(&page[trailer..]).map_err(io::Error::other)?;
+    let trailer_text = trailer_text.replacen("/Size 6", "/Size 7", 1);
+    let xref = [
+        b"xref\n0 3\n0000000006 65535 f \n",
+        &page[rows + row_len..split],
+        b"3 4\n",
+        &page[split..trailer],
+        b"0000000000 00001 f \n",
+        trailer_text.as_bytes(),
+    ]
+    .concat();
+    let mut result = page[..at].to_vec();
+    for line in xref.split_inclusive(|&byte| byte == b'\n') {
+        if let Some(line) = line.strip_suffix(b"\n") {
+            result.extend_from_slice(line.strip_suffix(b" ").unwrap_or(line));
+            result.extend_from_slice(b"\r\n");
+        } else {
+            result.extend_from_slice(line);
+        }
+    }
+    Ok(result)
 }
 
 #[test]
@@ -51,7 +92,9 @@ fn pdf_physical_receipts_account_for_inventory_and_admission() -> io::Result<()>
 
     let image = artwork_page(true)?;
     let attachment = artwork_page(false)?;
-    let revision = revised_font_page()?;
+    let revision = revised_page(true)?;
+    let incremental = revised_page(false)?;
+    let split = split_xref_page()?;
     let destination = document(&[
         b"<< /Type /Catalog /Pages 2 0 R /OpenAction [3 0 R /Fit] >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -115,6 +158,24 @@ fn pdf_physical_receipts_account_for_inventory_and_admission() -> io::Result<()>
             None,
             [1, 5, 0, 0],
         ),
+        (
+            "distinct incremental metadata",
+            &incremental,
+            6,
+            0,
+            false,
+            None,
+            [1, 5, 0, 0],
+        ),
+        (
+            "classic subsections and CRLF",
+            &split,
+            5,
+            0,
+            false,
+            None,
+            [1, 4, 0, 0],
+        ),
     ] {
         let mut found_artwork = false;
         let result = scan_with_file_magic_result(
@@ -174,6 +235,26 @@ fn pdf_physical_receipts_account_for_inventory_and_admission() -> io::Result<()>
                 .map(|entry| (entry.outcome, entry.count))
                 .collect::<Vec<_>>(),
             [(inventory, 1)],
+            "{profile}"
+        );
+        let xref = if matches!(
+            profile,
+            "repeated font identity" | "distinct incremental metadata"
+        ) {
+            StageOutcome::Incomplete
+        } else {
+            StageOutcome::Returned
+        };
+        assert_eq!(
+            root.pattern
+                .observations
+                .iter()
+                .filter(|entry| {
+                    entry.scope == scope && entry.stage == ReceiptStage::PdfCrossReference
+                })
+                .map(|entry| (entry.outcome, entry.count))
+                .collect::<Vec<_>>(),
+            [(xref, 1)],
             "{profile}"
         );
         let observations =
@@ -261,6 +342,74 @@ fn verified_archive_pdf_physical_selection_matches_stock() -> io::Result<()> {
     }
     assert_eq!(pairs, 10);
     eprintln!("PDF physical-object matrix: {pairs} paired observations");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn verified_archive_pdf_xref_shapes_preserve_scan_order() -> io::Result<()> {
+    const OPTIONS: &str = "Bytecode no\nScanHTML no\n";
+    const FILE_LIMIT: &str = "stream: Heuristics.Limits.Exceeded.MaxFiles FOUND\0";
+    let split = split_xref_page()?;
+    let incremental = revised_page(false)?;
+    let text = rule(ORDINARY_PAGE_TEXT, "Text")?;
+    let competing = text.clone() + &rule(ORDINARY_PAGE_CONTENT, "Stream")?;
+    let unrelated = rule(b"ordinary account summary", "Unrelated")?;
+    let profiles = [
+        (
+            "page text",
+            &text,
+            OPTIONS.to_owned(),
+            &[
+                ("split", &split, TEXT, TEXT),
+                ("incremental", &incremental, TEXT, TEXT),
+            ][..],
+        ),
+        (
+            "competing stream",
+            &competing,
+            OPTIONS.to_owned(),
+            &[("split", &split, STREAM, STREAM)],
+        ),
+        (
+            "unrelated local signature",
+            &unrelated,
+            OPTIONS.to_owned(),
+            &[("split", &split, MISS, INCOMPLETE)],
+        ),
+        (
+            "page text file cap",
+            &text,
+            format!("{OPTIONS}MaxFiles 2\nAlertExceedsMax yes\n"),
+            &[("split", &split, FILE_LIMIT, INCOMPLETE)],
+        ),
+    ];
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let mut pairs = 0;
+    for (generation, db, version) in verified_generations(root.path())? {
+        for (profile, rules, options, cases) in &profiles {
+            let context = format!("{generation} {profile}");
+            fs::write(db.join("xref-shape.hdb"), rules)?;
+            let inputs: Vec<_> = cases
+                .iter()
+                .map(|(_, file, _, _)| file.as_slice())
+                .collect();
+            let replies = paired_scan(root.path(), &db, version, &context, options, &inputs)?;
+            assert_eq!(replies.len(), cases.len());
+            for ((label, _, stock_expected, candidate_expected), (stock, candidate)) in
+                cases.iter().zip(replies)
+            {
+                pairs += 1;
+                eprintln!("{context} {label}: stock {stock:?}, candidate {candidate:?}");
+                assert_eq!(stock, *stock_expected, "{context} {label}");
+                assert_eq!(candidate, *candidate_expected, "{context} {label}");
+            }
+        }
+    }
+    assert_eq!(pairs, 10);
+    eprintln!("PDF cross-reference matrix: {pairs} paired observations");
     Ok(())
 }
 

@@ -213,6 +213,7 @@ The ledger also observes these native document calls.
 | Native stage | Observed boundary |
 | --- | --- |
 | `PdfInventory` | The PDF parser returns its inventory or reports incomplete processing. |
+| `PdfCrossReference` | The classic table or bounded qpdf stream layout reconciles with the discovered physical object IDs and positions. Unverified layouts record `Incomplete`. |
 | `PdfSecurity` | The document security handler returns an access outcome. |
 | `PdfStream` | The recovered stream enters child scanning, produces a stop, is too short to scan, or is denied admission. |
 | `PdfPackedDirectory` | An inspected carrier needs the declared member count, nonempty bodies, and a consumed numeric index. Its IDs must be distinct from all discovered physical objects and previously inspected packed members. An uninspected carrier records `Incomplete` on normal return. |
@@ -276,7 +277,7 @@ A repeated packed identity leaves its directory incomplete even when the member 
 Valid incremental controls repeat an identity across carriers and across physical and packed objects.
 They cover a physical font omitted from dumping, competing findings, and the packed carrier's file-count limit.
 Barnacle reproduced all 14 expected replies on the host using both verified archives.
-The paired stock run remains pending.
+The paired stock run on the cross-reference revision produced ten exact findings and four expected incomplete replies.
 The ignored qualification artifact directory has logs under `revision-pdf-shared-identity/` and `revision-pdf-packed-receipts/`.
 
 ```sh
@@ -288,7 +289,19 @@ cargo test --release --locked --test object_pdf_streams \
 Stock checks the trailer's cross-reference target before running the pre hook.
 Its physical object discovery then walks the file independently. [Stock trailer and object discovery](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3524-L3591)
 Barnacle models the trailer flags and has a bounded cross-reference layout check for ordinary qpdf hook metadata. [Trailer flags](../src/objects/pdf/hooks.rs), [bounded qpdf layout check](../src/objects/pdf/hooks/ordinary.rs)
-Qualification still needs explicit cross-reference outcomes for each in-scope layout and revision path.
+For a single classic table, Barnacle checks the structure and reconciles every active row with the discovered ID, generation, and byte offset.
+The table must cover `/Size` in adjacent subsections, use 20-byte rows, and link its free entries back to object zero. [PDF Reference, section 3.4](https://stuff.mit.edu/afs/sipb/contrib/doc/specs/software/adobe/pdf/PDFReference.pdf#page=85)
+The bounded qpdf stream proof checks the declared cross-reference entries and their packed directory. Barnacle also compares its physical object inventory with that proof, with bytecode enabled or disabled.
+Linked revisions and hybrid tables still need qualification. The new receipts keep them incomplete while normal matching proceeds.
+The controls include a split classic table with CRLF rows and a linked free entry, a distinct incremental metadata update, and ordinary qpdf cross-reference streams.
+The 10 paired cross-reference cases produced six exact findings and four expected incomplete replies.
+The raw logs for these controls are under `revision-pdf-cross-reference/` in the ignored qualification artifact directory.
+
+```sh
+cargo test --locked --test coverage_gate_pdf_text pdf_physical_receipts_account_for_inventory_and_admission
+cargo test --release --locked --test coverage_gate_pdf_text \
+  verified_archive_pdf_xref_shapes_preserve_scan_order -- --ignored --nocapture
+```
 
 Stock applies dump flags per object and skips non-DCT images unless bytecode forces a dump. [Stock dump selection](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1379-L1395)
 Barnacle reconciles parser discoveries with retained objects and ordinary no-dump objects.

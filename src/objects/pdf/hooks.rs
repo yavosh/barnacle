@@ -5,9 +5,25 @@ use super::{
 };
 use crate::bytecode::{PdfHookContext, PdfHookObject, PdfPhase};
 use memchr::memmem;
-use std::io;
+use std::{collections::HashMap, io};
 
 mod ordinary;
+
+pub(super) fn verify_cross_reference_layout(
+    parent: &[u8],
+    inventory: &HashMap<Id, Option<usize>>,
+    hooks: Option<&Hooks<'_>>,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
+    if let Some(hooks) = hooks {
+        return Ok(hooks
+            .ordinary
+            .as_ref()
+            .is_some_and(|layout| layout.matches_physical(inventory)));
+    }
+    Ok(ordinary::verify(parent, sink.remaining(), || sink.check())?
+        .is_some_and(|layout| layout.matches_physical(inventory)))
+}
 
 pub(super) struct Hooks<'a> {
     parent: &'a [u8],

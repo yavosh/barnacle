@@ -10,6 +10,7 @@ mod hooks;
 use hooks::{FlateStart, Hooks};
 mod object_stream;
 mod security;
+mod xref;
 use filters::{Filter, Output};
 
 type Id = (usize, usize);
@@ -256,7 +257,7 @@ struct Pdf<'a> {
     objects: Vec<Object<'a>>,
     count: usize,
     undumped_objects: Option<usize>,
-    object_ids: HashSet<Id>,
+    object_ids: HashMap<Id, Option<usize>>,
     qualified_physical_ids: bool,
     packed_carriers: usize,
     obfuscated_name: bool,
@@ -268,13 +269,16 @@ struct Pdf<'a> {
 }
 
 impl Pdf<'_> {
-    fn record_object_id(&mut self, id: Id) -> bool {
+    fn record_object_id(&mut self, id: Id, physical_offset: Option<usize>) -> bool {
         // Stock stores a 24-bit object number and an 8-bit generation in pdf_obj.id.
         let (number, generation) = id;
-        let unique = self.object_ids.insert(id);
+        let std::collections::hash_map::Entry::Vacant(entry) = self.object_ids.entry(id) else {
+            return false;
+        };
+        entry.insert(physical_offset);
         let stock_number =
             u32::try_from(number).is_ok_and(|number| number != 0 && number <= u32::MAX >> u8::BITS);
-        unique && stock_number && generation <= usize::from(u8::MAX)
+        stock_number && generation <= usize::from(u8::MAX)
     }
 }
 
@@ -557,7 +561,7 @@ fn parse<'a>(
         objects: Vec::new(),
         count: 0,
         undumped_objects: None,
-        object_ids: HashSet::new(),
+        object_ids: HashMap::new(),
         qualified_physical_ids: true,
         packed_carriers: 0,
         obfuscated_name: false,
@@ -584,7 +588,7 @@ fn parse<'a>(
             encrypted = true;
         }
         if tok != b"obj" {
-            last = [last[1], number(tok)];
+            last = [last[1], number(tok).map(|id| (id, input.pos - tok.len()))];
             continue;
         }
         sink.check()?;
@@ -592,7 +596,7 @@ fn parse<'a>(
         if count > MAX_OBJECTS {
             return Ok(None);
         }
-        let [Some(id), Some(gen_id)] = last else {
+        let [Some((id, offset)), Some((gen_id, _))] = last else {
             return Ok(None);
         };
         let mut obj = Object {
@@ -600,7 +604,7 @@ fn parse<'a>(
             start: input.pos,
             ..Object::default()
         };
-        pdf.qualified_physical_ids &= pdf.record_object_id(obj.id);
+        pdf.qualified_physical_ids &= pdf.record_object_id(obj.id, Some(offset));
         let ordinary_header_end = hooks
             .as_ref()
             .and_then(|hooks| hooks.ordinary_header_end(obj.start));
@@ -923,8 +927,25 @@ pub(super) fn extract(
         },
     );
     let Some(mut pdf) = parsed else {
+        sink.record_native_stage(Stage::PdfCrossReference, StageOutcome::Incomplete);
         return Ok(Handling::Incomplete);
     };
+    let cross_reference_verified = start == 0
+        && pdf.qualified_physical_ids
+        && pdf.undumped_objects.is_some()
+        && if pdf.packed_carriers == 0 {
+            xref::verify_classic(data, &pdf.object_ids, sink)?
+        } else {
+            hooks::verify_cross_reference_layout(data, &pdf.object_ids, hooks.as_ref(), sink)?
+        };
+    sink.record_native_stage(
+        Stage::PdfCrossReference,
+        if cross_reference_verified {
+            StageOutcome::Returned
+        } else {
+            StageOutcome::Incomplete
+        },
+    );
     sink.check()?;
     if pdf.locked
         && options.alert_encrypted_doc
@@ -1543,7 +1564,7 @@ mod identity_tests {
             objects: Vec::new(),
             count: 0,
             undumped_objects: None,
-            object_ids: HashSet::new(),
+            object_ids: HashMap::new(),
             qualified_physical_ids: true,
             packed_carriers: 0,
             obfuscated_name: false,
@@ -1553,15 +1574,16 @@ mod identity_tests {
             locked: false,
         };
 
-        assert!(pdf.record_object_id((1, 0)));
-        assert!(pdf.record_object_id((1, 1)));
-        assert!(!pdf.record_object_id((1, 0)));
-        assert!(pdf.record_object_id((2, 0)));
-        assert!(!pdf.record_object_id((2, 0)));
-        assert!(pdf.record_object_id((0xff_ffff, 255)));
-        assert!(!pdf.record_object_id((0x100_0000, 0)));
-        assert!(!pdf.record_object_id((3, 256)));
-        assert!(!pdf.record_object_id((0, 0)));
+        assert!(pdf.record_object_id((1, 0), Some(11)));
+        assert!(pdf.record_object_id((1, 1), Some(30)));
+        assert!(!pdf.record_object_id((1, 0), None));
+        assert_eq!(pdf.object_ids[&(1, 0)], Some(11));
+        assert!(pdf.record_object_id((2, 0), None));
+        assert!(!pdf.record_object_id((2, 0), None));
+        assert!(pdf.record_object_id((0xff_ffff, 255), Some(40)));
+        assert!(!pdf.record_object_id((0x100_0000, 0), None));
+        assert!(!pdf.record_object_id((3, 256), Some(50)));
+        assert!(!pdf.record_object_id((0, 0), None));
     }
 }
 

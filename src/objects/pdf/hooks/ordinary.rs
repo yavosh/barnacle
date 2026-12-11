@@ -1,6 +1,7 @@
 //! Bounded proof of the ordinary qpdf 1.5 stream layout used by the PDF hook metadata.
+use super::Id;
 use flate2::{Decompress, FlushDecompress, Status};
-use std::{io, ops::Range};
+use std::{collections::HashMap, io, ops::Range};
 
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_ENTRIES: usize = 256;
@@ -19,6 +20,8 @@ pub(super) struct Metadata {
 }
 
 struct Physical {
+    id: usize,
+    offset: usize,
     body: usize,
     end: usize,
     header_end: usize,
@@ -31,6 +34,14 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    pub(super) fn matches_physical(&self, inventory: &HashMap<Id, Option<usize>>) -> bool {
+        self.physical.len() == inventory.len()
+            && self
+                .physical
+                .iter()
+                .all(|object| inventory.get(&(object.id, 0)) == Some(&Some(object.offset)))
+    }
+
     pub(super) fn metadata(&self, body: usize) -> Option<&Metadata> {
         [&self.object, &self.xref]
             .into_iter()
@@ -157,8 +168,10 @@ impl<'a> Stream<'a> {
         Some((range, end.checked_add(suffix.len())?))
     }
 
-    fn physical(&self, end: usize) -> Physical {
+    fn physical(&self, id: usize, offset: usize, end: usize) -> Physical {
         Physical {
+            id,
+            offset,
             body: self.body,
             end: end - 1,
             header_end: self.payload - b"stream\n".len(),
@@ -347,7 +360,7 @@ pub(super) fn verify(
             return Ok(None);
         }
         if id == xref_id {
-            physical.push(xref.physical(end));
+            physical.push(xref.physical(id, offset, end));
             next = end;
             continue;
         }
@@ -367,7 +380,7 @@ pub(super) fn verify(
             require!(decoded(&data[range], &mut budget, &mut check)?);
             next = end;
         }
-        physical.push(stream.physical(next));
+        physical.push(stream.physical(id, offset, next));
     }
     if next != trailer {
         return Ok(None);

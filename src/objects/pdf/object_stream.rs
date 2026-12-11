@@ -304,7 +304,7 @@ impl Packed {
                 self.defer(&[], Deferred::Unsupported, None, sink)?;
                 break;
             }
-            let qualified_id = pdf.record_object_id((id, 0));
+            let qualified_id = pdf.record_object_id((id, 0), None);
             valid_members &= qualified_id && !bytes.is_empty();
             if let Some(hooks) = hooks.as_deref_mut() {
                 hooks.add_object((id, 0), directory.first + start);

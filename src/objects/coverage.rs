@@ -10,6 +10,7 @@ pub enum Stage {
     AfterRawDispatch,
     EmbeddedHandler,
     PdfInventory,
+    PdfCrossReference,
     PdfPackedDirectory,
     PdfPackedMembers,
     PdfPhysicalObject,
@@ -65,6 +66,7 @@ object_receipt_stages! {
     AfterRawDispatch,
     EmbeddedHandler,
     PdfInventory,
+    PdfCrossReference,
     PdfPackedDirectory,
     PdfPackedMembers,
     PdfPhysicalObject,
@@ -105,6 +107,7 @@ impl ReceiptStage {
             Self::AfterRawDispatch => Stage::AfterRawDispatch,
             Self::EmbeddedHandler => Stage::EmbeddedHandler,
             Self::PdfInventory => Stage::PdfInventory,
+            Self::PdfCrossReference => Stage::PdfCrossReference,
             Self::PdfPackedDirectory => Stage::PdfPackedDirectory,
             Self::PdfPackedMembers => Stage::PdfPackedMembers,
             Self::PdfPhysicalObject => Stage::PdfPhysicalObject,
@@ -138,6 +141,7 @@ impl ReceiptStage {
     fn native(stage: Stage) -> Option<Self> {
         Some(match stage {
             Stage::PdfInventory => Self::PdfInventory,
+            Stage::PdfCrossReference => Self::PdfCrossReference,
             Stage::PdfPackedDirectory => Self::PdfPackedDirectory,
             Stage::PdfPackedMembers => Self::PdfPackedMembers,
             Stage::PdfPhysicalObject => Self::PdfPhysicalObject,
