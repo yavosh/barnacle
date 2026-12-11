@@ -155,6 +155,135 @@ fn traversal_evidence_distinguishes_walk_omission_and_stop() -> io::Result<()> {
 }
 
 #[test]
+fn zip_member_receipts_distinguish_admission_outcomes() -> io::Result<()> {
+    let note: &[u8] = b"stationery delivery confirmed on Friday";
+    let scope = StageScope::Object("CL_TYPE_ZIP");
+    let cases = [
+        (note, StageOutcome::Returned, None),
+        (note, StageOutcome::Stopped, None),
+        (note, StageOutcome::Incomplete, Some(Limit::MaxScanSize)),
+        (note, StageOutcome::Incomplete, Some(Limit::MaxFiles)),
+        (b"notes", StageOutcome::Unrecognized, None),
+        (b"", StageOutcome::Unrecognized, None),
+    ];
+    for deflate in [false, true] {
+        for (member, outcome, limit) in cases {
+            let context = format!(
+                "deflate={deflate}, {outcome:?}, {limit:?}, {} bytes",
+                member.len()
+            );
+            let archive = zip::zip(&[("note.txt", member)], deflate, false, false)?;
+            let mut options = Options {
+                scan_html: false,
+                alert_exceeds_max: true,
+                ..Options::default()
+            };
+            if outcome != StageOutcome::Unrecognized {
+                let budget = (archive.len() + member.len()) as u64;
+                options.max_scan_size = budget - u64::from(limit == Some(Limit::MaxScanSize));
+            }
+            if limit == Some(Limit::MaxFiles) {
+                options.max_files = 1;
+            }
+            let evidence = observe(&archive, &options, |object| {
+                if outcome == StageOutcome::Stopped && object.bytes == member {
+                    Verdict::Found("Local.Zip.Note".into())
+                } else {
+                    Verdict::Miss
+                }
+            })?;
+            let verdict = match limit {
+                Some(limit) => Verdict::Found(limit.signature()),
+                None if outcome == StageOutcome::Stopped => Verdict::Found("Local.Zip.Note".into()),
+                None => Verdict::Miss,
+            };
+            assert_eq!(evidence.verdict, verdict, "{context}");
+            assert_eq!(evidence.limit_reached, limit.is_some(), "{context}");
+            assert_eq!(
+                evidence.skipped_object,
+                deflate && outcome == StageOutcome::Unrecognized,
+                "{context}"
+            );
+            assert!(evidence.stage_evidence.receipts_accounted(), "{context}");
+            let root = evidence
+                .stage_evidence
+                .receipts()
+                .find(|receipt| receipt.pattern.root)
+                .unwrap();
+            assert_eq!(root.pattern.initial_type, "CL_TYPE_ZIP", "{context}");
+            let members: Vec<_> = root
+                .pattern
+                .observations
+                .iter()
+                .filter(|entry| entry.stage == ReceiptStage::ZipMember)
+                .map(|entry| (entry.scope, entry.outcome, entry.count))
+                .collect();
+            assert_eq!(members, [(scope, outcome, 1)], "{context}");
+            assert_eq!(
+                evidence
+                    .stage_evidence
+                    .count(scope, Stage::ZipMember, outcome),
+                1,
+                "{context}"
+            );
+            let classified_children: u64 = evidence
+                .stage_evidence
+                .receipts()
+                .filter(|receipt| {
+                    receipt.pattern.kind == ReceiptKind::Classified && !receipt.pattern.root
+                })
+                .map(|receipt| receipt.count)
+                .sum();
+            let admitted = matches!(outcome, StageOutcome::Returned | StageOutcome::Stopped);
+            assert_eq!(classified_children, u64::from(admitted), "{context}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn zip_member_receipt_records_clipped_deflated_prefix() -> io::Result<()> {
+    let note = b"stationery delivery confirmed on Friday\n".repeat(256);
+    let archive = zip::zip(&[("note.txt", &note)], true, false, false)?;
+    let scope = StageScope::Object("CL_TYPE_ZIP");
+    for max_file_size in [8192, 8193] {
+        let options = Options {
+            max_file_size,
+            scan_html: false,
+            ..Options::default()
+        };
+        let mut children = 0;
+        let evidence = observe(&archive, &options, |object| {
+            if !object.parents.is_empty() {
+                assert_eq!(object.parents.len(), 1);
+                assert_eq!(object.parents[0].file_type, "CL_TYPE_ZIP");
+                assert_eq!(object.bytes, &note[..8192]);
+                children += 1;
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(children, 1, "MaxFileSize={max_file_size}");
+        assert_eq!(evidence.verdict, Verdict::Miss);
+        assert!(!evidence.limit_reached);
+        assert!(evidence.stage_evidence.receipts_accounted());
+        let root = evidence
+            .stage_evidence
+            .receipts()
+            .find(|receipt| receipt.pattern.root)
+            .unwrap();
+        let members: Vec<_> = root
+            .pattern
+            .observations
+            .iter()
+            .filter(|entry| entry.stage == ReceiptStage::ZipMember)
+            .map(|entry| (entry.scope, entry.outcome, entry.count))
+            .collect();
+        assert_eq!(members, [(scope, StageOutcome::Incomplete, 1)]);
+    }
+    Ok(())
+}
+
+#[test]
 fn traversal_evidence_includes_normalized_text_views() -> io::Result<()> {
     let mut bytes = vec![0xff, 0xfe];
     for point in "office stationery receipt".encode_utf16() {

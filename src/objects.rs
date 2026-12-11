@@ -141,6 +141,7 @@ trait ChildSink {
     fn remaining(&self) -> u64;
     fn max_file_size(&self) -> u64;
     fn max_files(&self) -> usize;
+    fn files_scanned(&self) -> usize;
     fn record_file_limit(&mut self);
     fn record_handler_omission(&mut self);
     fn record_native_stage(&mut self, stage: Stage, outcome: StageOutcome);
@@ -2295,6 +2296,10 @@ impl ChildSink for Traversal<'_> {
     }
     fn max_files(&self) -> usize {
         self.options.max_files
+    }
+
+    fn files_scanned(&self) -> usize {
+        self.files_scanned
     }
 
     fn recorded_limit(&self) -> Option<Limit> {

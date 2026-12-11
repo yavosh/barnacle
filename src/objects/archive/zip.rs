@@ -1,5 +1,5 @@
 use super::{ChildSink, Handling, decoded};
-use crate::objects::{Snapshot, Stage};
+use crate::objects::{Snapshot, Stage, StageOutcome};
 use deflate64::InflaterManaged;
 use flate2::read::DeflateDecoder;
 use std::io::{self, Cursor, Read, Write};
@@ -78,18 +78,38 @@ impl<'a> Entry<'a> {
     }
 
     fn visit(&self, sink: &mut dyn ChildSink, track_unpack: bool) -> io::Result<Handling> {
-        let result = self.visit_inner(sink, track_unpack)?;
-        sink.record_native_handling(Stage::ZipMember, result);
+        let files_scanned = sink.files_scanned();
+        let mut complete_size = None;
+        let result = self.visit_inner(sink, track_unpack, &mut complete_size)?;
+        let admitted = sink.files_scanned() > files_scanned;
+        // Decoder completion and child admission are separate from archive loop control.
+        let complete_size = complete_size.filter(|&size| size == u64::from(self.expanded_len));
+        let outcome = match (result, complete_size, admitted) {
+            (Handling::Stopped, _, true) => StageOutcome::Stopped,
+            (Handling::Complete, Some(_), true) => StageOutcome::Returned,
+            (Handling::Complete, Some(0..=5), false) => StageOutcome::Unrecognized,
+            _ => StageOutcome::Incomplete,
+        };
+        sink.record_native_stage(Stage::ZipMember, outcome);
         Ok(result)
     }
 
-    fn visit_inner(&self, sink: &mut dyn ChildSink, track_unpack: bool) -> io::Result<Handling> {
+    fn visit_inner(
+        &self,
+        sink: &mut dyn ChildSink,
+        track_unpack: bool,
+        complete_size: &mut Option<u64>,
+    ) -> io::Result<Handling> {
         if self.flags & 0x2000 != 0 {
             return Ok(Handling::Incomplete);
         }
         // The active local matcher has no password database or encrypted-archive alert.
         // Stock counts an encrypted directory entry but opens no child for it.
-        if self.flags & 1 != 0 || self.compressed.is_empty() {
+        if self.flags & 1 != 0 {
+            return Ok(Handling::Complete);
+        }
+        if self.compressed.is_empty() {
+            *complete_size = (self.method == 0).then_some(0);
             return Ok(Handling::Complete);
         }
         let max_file_size = sink.max_file_size();
@@ -97,7 +117,9 @@ impl<'a> Entry<'a> {
             0 if self.compressed.len() >= self.expanded_len as usize => {
                 // Stored bytes already reside in the immutable archive. The reference
                 // clips this span at MaxFileSize before checking the scan budget.
-                let len = (self.compressed.len() as u64).min(max_file_size);
+                let stored_len = self.compressed.len() as u64;
+                let len = stored_len.min(max_file_size);
+                *complete_size = (len == stored_len).then_some(len);
                 if len <= 5 {
                     return Ok(Handling::Complete);
                 }
@@ -123,18 +145,25 @@ impl<'a> Entry<'a> {
                 ZipOutput::new(DeflateDecoder::new(self.compressed), max_file_size),
                 sink,
                 track_unpack,
+                complete_size,
             ),
-            9 => self.deflate64(sink, track_unpack),
+            9 => self.deflate64(sink, track_unpack, complete_size),
             12 => self.scan(
                 ZipOutput::new(bzip2::read::BzDecoder::new(self.compressed), max_file_size),
                 sink,
                 track_unpack,
+                complete_size,
             ),
             _ => Ok(Handling::Incomplete),
         }
     }
 
-    fn deflate64(&self, sink: &mut dyn ChildSink, track_unpack: bool) -> io::Result<Handling> {
+    fn deflate64(
+        &self,
+        sink: &mut dyn ChildSink,
+        track_unpack: bool,
+        complete_size: &mut Option<u64>,
+    ) -> io::Result<Handling> {
         let denied = sink.child_limit();
         if !track_unpack && denied.is_some() && sink.recorded_limit().is_some() {
             return Ok(Handling::Complete);
@@ -146,7 +175,7 @@ impl<'a> Entry<'a> {
                 .is_none()
                 .then(|| Snapshot::new(sink.temporary_directory()));
             let mut size = 0u64;
-            {
+            let finished = {
                 let mut decoder = Box::new(InflaterManaged::new());
                 let mut input = self.compressed;
                 let mut block = [0; 8192];
@@ -157,7 +186,7 @@ impl<'a> Entry<'a> {
                     };
                     let next = size + used as u64;
                     if used == 0 || next > file_limit {
-                        break;
+                        break used == 0 && decoder.finished();
                     }
                     size = next;
                     if size > 5 && sink.skip_declared_size(size) {
@@ -179,10 +208,11 @@ impl<'a> Entry<'a> {
                         child.write_all(&block[..used])?;
                     }
                     if end {
-                        break;
+                        break decoder.finished();
                     }
                 }
-            }
+            };
+            *complete_size = finished.then_some(size);
             // Stock skips outputs of at most five bytes before entering the child scanner.
             if size <= 5 {
                 return Ok(Handling::Complete);
@@ -209,9 +239,10 @@ impl<'a> Entry<'a> {
 
     fn scan(
         &self,
-        reader: impl Read,
+        mut reader: ZipOutput<impl Read>,
         sink: &mut dyn ChildSink,
         track_unpack: bool,
+        complete_size: &mut Option<u64>,
     ) -> io::Result<Handling> {
         let remaining = sink.remaining();
         // When a child cannot enter, check its actual expanded size before recording
@@ -226,7 +257,7 @@ impl<'a> Entry<'a> {
             } else {
                 6
             };
-            let mut stream = reader.take(probe);
+            let mut stream = (&mut reader).take(probe);
             let mut block = [0; 8192];
             while stream.limit() > 0 {
                 sink.check()?;
@@ -238,6 +269,8 @@ impl<'a> Entry<'a> {
                 }
             }
             let size = probe - stream.limit();
+            let reached_probe = stream.limit() == 0;
+            *complete_size = (reader.reached_end && !reached_probe).then_some(size);
             if size > 5 {
                 if sink.skip_declared_size(size) {
                     return Ok(Handling::Stopped);
@@ -245,7 +278,7 @@ impl<'a> Entry<'a> {
                 sink.can_enter_child();
                 if track_unpack {
                     // A bounded probe can stop before the decoder reports its final status.
-                    return Ok(if stream.limit() == 0 {
+                    return Ok(if reached_probe {
                         Handling::Incomplete
                     } else {
                         Handling::Stopped
@@ -256,10 +289,12 @@ impl<'a> Entry<'a> {
         }
         let probe = remaining.saturating_add(1);
 
-        let mut stream = reader.take(probe);
+        let mut stream = (&mut reader).take(probe);
         let result = decoded(&mut stream, Some(self.name), false, sink)?;
+        let size = probe - stream.limit();
+        *complete_size = (reader.reached_end && size <= remaining).then_some(size);
         // Stock leaves the ZIP member loop when its child scanner exceeds MaxScanSize.
-        if probe - stream.limit() > remaining {
+        if size > remaining {
             Ok(Handling::Stopped)
         } else {
             Ok(result)
@@ -302,6 +337,8 @@ struct ZipOutput<R> {
     full: u64,
     tail_limit: usize,
     tail: Cursor<Vec<u8>>,
+    // At an aligned cap, the reader may return zero without observing decoder EOF.
+    reached_end: bool,
 }
 
 impl<R: Read> ZipOutput<R> {
@@ -311,6 +348,7 @@ impl<R: Read> ZipOutput<R> {
             full: limit - limit % 8192,
             tail_limit: (limit % 8192) as usize,
             tail: Cursor::default(),
+            reached_end: false,
         }
     }
 }
@@ -321,6 +359,9 @@ impl<R: Read> Read for ZipOutput<R> {
             let len = self.full.min(out.len() as u64) as usize;
             let n = self.reader.read(&mut out[..len])?;
             self.full -= n as u64;
+            if n == 0 && len != 0 {
+                self.reached_end = true;
+            }
             return Ok(n);
         }
         if self.tail_limit > 0 {
@@ -331,6 +372,8 @@ impl<R: Read> Read for ZipOutput<R> {
                 .read_to_end(self.tail.get_mut())?;
             if self.tail.get_ref().len() > n {
                 self.tail.get_mut().clear();
+            } else {
+                self.reached_end = true;
             }
         }
         self.tail.read(out)
