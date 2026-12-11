@@ -46,6 +46,44 @@ fn rule(payload: &[u8], name: &str) -> String {
 }
 
 #[test]
+fn scan_time_expiry_does_not_return_skipped() {
+    let bytes = b"warehouse receipt";
+    for alert_exceeds_max in [false, true] {
+        for allowlist in [false, true] {
+            let mut f = Fixture::new();
+            f.config.max_scan_time = Duration::from_millis(1);
+            f.config.objects.alert_exceeds_max = alert_exceeds_max;
+            f.write("receipt.ndb", "Receipt:0:*:72656365697074\n");
+            if allowlist {
+                f.write("local.fp", rule(b"unrelated note", "Unrelated"));
+            }
+            let generation = Generation::load(&f.config).unwrap();
+            let result = generation.scan_prepared(
+                bytes.len() as u64,
+                None,
+                || Ok(()),
+                |_| {},
+                |visit| {
+                    // Wait after the scan deadline is set and before traversal starts.
+                    std::thread::sleep(Duration::from_millis(2));
+                    visit(bytes)
+                },
+            );
+            if !alert_exceeds_max {
+                assert!(matches!(result, Ok(ScanResult::Incomplete)));
+            } else if allowlist {
+                assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::TimedOut));
+            } else {
+                assert!(matches!(
+                    result,
+                    Ok(ScanResult::Found(hit)) if hit.name == Limit::MaxScanTime.signature()
+                ));
+            }
+        }
+    }
+}
+
+#[test]
 fn active_generation_selects_normalized_text_views() {
     let f = Fixture::new();
     let receipt = b"WAREHOUSE blue FOLDERS. ".repeat(6000);

@@ -803,6 +803,8 @@ impl Generation {
                 name: limit.signature(),
                 hashes,
             })
+        } else if limit == Limit::MaxScanTime {
+            ScanResult::Incomplete
         } else {
             ScanResult::Skipped
         }

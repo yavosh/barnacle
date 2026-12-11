@@ -48,6 +48,7 @@ See the [body signature inventory and comparison](body-patterns.md).
 Set `ExtendedDetectionInfo yes` to include the file's MD5 and byte count in detection logs.
 INSTREAM log entries identify the Unix connection or IPv4 peer. FILDES logs the resolved path when available.
 An unmatched file, an unsupported detection stage, or an ambiguous winner produces an error.
+With `AlertExceedsMax no`, scan-time expiry returns the incomplete-scan error.
 Keep stock clamd authoritative for complete scan verdicts. An ordinary unmatched upload produces the following NUL-terminated reply.
 
 ```text
