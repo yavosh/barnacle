@@ -110,6 +110,7 @@ pub(super) struct Inventory {
     folders: Vec<(usize, String, u32)>,
     pub members: Vec<Member>,
     pub streams: Vec<Stream>,
+    pub(super) complete: bool,
 }
 
 impl Inventory {
@@ -164,7 +165,7 @@ impl Inventory {
             let is_stream = record[66] == 2;
             let preceding = if is_stream { out.streams.len() } else { 0 };
             if sink.ole_directory_limit(depth, preceding) {
-                break;
+                return Ok(Some(out));
             }
             let n = u16::from_le_bytes([record[64], record[65]]) as usize;
             if !(4..=64).contains(&n) || !n.is_multiple_of(2) || record[n - 2..n] != [0, 0] {
@@ -200,6 +201,7 @@ impl Inventory {
                 return Ok(None);
             }
         }
+        out.complete = true;
         Ok(Some(out))
     }
 }

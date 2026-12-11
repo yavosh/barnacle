@@ -45,10 +45,32 @@ fn skip_name(input: &mut dyn BufRead, sink: &mut dyn ChildSink) -> io::Result<bo
     }
 }
 
+fn visit_child(
+    mut input: io::Take<impl Read>,
+    declared_size: u64,
+    filename: Option<&[u8]>,
+    stage: Stage,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
+    let remaining = input.limit();
+    let files_scanned = sink.files_scanned();
+    let stopped = sink.child(&mut input, None, filename)?;
+    let outcome = if stopped {
+        StageOutcome::Stopped
+    } else if remaining - input.limit() == declared_size && sink.files_scanned() > files_scanned {
+        StageOutcome::Returned
+    } else {
+        StageOutcome::Incomplete
+    };
+    sink.record_native_stage(stage, outcome);
+    Ok(stopped)
+}
+
 fn payload(stream: Input, sink: &mut dyn ChildSink) -> io::Result<bool> {
     let total = stream.len();
     let mut input = BufReader::new(stream);
     if total < 4 {
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
         return Ok(false);
     }
     let mut n = size(&mut input)?;
@@ -56,19 +78,34 @@ fn payload(stream: Input, sink: &mut dyn ChildSink) -> io::Result<bool> {
         let mut scratch = [0; 8];
         input.read_exact(&mut scratch[..2]).map_err(input::mark)?;
         if !skip_name(&mut input, sink)? || !skip_name(&mut input, sink)? {
+            sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
             return Ok(false);
         }
         input.read_exact(&mut scratch).map_err(input::mark)?;
         if !skip_name(&mut input, sink)? {
+            sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
             return Ok(false);
         }
         n = size(&mut input)?;
     }
-    let bytes = u64::from(n).min(total - input.stream_position()?);
+    let declared_size = u64::from(n);
+    let bytes = declared_size.min(total - input.stream_position()?);
     if bytes <= 5 || sink.skip_declared_size(bytes) {
+        let outcome = if bytes <= 5 && bytes == declared_size {
+            StageOutcome::Unrecognized
+        } else {
+            StageOutcome::Incomplete
+        };
+        sink.record_native_stage(Stage::OleNativePayload, outcome);
         return Ok(false);
     }
-    sink.child(&mut input.take(bytes), None, None)
+    visit_child(
+        input.take(bytes),
+        declared_size,
+        None,
+        Stage::OleNativePayload,
+        sink,
+    )
 }
 
 fn raw(
@@ -79,22 +116,30 @@ fn raw(
     sink: &mut dyn ChildSink,
 ) -> io::Result<Option<Handling>> {
     if entry.size <= 5 {
+        sink.record_native_stage(Stage::OleStream, StageOutcome::Unrecognized);
         return Ok(None);
     }
     if sink.skip_declared_size(entry.size) {
         // A rejected temporary file ends this directory pass. The parent can still match.
+        sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
         return Ok(filename.map(|_| Handling::Complete));
     }
-    let mut stream = Input::open(doc, directory, entry)?;
-    let stopped = sink.child(&mut stream, None, filename)?;
-    sink.record_native_stage(
-        Stage::OleStream,
-        if stopped {
-            StageOutcome::Stopped
-        } else {
-            StageOutcome::Returned
-        },
-    );
+    let stopped = Input::open(doc, directory, entry)
+        .and_then(|stream| {
+            // Measure consumption without changing read sizes for the CFB reader.
+            visit_child(
+                stream.take(u64::MAX),
+                entry.size,
+                filename,
+                Stage::OleStream,
+                sink,
+            )
+        })
+        .inspect_err(|error| {
+            if input::malformed(error) {
+                sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
+            }
+        })?;
     Ok(stopped.then_some(Handling::Stopped))
 }
 
@@ -126,23 +171,21 @@ fn native_payload(
     entry: &Stream,
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
-    match payload(Input::open(doc, directory, entry)?, sink) {
-        Err(e) if input::malformed(&e) && e.kind() == io::ErrorKind::UnexpectedEof => {
+    let stream = Input::open(doc, directory, entry).inspect_err(|error| {
+        if input::malformed(error) {
             sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
-            Ok(false)
         }
-        Ok(stopped) => {
-            sink.record_native_stage(
-                Stage::OleNativePayload,
-                if stopped {
-                    StageOutcome::Stopped
-                } else {
-                    StageOutcome::Returned
-                },
-            );
-            Ok(stopped)
+    })?;
+    match payload(stream, sink) {
+        Err(error) if input::malformed(&error) => {
+            sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                Ok(false)
+            } else {
+                Err(error)
+            }
         }
-        Err(error) => Err(error),
+        result => result,
     }
 }
 
@@ -150,12 +193,16 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     // A container that consumed the last scan byte does not enter the OLE passes.
     if sink.remaining() == 0 {
         sink.record_handler_omission();
+        sink.record_native_stage(Stage::OleInventory, StageOutcome::Incomplete);
         return Ok(Handling::Complete);
     }
     let inventory = Inventory::read(bytes, sink)?;
     sink.record_native_stage(
         Stage::OleInventory,
-        if inventory.is_some() {
+        if inventory
+            .as_ref()
+            .is_some_and(|directory| directory.complete)
+        {
             StageOutcome::Returned
         } else {
             StageOutcome::Incomplete
@@ -229,6 +276,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         for (preceding, entry) in directory.streams.iter().enumerate() {
             sink.check()?;
             if sink.ole_directory_limit(entry.depth, preceding) {
+                sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
                 break;
             }
             if let Some(result) = raw(&mut doc, &directory, entry, None, sink)? {

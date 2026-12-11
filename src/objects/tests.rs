@@ -941,18 +941,43 @@ fn traversal_evidence_records_ole_budget_omission() -> io::Result<()> {
     assert_eq!(evidence.verdict, Verdict::Miss);
     assert_eq!(evidence.root_type, Some("CL_TYPE_MSOLE2"));
     assert!(evidence.handler_omission);
+    let scope = StageScope::Object("CL_TYPE_MSOLE2");
+    assert!(evidence.stage_evidence.receipts_accounted());
+    let root = evidence
+        .stage_evidence
+        .receipts()
+        .find(|receipt| receipt.pattern.root)
+        .unwrap();
+    let inventory: Vec<_> = root
+        .pattern
+        .observations
+        .iter()
+        .filter(|entry| entry.stage == ReceiptStage::OleInventory)
+        .map(|entry| (entry.scope, entry.outcome, entry.count))
+        .collect();
+    assert_eq!(inventory, [(scope, StageOutcome::Incomplete, 1)]);
     assert_eq!(
-        evidence.stage_evidence.count(
-            StageScope::Object("CL_TYPE_MSOLE2"),
-            Stage::BeforeRawDispatch,
-            StageOutcome::Returned
-        ),
+        evidence
+            .stage_evidence
+            .count(scope, Stage::OleInventory, StageOutcome::Incomplete),
+        1
+    );
+    assert_eq!(
+        evidence
+            .stage_evidence
+            .count(scope, Stage::BeforeRawDispatch, StageOutcome::Returned),
         1
     );
     assert!(evidence.finished);
     assert!(!evidence.limit_reached);
     let evidence = observe(bytes, &Options::default(), |_| Verdict::Miss)?;
     assert!(!evidence.handler_omission);
+    assert_eq!(
+        evidence
+            .stage_evidence
+            .count(scope, Stage::OleInventory, StageOutcome::Returned),
+        1
+    );
     Ok(())
 }
 
