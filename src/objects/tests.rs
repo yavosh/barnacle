@@ -488,6 +488,163 @@ fn ooxml_header_receipts_follow_exact_type_and_archive_option() -> io::Result<()
 }
 
 #[test]
+fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()> {
+    let document = include_bytes!("../../tests/fixtures/ooxml/report.docx");
+    let word = StageScope::Object("CL_TYPE_OOXML_WORD");
+    let zip = StageScope::Object("CL_TYPE_ZIP");
+    let core = "^docProps/core[.]xml$";
+    let default = Options {
+        alert_exceeds_max: true,
+        scan_html: false,
+        ..Options::default()
+    };
+    // Recognition skips the first header at offset zero. The core file is tenth.
+    let cases = [
+        (
+            "matching local header",
+            core,
+            default.clone(),
+            Verdict::Found("Metadata.GenericZip.UNOFFICIAL".into()),
+            &[(StageOutcome::Returned, 8), (StageOutcome::Stopped, 1)][..],
+        ),
+        (
+            "missing member name",
+            "^docProps/absent[.]xml$",
+            default.clone(),
+            Verdict::Miss,
+            &[(StageOutcome::Returned, 16)],
+        ),
+        (
+            "archive parser disabled",
+            core,
+            Options {
+                scan_archive: false,
+                ..default.clone()
+            },
+            Verdict::Miss,
+            &[],
+        ),
+        (
+            "ZIP module disabled",
+            core,
+            Options {
+                scan_zip: false,
+                ..default.clone()
+            },
+            Verdict::Miss,
+            &[(StageOutcome::Unrecognized, 16)],
+        ),
+        (
+            "file cap denies the first embedded view",
+            core,
+            Options {
+                max_files: 1,
+                ..default
+            },
+            Verdict::Found(Limit::MaxFiles.signature()),
+            &[(StageOutcome::Incomplete, 1)],
+        ),
+    ];
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("headers.cdb");
+    let observations = |receipt: &ReceiptCount, stage| -> Vec<_> {
+        receipt
+            .pattern
+            .observations
+            .iter()
+            .filter(|entry| entry.stage == stage)
+            .map(|entry| (entry.scope, entry.outcome, entry.count))
+            .collect()
+    };
+    for (label, pattern, options, verdict, source_counts) in cases {
+        std::fs::write(
+            &path,
+            format!("Metadata.GenericZip:CL_TYPE_ZIP:*:{pattern}:*:*:0:*:*:*\n"),
+        )?;
+        let metadata = crate::ContainerMetadata::load(
+            &[(path.as_path(), false)],
+            crate::PINNED_FLEVEL,
+            &crate::IgnoreSet::default(),
+        )?;
+        let result = observe_with_metadata(document, &options, Some(&metadata), |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, verdict, "{label}");
+        assert_eq!(result.limit_reached, options.max_files == 1, "{label}");
+        let evidence = &result.stage_evidence;
+        assert!(evidence.receipts_accounted(), "{label}");
+        let root = evidence
+            .receipts()
+            .find(|receipt| receipt.pattern.root)
+            .unwrap();
+        assert_eq!(root.pattern.initial_type, "CL_TYPE_OOXML_WORD", "{label}");
+        let source: Vec<_> = source_counts
+            .iter()
+            .map(|&(outcome, count)| (word, outcome, count))
+            .collect();
+        assert_eq!(
+            observations(root, ReceiptStage::ZipEmbedded),
+            source,
+            "{label}"
+        );
+        assert!(
+            observations(root, ReceiptStage::ZipLocalHeader).is_empty(),
+            "{label}"
+        );
+        assert!(
+            observations(root, ReceiptStage::ZipMetadata).is_empty(),
+            "{label}"
+        );
+
+        let mut embedded_count = 0;
+        for receipt in evidence.receipts().filter(|receipt| {
+            receipt.pattern.kind == ReceiptKind::Embedded
+                && receipt.pattern.initial_type == "CL_TYPE_ZIP"
+        }) {
+            embedded_count += receipt.count;
+            assert!(!receipt.pattern.root, "{label}");
+            assert!(
+                observations(receipt, ReceiptStage::ZipEmbedded).is_empty(),
+                "{label}"
+            );
+            let header = observations(receipt, ReceiptStage::ZipLocalHeader);
+            assert!(
+                matches!(header.as_slice(), [(scope, StageOutcome::Returned | StageOutcome::Stopped, 1)] if *scope == zip),
+                "{label}: {header:?}"
+            );
+            assert_eq!(
+                observations(receipt, ReceiptStage::ZipMetadata),
+                header,
+                "{label}"
+            );
+        }
+        let parsed: Vec<_> = source_counts
+            .iter()
+            .filter(|(outcome, _)| {
+                matches!(outcome, StageOutcome::Returned | StageOutcome::Stopped)
+            })
+            .map(|&(outcome, count)| (zip, outcome, count))
+            .collect();
+        assert_eq!(
+            embedded_count,
+            parsed.iter().map(|&(_, _, count)| count).sum::<u64>(),
+            "{label}"
+        );
+        for (stage, expected) in [
+            (Stage::ZipEmbedded, &source),
+            (Stage::ZipLocalHeader, &parsed),
+            (Stage::ZipMetadata, &parsed),
+        ] {
+            let actual: Vec<_> = evidence
+                .entries()
+                .filter(|entry| entry.stage == stage)
+                .map(|entry| (entry.scope, entry.outcome, entry.count))
+                .collect();
+            assert_eq!(&actual, expected, "{label}: {stage:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn traversal_evidence_includes_normalized_text_views() -> io::Result<()> {
     let mut bytes = vec![0xff, 0xfe];
     for point in "office stationery receipt".encode_utf16() {

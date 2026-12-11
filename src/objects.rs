@@ -2053,10 +2053,15 @@ impl ChildSink for Traversal<'_> {
     }
 
     fn embedded_archive(&mut self, kind: &'static str, bytes: &[u8]) -> io::Result<Handling> {
-        if kind == "CL_TYPE_ZIP" && !self.options.scan_zip {
+        let zip = kind == "CL_TYPE_ZIP";
+        if zip && !self.options.scan_zip {
+            self.record_native_stage(Stage::ZipEmbedded, StageOutcome::Unrecognized);
             return Ok(Handling::Unrecognized);
         }
         if self.skip_declared_size(bytes.len() as u64) || !self.can_enter_child() {
+            if zip {
+                self.record_native_stage(Stage::ZipEmbedded, StageOutcome::Incomplete);
+            }
             return Ok(Handling::Complete);
         }
         // A suffix is another map of the same input. Stock checks its size
@@ -2085,6 +2090,10 @@ impl ChildSink for Traversal<'_> {
             _ => self.receipt_terminal(result.is_ok()),
         };
         self.stage_evidence.close(frame, terminal);
+        // The ZIP dispatch belongs to the caller, outside the embedded receipt.
+        if zip && let Ok(status) = result {
+            self.record_native_handling(Stage::ZipEmbedded, status);
+        }
         result
     }
 

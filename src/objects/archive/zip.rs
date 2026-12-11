@@ -647,16 +647,20 @@ pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::
             MetadataEntry::Stopped
         )
     {
+        sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Stopped);
         return Ok(Handling::Stopped);
     }
     if bytes.len() < 30 || u16_at(bytes, 6) & 8 != 0 {
         // The embedded reader has no central directory for data-descriptor sizes.
+        sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Incomplete);
         return Ok(Handling::Complete);
     }
-    match Entry::parse(bytes, (0, 0)) {
-        Some(member) => member.visit(sink, false),
-        None => Ok(Handling::Incomplete),
-    }
+    let Some(member) = Entry::parse(bytes, (0, 0)) else {
+        sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Incomplete);
+        return Ok(Handling::Incomplete);
+    };
+    sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Returned);
+    member.visit(sink, false)
 }
 
 pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {

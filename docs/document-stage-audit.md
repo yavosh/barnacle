@@ -213,6 +213,8 @@ The ledger also observes these native document calls.
 | `ZipDirectory` | The source package records the catalog outcome before member visits. An absent or partial catalog records `Incomplete`. Reaching `MaxFiles` also records `Incomplete`, even on the final declared record. A metadata finding can stop cataloging. |
 | `ZipMembers` | The primary visit pass completes one visit for every retained record in a validated, uncapped ZIP catalog. An incomplete visit pass or a local-header retry leaves the catalog unreconciled. |
 | `ZipMetadata` | For each applicable header, the parent records completed rule checks, an immediate finding, or an allowlist exclusion. |
+| `ZipEmbedded` | The source object records the embedded ZIP dispatch outcome. A denied view records `Incomplete`, and a disabled ZIP module records `Unrecognized`. |
+| `ZipLocalHeader` | The embedded ZIP object records its local header check. `Returned` means the header produced a member to visit. A header the local reader cannot account for records `Incomplete`. |
 | `ZipMember` | The parent package records member admission, a confirmed short result, a finding, or incomplete processing. An admitted child has its own receipt. |
 | `OleInventory`, `OleOfficeKind` | Compound storage inventory and stream classification calls return. |
 | `OleStream`, `OleNativePayload` | Raw stream and native payload scan calls return. |
@@ -295,18 +297,19 @@ cargo test --locked --lib zip_member
 
 In a local-rule probe, stock 1.4.3 matched each exact Office header rule only against its corresponding package type.
 The matching Office rule won when a whole-package hash also matched.
-A plain ZIP header rule matched the same packages when the envelope rules were absent.
+In a local-rule daemon comparison, both engines found the generic ZIP rule in all three packages when no envelope rule was loaded.
 The envelope rule won when both the plain ZIP rule and the envelope rule were loaded.
 Stock raw type recognition can enter ZIP context and scan a local member. [Stock raw dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L3317-L3335)
-The [Barnacle embedded ZIP dispatch](../src/objects/embedded.rs) needs separate eligibility and precedence checks for this route.
+Barnacle records the source dispatch and the embedded local-header check on separate objects. [Source dispatch](../src/objects.rs) · [Local header check](../src/objects/archive/zip.rs)
+Raw recognition eligibility and local headers that use data descriptors need separate evidence.
 
-The [pinned Office header matrix](../tests/coverage_gate_office_headers.rs) checks the exact types on both signed feeds.
+The [pinned Office header matrix](../tests/coverage_gate_office_headers.rs) checks the exact types and the later generic ZIP pass on both signed feeds.
 It compares rule order, member and envelope hashes, missing headers, a disabled archive parser, and `MaxFiles 1`.
-All 32 comparisons passed with 20 exact findings and 12 expected incomplete replies.
-The native DOCX check verifies parent attribution for each observed header.
+All 44 comparisons passed with 26 exact findings and 18 expected incomplete replies.
+The native DOCX checks verify header attribution and distinguish disabled or denied dispatches from entered embedded objects.
 
 ```sh
-cargo test --locked --lib ooxml_header_receipts_follow_exact_type_and_archive_option
+cargo test --locked --lib ooxml_
 cargo test --release --locked --features qualification --test coverage_gate_office_headers \
   -- --ignored --nocapture --test-threads=1
 ```

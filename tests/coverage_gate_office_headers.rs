@@ -1,4 +1,4 @@
-//! Compare typed OOXML header rules on both pinned feeds.
+//! Compare OOXML header rules on both pinned feeds.
 #[path = "common/coverage_gate.rs"]
 mod coverage_gate;
 
@@ -16,6 +16,7 @@ const WORD_FIRST: &str = "stream: CoverageGate.OfficeHeader.WordFirst.UNOFFICIAL
 const WORD_LAST: &str = "stream: CoverageGate.OfficeHeader.WordLast.UNOFFICIAL FOUND\0";
 const SHEET: &str = "stream: CoverageGate.OfficeHeader.Sheet.UNOFFICIAL FOUND\0";
 const SLIDE: &str = "stream: CoverageGate.OfficeHeader.Slide.UNOFFICIAL FOUND\0";
+const GENERIC: &str = "stream: CoverageGate.OfficeHeader.GenericZip.UNOFFICIAL FOUND\0";
 const ENVELOPE: &str = "stream: CoverageGate.OfficeHeader.Envelope.UNOFFICIAL FOUND\0";
 const MAX_FILES: &str = "stream: Heuristics.Limits.Exceeded.MaxFiles FOUND\0";
 
@@ -43,6 +44,8 @@ fn verified_archive_office_header_rules_match_stock() -> io::Result<()> {
         + &header_rule("WordLast", "CL_TYPE_OOXML_WORD", CORE);
     let filtered = word + &header_rule("Absent", "CL_TYPE_OOXML_XL", "^docProps/absent[.]xml$");
     let generic = header_rule("GenericZip", "CL_TYPE_ZIP", CORE);
+    let generic_miss = header_rule("MissingZip", "CL_TYPE_ZIP", "^docProps/absent[.]xml$");
+    let all_headers = typed + &generic;
     let mut envelopes = String::new();
     for package in [DOCX, XLSX, PPTX] {
         envelopes.push_str(&format!(
@@ -96,7 +99,7 @@ fn verified_archive_office_header_rules_match_stock() -> io::Result<()> {
         // Stock tries matching CDB rules from the same file in reverse load order.
         compare(
             "typed-headers-compete-with-hashes",
-            &typed,
+            &all_headers,
             &competing_hashes,
             "",
             &[
@@ -135,15 +138,37 @@ fn verified_archive_office_header_rules_match_stock() -> io::Result<()> {
             &envelope_cases,
         )?;
         compare(
+            "generic-zip-rule-only",
+            &generic,
+            "",
+            "",
+            &[
+                ("Word", DOCX, GENERIC, GENERIC),
+                ("Excel", XLSX, GENERIC, GENERIC),
+                ("PowerPoint", PPTX, GENERIC, GENERIC),
+            ],
+        )?;
+        compare(
+            "missing-generic-zip-member-name",
+            &generic_miss,
+            "",
+            "",
+            &[
+                ("Word", DOCX, MISS, INCOMPLETE),
+                ("Excel", XLSX, MISS, INCOMPLETE),
+                ("PowerPoint", PPTX, MISS, INCOMPLETE),
+            ],
+        )?;
+        compare(
             "archive-parser-disabled",
-            &typed,
+            &all_headers,
             &competing_hashes,
             "ScanArchive no\n",
             &envelope_cases,
         )?;
         compare(
             "archive-file-cap",
-            &typed,
+            &all_headers,
             "",
             "MaxFiles 1\nAlertExceedsMax yes\n",
             &[
@@ -156,6 +181,6 @@ fn verified_archive_office_header_rules_match_stock() -> io::Result<()> {
 
     eprintln!("OOXML header matrix: {pairs} paired observations");
     assert!(mismatches.is_empty(), "Reply mismatches: {mismatches:?}");
-    assert_eq!(pairs, 32);
+    assert_eq!(pairs, 44);
     Ok(())
 }
