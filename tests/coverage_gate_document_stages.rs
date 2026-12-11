@@ -24,6 +24,7 @@ const PARTS: &str = concat!(
     "1c614885aaa8b0a9b2d1e53a8b3a7faf:599:CoverageGate.DocumentStage.SheetXml\n",
 );
 const STYLE: &str = "0a40ed6b0ea24f8929625d19592243fa:879:CoverageGate.DocumentStage.Styles\n";
+const FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
 const SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 
 // The last field pins whether the candidate published the stock finding.
@@ -40,7 +41,7 @@ fn hash(bytes: &[u8], name: &str) -> io::Result<String> {
 fn expected_reply(name: Option<&str>) -> String {
     match name {
         None => MISS.to_owned(),
-        Some(SCAN_SIZE) => format!("stream: {SCAN_SIZE} FOUND\0"),
+        Some(name @ (FILES | SCAN_SIZE)) => format!("stream: {name} FOUND\0"),
         Some(name) => format!("stream: CoverageGate.DocumentStage.{name}.UNOFFICIAL FOUND\0"),
     }
 }
@@ -127,6 +128,16 @@ fn verified_archive_document_stages_match_stock() -> io::Result<()> {
             ],
         )?;
         compare(
+            "ooxml-directory-file-cap",
+            &children,
+            "MaxFiles 1\nAlertExceedsMax yes\n",
+            &[
+                ("DOCX", DOCX, Some(FILES), false),
+                ("PPTX", PPTX, Some(FILES), false),
+                ("XLSX", XLSX, Some(FILES), false),
+            ],
+        )?;
+        compare(
             "children-compete-with-envelopes",
             &competing,
             "",
@@ -203,7 +214,7 @@ fn verified_archive_document_stages_match_stock() -> io::Result<()> {
         gaps.is_empty() && mismatches.is_empty(),
         "Stock applicability gaps: {gaps:?}; reply mismatches: {mismatches:?}"
     );
-    assert_eq!((pairs, exact, incomplete), (54, 40, 14));
+    assert_eq!((pairs, exact, incomplete), (60, 40, 20));
     Ok(())
 }
 

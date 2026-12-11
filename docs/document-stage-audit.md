@@ -210,6 +210,7 @@ The ledger also observes these native document calls.
 | `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |
 | `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. |
 | `ScriptNormalization` | The source object records the normalized view's result, a source-size policy exclusion, or denied admission. The view's matcher has its own receipt. |
+| `ZipDirectory` | The source package records the catalog outcome before member visits. An absent or partial catalog records `Incomplete`. Reaching `MaxFiles` also records `Incomplete`, even on the final declared record. A metadata finding can stop cataloging. |
 | `ZipMembers`, `ZipMember` | The ZIP handler and member visit calls return. |
 | `OleInventory`, `OleOfficeKind` | Compound storage inventory and stream classification calls return. |
 | `OleStream`, `OleNativePayload` | Raw stream and native payload scan calls return. |
@@ -243,19 +244,34 @@ It does not establish complete applicable stage coverage for all PDFs.
 Stock identifies `CL_TYPE_OOXML_WORD`, `CL_TYPE_OOXML_XL`, and `CL_TYPE_OOXML_PPT` separately.
 `cli_magic_scan` can run `cli_process_ooxml` when XML document processing and metadata collection apply.
 It then dispatches to `cli_unzip` when archive parsing and the ZIP module are active.
+Stock indexes the directory before extracting unique members. [ClamAV 1.4.3 ZIP handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c#L1119-L1147)
 The ordinary raw scan follows the before-raw handlers.
 
 | Stock OOXML stage | Barnacle implementation and observed evidence | Remaining qualification |
 | --- | --- | --- |
 | Package type recognition. `cli_determine_fmap_type` and `cli_magic_scan`. | [`office::classify`](../src/objects/office.rs) and [file magic](../src/objects/file_magic.rs) distinguish Word, Excel, and PowerPoint packages. [Office package tests](../tests/object_office_packages.rs) exercise ordinary package types. | Qualify package classification and context. Do not treat a recognized package type as proof its members were visited. |
 | Optional OOXML semantic metadata collection. `cli_process_ooxml` under `SCAN_COLLECT_METADATA`, an active metadata property context, XML document options, and module policy. | Barnacle has Office classification and signature-oriented container metadata handling. A general reference-equivalent OOXML metadata collection stage is not qualified. | Establish whether collection is active in the approved profile. Qualify applicable metadata and errors, or prove a policy exclusion. |
-| ZIP member enumeration and extraction. `cli_unzip` before raw matching. | [ZIP handler](../src/objects/archive/zip.rs) and [archive traversal](../src/objects/archive.rs). [Ordinary archive and document controls](object-handling.md#reference-handlers) cover extraction and selected limits. | Qualify member eligibility, enumeration, decoded content, and error/limit disposition. Record native omissions. Optional ZIP raw recognition remains unqualified. |
+| ZIP member enumeration and extraction. `cli_unzip` before raw matching. | The [ZIP handler](../src/objects/archive/zip.rs) records directory cataloging separately from extraction. [Ordinary archive and document controls](object-handling.md#reference-handlers) cover extraction and selected limits. | Qualify every cataloged member's eligibility, decoded content, and admission outcome. Optional ZIP raw recognition remains unqualified. |
 | Recursive processing of package XML, media, embedded documents, and attachments. Stock dispatches each extracted object through the common scanner. | [XML](../src/objects/xml.rs), [text](../src/objects/text.rs), [OLE](../src/objects/ole.rs), [PDF](../src/objects/pdf.rs), and the [common traversal](../src/objects.rs). Public POI controls cover ordinary package content. | Qualify all required nested stages and normalization. Include supported embedded content and match-only views. A macro-free fixture does not qualify macro-enabled content. |
 | Raw package and nested signature evaluation, then finalization. `scanraw` and `cli_magic_scan`. | [Daemon matcher and publication policy](../src/daemon/engine.rs). [Document local hash controls](../tests/coverage_gate_documents.rs) verify outer rule publication on three ordinary OOXML formats. | Qualify applicable families and exact ordering of parent, child, and deferred findings. Keep ordinary misses incomplete until all required stages have known completion. |
 
 The modern Office controls test ordinary package behavior.
 Two benign XLSX observations in the prior comparisons recorded omitted objects.
 The corpus therefore does not prove complete package traversal.
+
+The ZIP directory receipt records cataloging before extraction.
+It can reject a capped catalog even when the member handler returns normally.
+The [signed receipt check](../src/daemon/engine/tests/feed_differential/documents.rs) covers DOCX, PPTX, and XLSX across both pinned feeds.
+All 18 scans recorded the expected root disposition.
+The default catalog returned, `MaxFiles 1` recorded incomplete, and `ScanArchive no` produced no directory receipt.
+Barnacle returned `INCOMPLETE` for these scans with only signed rules.
+The [paired stage matrix](../tests/coverage_gate_document_stages.rs) also checks the file cap with a benign child rule loaded.
+Stock reported `Heuristics.Limits.Exceeded.MaxFiles` and Barnacle returned `INCOMPLETE` in all six capped pairs.
+
+```sh
+cargo test --release --locked --features qualification --bin barnacle \
+  signed_ooxml_zip_directory_receipts_follow_profile -- --ignored --nocapture
+```
 
 ## Legacy Office
 

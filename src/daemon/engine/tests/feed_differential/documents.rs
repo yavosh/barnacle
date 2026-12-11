@@ -291,3 +291,92 @@ fn signed_pdf_text_budget_receipts() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires verified archives in BARNACLE_CVD_DIR and one later daily environment path"]
+fn signed_ooxml_zip_directory_receipts_follow_profile() -> io::Result<()> {
+    use barnacle::objects::{ReceiptStage, Stage, StageOutcome, StageScope};
+
+    let cases: &[(&str, &[u8])] = &[
+        (
+            "CL_TYPE_OOXML_WORD",
+            include_bytes!("../../../../../tests/fixtures/ooxml/report.docx"),
+        ),
+        (
+            "CL_TYPE_OOXML_PPT",
+            include_bytes!("../../../../../tests/fixtures/ooxml/report.pptx"),
+        ),
+        (
+            "CL_TYPE_OOXML_XL",
+            include_bytes!("../../../../../tests/fixtures/ooxml/report.xlsx"),
+        ),
+    ];
+    let later = later_daily_from_env()?;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        f.config.objects.alert_exceeds_max = true;
+        let default_max_files = f.config.objects.max_files;
+        for (scan_archive, max_files, directory_outcome) in [
+            (true, default_max_files, Some(StageOutcome::Returned)),
+            (true, 1, Some(StageOutcome::Incomplete)),
+            (false, default_max_files, None),
+        ] {
+            f.config.objects.scan_archive = scan_archive;
+            f.config.objects.max_files = max_files;
+            let db = Generation::load(&f.config)?;
+            assert_eq!(db.version(), version);
+            assert!(db.has_archive);
+            let capped = max_files == 1;
+            for &(file_type, bytes) in cases {
+                let context = format!(
+                    "{version:?} {file_type}, ScanArchive={scan_archive}, MaxFiles={max_files}"
+                );
+                let scope = StageScope::Object(file_type);
+                let mut observed = false;
+                let result = db.scan_checked_observed(
+                    bytes,
+                    || Ok(()),
+                    |result| {
+                        observed = true;
+                        let evidence = &result.stage_evidence;
+                        assert!(evidence.receipts_accounted(), "{context}");
+                        let mut roots = evidence.receipts().filter(|receipt| receipt.pattern.root);
+                        let root = roots.next().expect("root receipt");
+                        assert!(roots.next().is_none(), "{context}");
+                        assert_eq!(root.count, 1, "{context}");
+                        assert_eq!(root.pattern.initial_type, file_type, "{context}");
+                        let directory = root
+                            .pattern
+                            .observations
+                            .iter()
+                            .filter(|entry| entry.stage == ReceiptStage::ZipDirectory)
+                            .map(|entry| (entry.scope, entry.outcome, entry.count))
+                            .collect::<Vec<_>>();
+                        let expected = directory_outcome.map(|outcome| (scope, outcome, 1));
+                        assert_eq!(directory, expected.as_slice(), "{context}");
+                        if let Some(outcome) = directory_outcome {
+                            assert_eq!(
+                                evidence.count(scope, Stage::ZipDirectory, outcome),
+                                1,
+                                "{context}"
+                            );
+                        }
+                        let verdict = if capped {
+                            Verdict::Found(Limit::MaxFiles.signature())
+                        } else {
+                            Verdict::Miss
+                        };
+                        assert_eq!(result.verdict, verdict, "{context}");
+                        assert_eq!(result.limit_reached, capped, "{context}");
+                        assert_eq!(result.deferred_finding, capped, "{context}");
+                    },
+                )?;
+                assert!(observed, "{context}");
+                assert_eq!(reported(Ok(result)), Outcome::Incomplete, "{context}");
+                println!("{context}, ZIP directory outcome={directory_outcome:?}");
+            }
+        }
+    }
+    Ok(())
+}

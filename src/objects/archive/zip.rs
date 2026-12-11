@@ -643,17 +643,17 @@ fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handlin
             visited += 1;
             sink.check()?;
             let Some((head, rest)) = directory.split_at_checked(46) else {
-                return Ok(Handling::Incomplete);
+                return Ok(record_directory(sink, Handling::Incomplete));
             };
             if &head[..4] != CENTRAL {
-                return Ok(Handling::Incomplete);
+                return Ok(record_directory(sink, Handling::Incomplete));
             }
             let sizes = (u32_at(head, 20), u32_at(head, 24));
             let offset = u32_at(head, 42);
             let mut valid_record = !metadata;
             if metadata {
                 let Some(name) = metadata_name(rest, u16_at(head, 28)) else {
-                    return Ok(Handling::Incomplete);
+                    return Ok(record_directory(sink, Handling::Incomplete));
                 };
                 if sink.zip_metadata(crate::container_metadata::Member {
                     name,
@@ -663,11 +663,13 @@ fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handlin
                     encrypted: u16_at(head, 8) & 1 != 0,
                     position: visited,
                 })? {
-                    return Ok(Handling::Stopped);
+                    return Ok(record_directory(sink, Handling::Stopped));
                 }
                 if let Some(local) = bytes.get(offset as usize..) {
                     match local_metadata(local, visited, Some(sizes.0), sink)? {
-                        MetadataEntry::Stopped => return Ok(Handling::Stopped),
+                        MetadataEntry::Stopped => {
+                            return Ok(record_directory(sink, Handling::Stopped));
+                        }
                         MetadataEntry::Catalogued => {
                             catalogued += 1;
                             valid_record = true;
@@ -677,14 +679,14 @@ fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handlin
                 }
             }
             if u16_at(head, 34) != 0 {
-                return Ok(Handling::Incomplete);
+                return Ok(record_directory(sink, Handling::Incomplete));
             }
             let fields: usize = [28, 30, 32]
                 .into_iter()
                 .map(|at| usize::from(u16_at(head, at)))
                 .sum();
             let Some(next) = rest.get(fields..) else {
-                return Ok(Handling::Incomplete);
+                return Ok(record_directory(sink, Handling::Incomplete));
             };
             directory = next;
             // Metadata follows physical headers. Extraction retains its declared count bound.
@@ -717,7 +719,8 @@ fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handlin
             }
         }
         // Stock records the directory cap before trying the collected members.
-        if max_files != 0 && catalogued == max_files {
+        let capped = max_files != 0 && catalogued == max_files;
+        if capped {
             sink.record_file_limit();
         }
         if visited > count
@@ -725,14 +728,20 @@ fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handlin
                 && !directory.starts_with(END)
                 && zip64_end != Some(bytes.len() - directory.len()))
         {
-            return Ok(Handling::Incomplete);
+            return Ok(record_directory(sink, Handling::Incomplete));
         }
         // Trust the overlap decision only within the reference address range and directory.
         if u32::try_from(bytes.len()).is_err()
             || stock_directory(bytes, sink)? != Some(directory_offset)
         {
-            return Ok(Handling::Incomplete);
+            return Ok(record_directory(sink, Handling::Incomplete));
         }
+        let outcome = if !capped && visited == count && records.len() == count {
+            Handling::Complete
+        } else {
+            Handling::Incomplete
+        };
+        record_directory(sink, outcome);
         // Stock checks its member index for overlaps before it extracts any member.
         match overlap(bytes, &records, &mut || sink.check())? {
             Overlap::Within => {}
@@ -787,10 +796,17 @@ fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handlin
         if track_unpack && unpacked != 0 && unpacked <= attempted / 4 {
             return retry_local(bytes, unpacked, sink);
         }
+    } else {
+        // In 1.4.3 the local-header retry requires a previously extracted directory entry.
+        // An archive missing its entire directory therefore produces no child.
+        record_directory(sink, Handling::Incomplete);
     }
-    // In 1.4.3 the local-header retry requires a previously extracted directory entry.
-    // An archive missing its entire directory therefore produces no child.
     Ok(Handling::Complete)
+}
+
+fn record_directory(sink: &mut dyn ChildSink, handling: Handling) -> Handling {
+    sink.record_native_handling(Stage::ZipDirectory, handling);
+    handling
 }
 
 fn retry_local(
