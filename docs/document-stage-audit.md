@@ -220,6 +220,7 @@ The ledger also observes these native document calls.
 | `OleInventory` | The compound directory walk finishes, or records incomplete for a failed or partial inventory. |
 | `OleOfficeKind` | Stream classification returns. |
 | `OleStream`, `OleNativePayload` | The parent records whether all declared bytes reached an admitted child. Short streams or payloads and incomplete reads have separate outcomes. |
+| `OleMso` | The parent records the on-the-fly MSO decoder and child admission outcome. Complete evidence requires a finished stream and output that agrees with the declared length. |
 | `OleTemporaryPass`, `OleWorkbookPass`, `OlePowerPoint` | Applicable Office-specific pass calls return. |
 
 A returned native call is still an observation, not a proof that every applicable operation completed.
@@ -333,7 +334,7 @@ That function coordinates document summary metadata, native attachments, macro a
 | --- | --- | --- |
 | Compound-directory inventory and stream admission. `cli_ole2_extract`. | [OLE inventory](../src/objects/ole/directory.rs), [OLE input handling](../src/objects/ole/input.rs), and [`ole::visit`](../src/objects/ole.rs). [OLE comparisons](../tests/object_ole.rs) cover ordinary streams and limits. | Qualify inventory and stream enumeration, supported container versions, admission, and parser errors. |
 | Ordinary stream matching and native attachments. `cli_ole2_tempdir_scan_embedded_ole10` and recursive scans. | [OLE payload and storage walk](../src/objects/ole.rs) and [temporary layout](../src/objects/ole/temporary.rs). [Mixed Office controls](object-handling.md#reference-handlers) compare selected native attachments and traversal order. | Demonstrate applicable attachment and stream coverage with bounded child scans. Account for native handler omissions. |
-| MSO compressed streams. The stock on-the-fly handler can select `scan_mso_stream`. [Stock stream dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1549-L1563) | Barnacle records the [ordinary stream path](../src/objects/ole.rs) through `OleStream`. | Qualify MSO recognition, decoded-child admission, and its limit and error outcomes. |
+| MSO compressed streams. The stock on-the-fly handler can select `scan_mso_stream`. [Stock stream dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1549-L1563) | Barnacle accounts for MSO decoding separately from ordinary stream matching. | Qualify compressed-stream boundary cases and combined limit outcomes. |
 | Legacy document metadata. `cli_ole2_tempdir_scan_summary` when metadata collection and its property context are active. | General reference-equivalent document summary collection remains unqualified. | Determine whether collection applies to the approved profile. Qualify applicable effects and errors, or verify a policy exclusion. |
 | Word and Excel macro processing. `cli_ole2_tempdir_scan_vba`, `cli_ole2_tempdir_scan_vba_new`, and the XLM pass in `cli_ole2_scan_tempdir`. | [Office stream classification](../src/objects/ole/office.rs) and [OLE handler](../src/objects/ole.rs) support selected ordinary stream cases. VBA and XLM coverage remain open. | Establish applicable macro recognition, extraction, normalized matching, and alert policy. Ordinary macro-free DOC or XLS controls cannot qualify macro behavior. |
 | Excel workbook and image passes, and PowerPoint embedded object handling. `cli_ole2_tempdir_scan_for_xlm_and_images` and OLE extraction. | [Workbook and drawing traversal](../src/objects/ole/drawing.rs), [temporary workbook traversal](../src/objects/ole/temporary.rs), and [PowerPoint handling](../src/objects/ole/powerpoint.rs). [XLS](../tests/object_ole_xls.rs) and [PPT](../tests/object_ole_ppt.rs) comparisons cover selected ordinary cases. | Establish coverage of applicable workbook, formula, image, and embedded object stages. Track unresolved layout and limit behavior. |
@@ -347,6 +348,23 @@ Stock opens native Package attachments in a separate pass. [Stock Package scanne
 Barnacle records an incomplete inventory if the budget prevents the directory walk or the property limit ends it early.
 It can still use the partial inventory to preserve finding order.
 Tagged parser failures also leave an incomplete receipt on the attempted stream or Package payload.
+
+A local-rule comparison used one inert MSO text stream with separate hashes for the decoded text and its wrapper.
+Stock selected the decoded text rule. The earlier Barnacle revision selected the wrapper rule.
+A second control gave the scan exactly enough room for the decoded text.
+Stock found the text. The earlier Barnacle revision reached the scan size limit on the wrapper.
+
+Barnacle now checks MSO output against the decoded child budget.
+It retains earlier output blocks when the next block exceeds the budget and records `Incomplete`.
+The [pinned MSO matrix](../tests/coverage_gate_ole_mso.rs) covers decoded and wrapper hashes, envelope precedence, parser disablement, and scan-size limits.
+All 18 comparisons passed with 12 exact findings and six expected incomplete replies.
+The native checks verify multi-block decoding, the exact decoded budget for a larger wrapper, and the short-output exclusion.
+
+```sh
+cargo test --locked --test coverage_gate_ole_mso
+cargo test --release --locked --features qualification --test coverage_gate_ole_mso \
+  -- --ignored --nocapture --test-threads=1
+```
 
 The [pinned OLE matrix](../tests/coverage_gate_ole_payloads.rs) compares ordinary raw streams, Package attachments, and PowerPoint attachments on both signed feeds.
 It covers competing envelope hashes, unrelated streams, disabled OLE parsing, and exact and one-byte-short scan budgets.

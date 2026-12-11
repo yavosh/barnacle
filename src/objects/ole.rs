@@ -1,5 +1,5 @@
 //! Extract ordinary compound-file streams and native Package attachments.
-use super::{ChildSink, Handling, Stage, StageOutcome};
+use super::{ChildSink, Handling, Limit, Stage, StageOutcome};
 use cfb::CompoundFile;
 use directory::{Inventory, Stream};
 use input::Input;
@@ -10,6 +10,7 @@ mod directory;
 mod drawing;
 mod hwp;
 mod input;
+mod mso;
 mod office;
 mod powerpoint;
 mod temporary;
@@ -119,27 +120,61 @@ fn raw(
         sink.record_native_stage(Stage::OleStream, StageOutcome::Unrecognized);
         return Ok(None);
     }
-    if sink.skip_declared_size(entry.size) {
+    let raw_limit = sink.size_limit(entry.size);
+    // Stock can inspect an MSO wrapper when it fits either of the source size limits.
+    let probe_mso = filename.is_none()
+        && sink.child_limit().is_none()
+        && (raw_limit != Some(Limit::MaxScanSize) || entry.size <= sink.max_file_size());
+    let skip_raw = |sink: &mut dyn ChildSink| {
         // A rejected temporary file ends this directory pass. The parent can still match.
+        sink.skip_declared_size(entry.size);
         sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
-        return Ok(filename.map(|_| Handling::Complete));
+        Ok(filename.map(|_| Handling::Complete))
+    };
+    if raw_limit.is_some() && !probe_mso {
+        return skip_raw(sink);
     }
-    let stopped = Input::open(doc, directory, entry)
-        .and_then(|stream| {
-            // Measure consumption without changing read sizes for the CFB reader.
-            visit_child(
-                stream.take(u64::MAX),
-                entry.size,
-                filename,
-                Stage::OleStream,
-                sink,
-            )
-        })
-        .inspect_err(|error| {
-            if input::malformed(error) {
-                sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
-            }
-        })?;
+    let input = Input::open(doc, directory, entry).and_then(|mut stream| {
+        let declared_size = if probe_mso {
+            mso::probe(&mut stream)?
+        } else {
+            None
+        };
+        Ok((stream, declared_size))
+    });
+    if raw_limit.is_some() && input.as_ref().is_err_and(input::malformed) {
+        return skip_raw(sink);
+    }
+    let (stream, declared_size) = input.inspect_err(|error| {
+        if input::malformed(error) {
+            sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
+        }
+    })?;
+    if let Some(declared_size) = declared_size {
+        return mso::scan(stream, entry.size, declared_size, sink)
+            .inspect_err(|error| {
+                if input::malformed(error) {
+                    sink.record_native_stage(Stage::OleMso, StageOutcome::Incomplete);
+                }
+            })
+            .map(|stopped| stopped.then_some(Handling::Stopped));
+    }
+    if raw_limit.is_some() {
+        return skip_raw(sink);
+    }
+    // Measure consumption without changing read sizes for the CFB reader.
+    let stopped = visit_child(
+        stream.take(u64::MAX),
+        entry.size,
+        filename,
+        Stage::OleStream,
+        sink,
+    )
+    .inspect_err(|error| {
+        if input::malformed(error) {
+            sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
+        }
+    })?;
     Ok(stopped.then_some(Handling::Stopped))
 }
 
