@@ -1,4 +1,4 @@
-//! Compare raw compound-stream child matches in a fixed, macro-free PPT control.
+//! Compare child matches in macro-free PPT and XLS controls.
 #[path = "common/coverage_gate.rs"]
 mod coverage_gate;
 
@@ -10,6 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 // The ordinary PPT was generated with Apache POI HSLF. See fixtures/legacy-office/README.md.
 // The existing DOC did not open with the standard CFB reader and is not used in this test.
 const PPT: &[u8] = include_bytes!("fixtures/legacy-office/inventory.ppt");
+const XLS: &[u8] = include_bytes!("fixtures/xls/arithmetic.xls");
+const DOTS: &[u8] = include_bytes!("fixtures/xls/dots.png");
+const WORKBOOK_IMAGE: &str = "CoverageGate.Legacy.WorkbookImage";
 const NOTE: &[u8] = b"Ordinary inventory note unrelated to the slide stream.";
 const SLIDE: &str = "CoverageGate.Legacy.SlideStream";
 const UNRELATED: &str = "CoverageGate.Legacy.UnrelatedNote";
@@ -51,9 +54,12 @@ fn expected_reply(name: Option<&str>) -> String {
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn verified_legacy_raw_stream_stages_match_stock() -> io::Result<()> {
     // Read the existing ordinary compound stream. Do not generate or modify the presentation.
-    // This covers raw child matching, not macro processing or PPT attachment extraction.
+    // The presentation exercises raw child matching.
     let slide = stream(PPT, "/PowerPoint Document")?;
     let slide_rule = rule(&slide, SLIDE)?;
+    let workbook_rule = rule(DOTS, WORKBOOK_IMAGE)?;
+    let competing_workbook =
+        workbook_rule.clone() + &rule(XLS, "CoverageGate.Legacy.WorkbookEnvelope")?;
     let unrelated = rule(NOTE, UNRELATED)?;
     let competing = slide_rule.clone() + &rule(PPT, "CoverageGate.Legacy.SlideEnvelope")?;
     let root = tempfile::Builder::new()
@@ -134,6 +140,34 @@ fn verified_legacy_raw_stream_stages_match_stock() -> io::Result<()> {
             "ScanOLE2 no\n",
             &[("PPT", PPT, None, false)],
         )?;
+        compare(
+            "workbook-child-only",
+            &workbook_rule,
+            "",
+            &[
+                ("direct workbook image", DOTS, Some(WORKBOOK_IMAGE), true),
+                ("arithmetic XLS", XLS, Some(WORKBOOK_IMAGE), true),
+                ("unrelated PPT", PPT, None, false),
+            ],
+        )?;
+        compare(
+            "workbook-child-competes-with-envelope",
+            &competing_workbook,
+            "GenerateMetadataJson no\n",
+            &[("arithmetic XLS", XLS, Some(WORKBOOK_IMAGE), true)],
+        )?;
+        compare(
+            "workbook-parser-disabled",
+            &workbook_rule,
+            "ScanOLE2 no\n",
+            &[("arithmetic XLS", XLS, None, false)],
+        )?;
+        compare(
+            "workbook-unrelated-rule",
+            &unrelated,
+            "",
+            &[("arithmetic XLS", XLS, None, false)],
+        )?;
         // The existing ordinary OLE comparisons establish this recursion limit policy.
         compare(
             "recursion-limit",
@@ -147,7 +181,7 @@ fn verified_legacy_raw_stream_stages_match_stock() -> io::Result<()> {
         gaps.len(),
         mismatches.len()
     );
-    assert_eq!((pairs, exact, incomplete), (16, 8, 8));
+    assert_eq!((pairs, exact, incomplete), (28, 14, 14));
     assert!(
         gaps.is_empty() && mismatches.is_empty(),
         "Stock applicability gaps: {gaps:?}; reply mismatches: {mismatches:?}"

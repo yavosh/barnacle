@@ -229,9 +229,12 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     if sink.remaining() == 0 {
         sink.record_handler_omission();
         sink.record_native_stage(Stage::OleInventory, StageOutcome::Incomplete);
+        sink.record_native_stage(Stage::OleVbaEligibility, StageOutcome::Incomplete);
         return Ok(Handling::Complete);
     }
-    let inventory = Inventory::read(bytes, sink)?;
+    let inventory = Inventory::read(bytes, sink).inspect_err(|_| {
+        sink.record_native_stage(Stage::OleVbaEligibility, StageOutcome::Incomplete);
+    })?;
     sink.record_native_stage(
         Stage::OleInventory,
         if inventory
@@ -244,28 +247,60 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         },
     );
     let Some(directory) = inventory else {
+        sink.record_native_stage(Stage::OleVbaEligibility, StageOutcome::Incomplete);
         return Ok(Handling::Incomplete);
     };
-    sink.check()?;
-    let mut doc = cfb::OpenOptions::new()
-        .strict()
-        .max_buffer_size(8192)
-        .open_with(Cursor::new(bytes))
-        .map_err(input::mark)?;
-    sink.check()?;
+    let open: io::Result<_> = (|| {
+        sink.check()?;
+        let doc = cfb::OpenOptions::new()
+            .strict()
+            .max_buffer_size(8192)
+            .open_with(Cursor::new(bytes))
+            .map_err(input::mark)?;
+        sink.check()?;
+        Ok(doc)
+    })();
+    let mut doc = open.inspect_err(|_| {
+        sink.record_native_stage(Stage::OleVbaEligibility, StageOutcome::Incomplete);
+    })?;
     if directory
         .streams
         .iter()
         .any(|e| named(e, &["encryptioninfo", "encryptedpackage"]))
     {
+        sink.record_native_stage(Stage::OleVbaEligibility, StageOutcome::Incomplete);
         return Ok(Handling::Incomplete);
     }
     let temporary_pass = directory.streams.iter().any(|e| {
         native(&e.name) || named(e, &["_vba_project", "worddocument", "powerpoint document"])
     });
+    // Stock compares each stream's normalized property name during its first directory pass.
+    let vba_excluded = !temporary_pass
+        && directory.complete
+        && directory.streams.iter().all(|entry| {
+            entry
+                .name
+                .bytes()
+                .all(|byte| matches!(byte, 1..=9 | 32..=126))
+        });
+    sink.record_native_stage(
+        Stage::OleVbaEligibility,
+        if vba_excluded {
+            StageOutcome::Unrecognized
+        } else {
+            StageOutcome::Incomplete
+        },
+    );
     if let Some(flags) = hwp::header(&mut doc, &directory, sink)? {
         if temporary_pass {
             return Ok(Handling::Incomplete);
+        }
+        for _ in directory
+            .streams
+            .iter()
+            .filter(|entry| office::is_workbook(entry))
+        {
+            sink.record_native_stage(Stage::OleWorkbookSurvey, StageOutcome::Incomplete);
         }
         return hwp::scan(&mut doc, &directory, flags, sink);
     }

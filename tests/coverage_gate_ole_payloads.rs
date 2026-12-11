@@ -293,6 +293,102 @@ fn ole_raw_stream_receipts_distinguish_admission_and_inventory_limits() -> io::R
 }
 
 #[test]
+fn ole_office_receipts_distinguish_selection_and_workbook_survey() -> io::Result<()> {
+    use StageOutcome::{Incomplete, Returned, Unrecognized};
+    const PPT: &[u8] = include_bytes!("fixtures/legacy-office/inventory.ppt");
+    const XLS: &[u8] = include_bytes!("fixtures/xls/arithmetic.xls");
+
+    let note = compound(&[("/Notes", STREAM_NOTE)])?;
+    let unicode_note = compound(&[("/Résumé", STREAM_NOTE)])?;
+    let package = package_document(PACKAGE_NOTE)?;
+    let named_note = compound(&[("/Book", b"Note!")])?;
+    let limited = compound(&[("/Notes", STREAM_NOTE), ("/Agenda", UNRELATED)])?;
+    let defaults = Options::default();
+    let no_budget = Options {
+        max_scan_size: XLS.len() as u64,
+        ..defaults.clone()
+    };
+    let max_files = Options {
+        max_files: 1,
+        ..defaults.clone()
+    };
+    let disabled = Options {
+        scan_ole2: false,
+        ..defaults.clone()
+    };
+    for (label, document, options, vba, workbook) in [
+        (
+            "plain compound",
+            note.as_slice(),
+            &defaults,
+            Some(Unrecognized),
+            None,
+        ),
+        (
+            "non-ASCII stream name",
+            &unicode_note,
+            &defaults,
+            Some(Incomplete),
+            None,
+        ),
+        ("macro-free PPT", PPT, &defaults, Some(Incomplete), None),
+        ("plain Package", &package, &defaults, Some(Incomplete), None),
+        (
+            "arithmetic XLS",
+            XLS,
+            &defaults,
+            Some(Unrecognized),
+            Some(Returned),
+        ),
+        (
+            "note in Book stream",
+            &named_note,
+            &defaults,
+            Some(Unrecognized),
+            Some(Incomplete),
+        ),
+        (
+            "scan budget before inventory",
+            XLS,
+            &no_budget,
+            Some(Incomplete),
+            None,
+        ),
+        (
+            "partial directory",
+            &limited,
+            &max_files,
+            Some(Incomplete),
+            None,
+        ),
+        ("OLE disabled", XLS, &disabled, None, None),
+    ] {
+        let result = scan_document(document, options, |_| Verdict::Miss)?;
+        for (stage, receipt, outcome) in [
+            (
+                Stage::OleVbaEligibility,
+                ReceiptStage::OleVbaEligibility,
+                vba,
+            ),
+            (
+                Stage::OleWorkbookSurvey,
+                ReceiptStage::OleWorkbookSurvey,
+                workbook,
+            ),
+        ] {
+            assert_receipts(
+                &result,
+                stage,
+                receipt,
+                outcome.map(|outcome| (outcome, 1)).as_slice(),
+                label,
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn ole_package_receipts_distinguish_admission_and_short_payloads() -> io::Result<()> {
     use StageOutcome::{Incomplete, Returned, Stopped, Unrecognized};
 

@@ -553,6 +553,20 @@ mod tests {
     }
 
     #[test]
+    fn document_metadata_collection_cannot_be_enabled() -> io::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        for input in ["", "GenerateMetadataJson no"] {
+            fs::write(file.path(), input)?;
+            Config::read(file.path(), Vec::new())?;
+        }
+        fs::write(file.path(), "GenerateMetadataJson yes")?;
+        let error = Config::read(file.path(), Vec::new()).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("GenerateMetadataJson"));
+        Ok(())
+    }
+
+    #[test]
     fn bad_configuration_prevents_service_start() -> io::Result<()> {
         for input in [
             "Example",
