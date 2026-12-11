@@ -1,5 +1,5 @@
 use super::{ChildSink, Handling, decoded};
-use crate::objects::{Snapshot, Stage, StageOutcome};
+use crate::objects::{Snapshot, Stage, StageOutcome, ZipMetadataHeader};
 use deflate64::InflaterManaged;
 use flate2::read::DeflateDecoder;
 use std::io::{self, Cursor, Read, Write};
@@ -488,14 +488,17 @@ fn local_metadata(
     };
     let flags = u16_at(head, 6);
     let compressed = u32_at(head, 18);
-    if sink.zip_metadata(crate::container_metadata::Member {
-        name,
-        compressed,
-        expanded: u32_at(head, 22),
-        crc: u32_at(head, 14),
-        encrypted: flags & 1 != 0,
-        position,
-    })? {
+    if sink.zip_metadata(
+        ZipMetadataHeader::Local,
+        crate::container_metadata::Member {
+            name,
+            compressed,
+            expanded: u32_at(head, 22),
+            crc: u32_at(head, 14),
+            encrypted: flags & 1 != 0,
+            position,
+        },
+    )? {
         return Ok(MetadataEntry::Stopped);
     }
     // The catalogue charges MaxFiles for nonempty data spans inside this map.
@@ -711,14 +714,17 @@ fn extract_members(
                 let Some(name) = metadata_name(rest, u16_at(head, 28)) else {
                     return Ok(record_directory(sink, Handling::Incomplete));
                 };
-                if sink.zip_metadata(crate::container_metadata::Member {
-                    name,
-                    compressed: sizes.0,
-                    expanded: sizes.1,
-                    crc: u32_at(head, 16),
-                    encrypted: u16_at(head, 8) & 1 != 0,
-                    position: visited,
-                })? {
+                if sink.zip_metadata(
+                    ZipMetadataHeader::Central,
+                    crate::container_metadata::Member {
+                        name,
+                        compressed: sizes.0,
+                        expanded: sizes.1,
+                        crc: u32_at(head, 16),
+                        encrypted: u16_at(head, 8) & 1 != 0,
+                        position: visited,
+                    },
+                )? {
                     return Ok(record_directory(sink, Handling::Stopped));
                 }
                 if let Some(local) = bytes.get(offset as usize..) {

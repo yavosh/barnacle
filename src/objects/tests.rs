@@ -424,18 +424,20 @@ fn ooxml_header_receipts_follow_exact_type_and_archive_option() -> io::Result<()
             word,
             core,
             true,
-            &[(StageOutcome::Returned, 18), (StageOutcome::Stopped, 1)][..],
+            &[(StageOutcome::Returned, 9), (StageOutcome::Stopped, 1)][..],
+            &[(StageOutcome::Returned, 9)][..],
         ),
         (
             word,
             "^docProps/absent[.]xml$",
             true,
-            &[(StageOutcome::Returned, 34)],
+            &[(StageOutcome::Returned, 17)],
+            &[(StageOutcome::Returned, 17)],
         ),
-        ("CL_TYPE_OOXML_XL", core, true, &[]),
-        (word, core, false, &[]),
+        ("CL_TYPE_OOXML_XL", core, true, &[], &[]),
+        (word, core, false, &[], &[]),
     ];
-    for (rule_type, pattern, scan_archive, expected) in cases {
+    for (rule_type, pattern, scan_archive, central, local) in cases {
         let context = format!("{rule_type} {pattern}, ScanArchive={scan_archive}");
         std::fs::write(
             &path,
@@ -467,18 +469,34 @@ fn ooxml_header_receipts_follow_exact_type_and_archive_option() -> io::Result<()
             .find(|receipt| receipt.pattern.root)
             .unwrap();
         assert_eq!(root.pattern.initial_type, word, "{context}");
-        let observations: Vec<_> = root
-            .pattern
-            .observations
-            .iter()
-            .filter(|entry| entry.stage == ReceiptStage::ZipMetadata)
-            .map(|entry| {
-                assert_eq!(entry.scope, scope, "{context}");
-                (entry.outcome, entry.count)
-            })
-            .collect();
-        assert_eq!(observations, expected, "{context}");
-        for &(outcome, count) in expected {
+        for (stage, expected) in [
+            (ReceiptStage::ZipCentralMetadata, central),
+            (ReceiptStage::ZipLocalMetadata, local),
+        ] {
+            let observations: Vec<_> = root
+                .pattern
+                .observations
+                .iter()
+                .filter(|entry| entry.stage == stage)
+                .map(|entry| {
+                    assert_eq!(entry.scope, scope, "{context}");
+                    (entry.outcome, entry.count)
+                })
+                .collect();
+            assert_eq!(observations, expected, "{context}: {stage:?}");
+        }
+        for outcome in [
+            StageOutcome::Returned,
+            StageOutcome::Stopped,
+            StageOutcome::Unrecognized,
+            StageOutcome::Incomplete,
+        ] {
+            let count: u64 = central
+                .iter()
+                .chain(local)
+                .filter(|(expected, _)| *expected == outcome)
+                .map(|&(_, count)| count)
+                .sum();
             assert_eq!(
                 evidence.count(scope, Stage::ZipMetadata, outcome),
                 count,
@@ -486,6 +504,121 @@ fn ooxml_header_receipts_follow_exact_type_and_archive_option() -> io::Result<()
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn zip_descriptor_crc_stops_at_the_central_metadata_receipt() -> io::Result<()> {
+    let note = b"ordinary ZIP delivery receipt";
+    let archive = zip::zip(&[("receipt.txt", note)], true, true, false)?;
+    assert_eq!(&archive[14..18], &[0; 4]);
+    let mut crc = flate2::Crc::new();
+    crc.update(note);
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("descriptor.zmd");
+    std::fs::write(
+        &path,
+        format!(
+            "Metadata.Descriptor:0:^receipt[.]txt$:{}:*:{:08x}:*:1:*\n",
+            note.len(),
+            crc.sum()
+        ),
+    )?;
+    let metadata = crate::ContainerMetadata::load(
+        &[(path.as_path(), false)],
+        crate::PINNED_FLEVEL,
+        &crate::IgnoreSet::default(),
+    )?;
+    let result =
+        observe_with_matchers(&archive, &Options::default(), Some(&metadata), None, |_| {
+            Verdict::Miss
+        })?;
+    assert_eq!(
+        result.verdict,
+        Verdict::Found("Metadata.Descriptor.UNOFFICIAL".into())
+    );
+    assert!(!result.limit_reached);
+    let evidence = &result.stage_evidence;
+    assert!(evidence.receipts_accounted());
+    let scope = StageScope::Object("CL_TYPE_ZIP");
+    let observations = |evidence: &StageEvidence| -> Vec<_> {
+        evidence
+            .receipts()
+            .find(|receipt| receipt.pattern.root)
+            .unwrap()
+            .pattern
+            .observations
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.stage,
+                    ReceiptStage::ZipCentralMetadata | ReceiptStage::ZipLocalMetadata
+                )
+            })
+            .copied()
+            .collect()
+    };
+    assert_eq!(
+        observations(evidence),
+        [ReceiptObservation {
+            scope,
+            stage: ReceiptStage::ZipCentralMetadata,
+            outcome: StageOutcome::Stopped,
+            count: 1,
+        }]
+    );
+    assert_eq!(
+        evidence.count(scope, Stage::ZipMetadata, StageOutcome::Stopped),
+        1
+    );
+
+    let path = temp.path().join("descriptor.fp");
+    let hash = crate::hash_reader(archive.as_slice())?;
+    std::fs::write(
+        &path,
+        format!("{}:{}:Allow.Descriptor\n", hash.md5_hex(), archive.len()),
+    )?;
+    let allowlist =
+        FileAllowlist::load(&[&path], crate::PINNED_FLEVEL, &crate::IgnoreSet::default())?;
+    let allowed = scan_with_file_magic_result(
+        &archive,
+        &Options::default(),
+        temp.path(),
+        ScanRules {
+            early_raw: false,
+            pdf_hooks: None,
+            pe_hooks: None,
+            section_hashes: None,
+            import_hashes: None,
+            certificates: None,
+            metadata: Some(&metadata),
+            phishing: None,
+            allowlist: Some(&allowlist),
+            root_hashes: None,
+        },
+        None,
+        |_, _| Ok(Verdict::Miss),
+        || Ok(()),
+    )?;
+    assert_eq!(allowed.verdict, Verdict::Miss);
+    assert!(allowed.stage_evidence.receipts_accounted());
+    let expected = [
+        ReceiptStage::ZipCentralMetadata,
+        ReceiptStage::ZipLocalMetadata,
+    ]
+    .map(|stage| ReceiptObservation {
+        scope,
+        stage,
+        outcome: StageOutcome::Unrecognized,
+        count: 1,
+    });
+    assert_eq!(observations(&allowed.stage_evidence), expected);
+    assert_eq!(
+        allowed
+            .stage_evidence
+            .count(scope, Stage::ZipMetadata, StageOutcome::Unrecognized),
+        2
+    );
     Ok(())
 }
 
@@ -613,10 +746,12 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
             observations(root, ReceiptStage::ZipLocalHeader).is_empty(),
             "{label}"
         );
-        assert!(
-            observations(root, ReceiptStage::ZipMetadata).is_empty(),
-            "{label}"
-        );
+        for stage in [
+            ReceiptStage::ZipCentralMetadata,
+            ReceiptStage::ZipLocalMetadata,
+        ] {
+            assert!(observations(root, stage).is_empty(), "{label}: {stage:?}");
+        }
 
         let mut embedded_count = 0;
         for receipt in evidence.receipts().filter(|receipt| {
@@ -639,8 +774,12 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
                 "{label}: {header:?}"
             );
             assert_eq!(
-                observations(receipt, ReceiptStage::ZipMetadata),
+                observations(receipt, ReceiptStage::ZipLocalMetadata),
                 header,
+                "{label}"
+            );
+            assert!(
+                observations(receipt, ReceiptStage::ZipCentralMetadata).is_empty(),
                 "{label}"
             );
         }

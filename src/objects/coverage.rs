@@ -82,7 +82,8 @@ object_receipt_stages! {
     ScriptNormalization,
     ZipMembers,
     ZipDirectory,
-    ZipMetadata,
+    ZipCentralMetadata,
+    ZipLocalMetadata,
     ZipCandidate,
     ZipEmbedded,
     ZipLocalHeader,
@@ -125,7 +126,7 @@ impl ReceiptStage {
             Self::ScriptNormalization => Stage::ScriptNormalization,
             Self::ZipMembers => Stage::ZipMembers,
             Self::ZipDirectory => Stage::ZipDirectory,
-            Self::ZipMetadata => Stage::ZipMetadata,
+            Self::ZipCentralMetadata | Self::ZipLocalMetadata => Stage::ZipMetadata,
             Self::ZipCandidate => Stage::ZipCandidate,
             Self::ZipEmbedded => Stage::ZipEmbedded,
             Self::ZipLocalHeader => Stage::ZipLocalHeader,
@@ -161,7 +162,6 @@ impl ReceiptStage {
             Stage::ScriptNormalization => Self::ScriptNormalization,
             Stage::ZipMembers => Self::ZipMembers,
             Stage::ZipDirectory => Self::ZipDirectory,
-            Stage::ZipMetadata => Self::ZipMetadata,
             Stage::ZipCandidate => Self::ZipCandidate,
             Stage::ZipEmbedded => Self::ZipEmbedded,
             Stage::ZipLocalHeader => Self::ZipLocalHeader,
@@ -464,7 +464,15 @@ impl StageEvidence {
         stage: Stage,
         outcome: StageOutcome,
     ) {
-        let stage = ReceiptStage::native(stage);
+        self.record_native_receipt(layer_type, ReceiptStage::native(stage), outcome);
+    }
+
+    pub(super) fn record_native_receipt(
+        &mut self,
+        layer_type: Option<&'static str>,
+        stage: Option<ReceiptStage>,
+        outcome: StageOutcome,
+    ) {
         let current = self.frames.last().and_then(|frame| frame.current_type);
         if self.overflow_depth > 0 {
             // The omitted frame has no reliable type identity.

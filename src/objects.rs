@@ -58,6 +58,11 @@ enum HookControl {
     Found,
 }
 
+enum ZipMetadataHeader {
+    Central,
+    Local,
+}
+
 /// Scan-time settings for the generation's PDF bytecode programs.
 #[derive(Clone, Copy)]
 pub struct PdfHooks<'a> {
@@ -84,7 +89,11 @@ trait ChildSink {
         kind: crate::phishing::LinkKind,
     ) -> io::Result<bool>;
     fn has_zip_metadata(&self) -> bool;
-    fn zip_metadata(&mut self, member: crate::container_metadata::Member<'_>) -> io::Result<bool>;
+    fn zip_metadata(
+        &mut self,
+        header: ZipMetadataHeader,
+        member: crate::container_metadata::Member<'_>,
+    ) -> io::Result<bool>;
 
     /// Visit one child synchronously. A true return stops traversal in this handler.
     fn child(
@@ -1699,6 +1708,24 @@ impl Traversal<'_> {
         self.stopped = Some(Verdict::Found(name.to_owned()));
         true
     }
+
+    fn native_observation(&self, outcome: StageOutcome) -> (Option<&'static str>, StageOutcome) {
+        let outcome = match (&self.stopped, outcome) {
+            (Some(Verdict::Incomplete), _) | (_, StageOutcome::Incomplete) => {
+                StageOutcome::Incomplete
+            }
+            (Some(_), _) => StageOutcome::Stopped,
+            (_, outcome) => outcome,
+        };
+        let layer_type = self.parents.last().map(|layer| layer.file_type);
+        (layer_type, outcome)
+    }
+
+    fn record_native_receipt(&mut self, stage: ReceiptStage, outcome: StageOutcome) {
+        let (layer_type, outcome) = self.native_observation(outcome);
+        self.stage_evidence
+            .record_native_receipt(layer_type, Some(stage), outcome);
+    }
 }
 
 impl ChildSink for Traversal<'_> {
@@ -1753,17 +1780,28 @@ impl ChildSink for Traversal<'_> {
         })
     }
 
-    fn zip_metadata(&mut self, member: crate::container_metadata::Member<'_>) -> io::Result<bool> {
+    fn zip_metadata(
+        &mut self,
+        header: ZipMetadataHeader,
+        member: crate::container_metadata::Member<'_>,
+    ) -> io::Result<bool> {
+        let stage = match header {
+            ZipMetadataHeader::Central => ReceiptStage::ZipCentralMetadata,
+            ZipMetadataHeader::Local => ReceiptStage::ZipLocalMetadata,
+        };
         if self.allowed {
-            self.record_native_stage(Stage::ZipMetadata, StageOutcome::Unrecognized);
+            self.record_native_receipt(stage, StageOutcome::Unrecognized);
             return Ok(false);
         }
         let metadata = self.metadata.expect("ZIP metadata is enabled");
         let parent = self.parents.last().expect("active ZIP map");
         let size = parent.size;
         for (index, rule) in metadata.zip_rules(parent.file_type).enumerate() {
-            if index % 32 == 0 {
-                (self.check)()?;
+            if index % 32 == 0
+                && let Err(error) = (self.check)()
+            {
+                self.record_native_receipt(stage, StageOutcome::Incomplete);
+                return Err(error);
             }
             let Some(name) = rule.match_name(size, &member) else {
                 continue;
@@ -1778,11 +1816,11 @@ impl ChildSink for Traversal<'_> {
                 true
             };
             if stopped {
-                self.record_native_stage(Stage::ZipMetadata, StageOutcome::Stopped);
+                self.record_native_receipt(stage, StageOutcome::Stopped);
                 return Ok(true);
             }
         }
-        self.record_native_stage(Stage::ZipMetadata, StageOutcome::Returned);
+        self.record_native_receipt(stage, StageOutcome::Returned);
         Ok(false)
     }
     fn pdf_hooks_enabled(&self) -> bool {
@@ -2342,14 +2380,7 @@ impl ChildSink for Traversal<'_> {
     }
 
     fn record_native_stage(&mut self, stage: Stage, outcome: StageOutcome) {
-        let outcome = match (&self.stopped, outcome) {
-            (Some(Verdict::Incomplete), _) | (_, StageOutcome::Incomplete) => {
-                StageOutcome::Incomplete
-            }
-            (Some(_), _) => StageOutcome::Stopped,
-            (_, outcome) => outcome,
-        };
-        let layer_type = self.parents.last().map(|layer| layer.file_type);
+        let (layer_type, outcome) = self.native_observation(outcome);
         self.stage_evidence
             .record_native(layer_type, stage, outcome);
     }

@@ -224,7 +224,7 @@ The ledger also observes these native document calls.
 | `ScriptNormalization` | The source object records the normalized view's result, a source-size policy exclusion, or denied admission. The view's matcher has its own receipt. |
 | `ZipDirectory` | The source package records the catalog outcome before member visits. An absent or partial catalog records `Incomplete`. Reaching `MaxFiles` also records `Incomplete`, even on the final declared record. A metadata finding can stop cataloging. |
 | `ZipMembers` | The primary visit pass completes one visit for every retained record in a validated, uncapped ZIP catalog. An incomplete visit pass or a local-header retry leaves the catalog unreconciled. |
-| `ZipMetadata` | For each applicable header, the parent records completed rule checks, an immediate finding, or an allowlist exclusion. |
+| `ZipCentralMetadata`, `ZipLocalMetadata` | Each central or local header records its rule evaluation on its active object. The ZIP metadata aggregate combines both stages. |
 | `ZipCandidate` | The source records whether an observed ZIP candidate can proceed to dispatch. A cap that omits an eligible candidate records `Incomplete`. |
 | `ZipEmbedded` | The source object records the embedded ZIP dispatch outcome. A denied view records `Incomplete`, and a disabled ZIP module records `Unrecognized`. |
 | `ZipLocalHeader` | The embedded ZIP object records its local header check. `Returned` means the header produced a member to visit. A header the local reader cannot account for records `Incomplete`. |
@@ -339,7 +339,7 @@ The ordinary raw scan follows the before-raw handlers.
 | --- | --- | --- |
 | Package type recognition. `cli_determine_fmap_type` and `cli_magic_scan`. | [`office::classify`](../src/objects/office.rs) and [file magic](../src/objects/file_magic.rs) distinguish Word, Excel, and PowerPoint packages. [Office package tests](../tests/object_office_packages.rs) exercise ordinary package types. | Qualify package classification and context. Do not treat a recognized package type as proof its members were visited. |
 | Optional OOXML semantic metadata collection. [Stock dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L4215-L4228) | The pinned daemon profile disables JSON metadata collection. Barnacle rejects startup with `GenerateMetadataJson yes`. The stage is inapplicable to this profile. | Qualify collection before admitting a profile that enables it. ZIP header matching remains applicable. |
-| ZIP header signature matching. `cli_unzip` calls `cli_matchmeta` with directory and local header fields. [Stock matcher](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher.c#L1351-L1395) | Barnacle [loads exact ZIP, DOCX, XLSX, and PPTX rules](../src/container_metadata.rs) and [evaluates headers by active object type](../src/objects.rs). [Container metadata tests](../tests/container_metadata_profile.rs) cover selected ordinary ZIP cases. | Qualify wildcard container rules and the optional raw ZIP route. Verify remaining metadata policies and signature precedence. |
+| ZIP header signature matching. `cli_unzip` calls `cli_matchmeta` with directory and local header fields. [Stock matcher](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher.c#L1351-L1395) | Barnacle [loads exact ZIP, DOCX, XLSX, and PPTX rules](../src/container_metadata.rs) and [evaluates headers by active object type](../src/objects.rs). [Container metadata tests](../tests/container_metadata_profile.rs) cover selected ordinary ZIP cases. | Qualify the optional raw ZIP route, remaining exact metadata policies, and signature precedence. |
 | ZIP member enumeration and extraction. `cli_unzip` before raw matching. | The [ZIP handler](../src/objects/archive/zip.rs) records directory cataloging and per-member admission. [Ordinary archive and document controls](object-handling.md#reference-handlers) cover extraction and selected limits. | Reconcile every cataloged member with its eligibility and decode outcome. Qualify encryption, optional raw ZIP recognition, and remaining methods and limit cases. |
 | Recursive processing of package XML, media, embedded documents, and attachments. Stock dispatches each extracted object through the common scanner. | [XML](../src/objects/xml.rs), [text](../src/objects/text.rs), [OLE](../src/objects/ole.rs), [PDF](../src/objects/pdf.rs), and the [common traversal](../src/objects.rs). Public POI controls cover ordinary package content. | Qualify all required nested stages and normalization. Include supported embedded content and match-only views. A macro-free fixture does not qualify macro-enabled content. |
 | Raw package and nested signature evaluation, then finalization. `scanraw` and `cli_magic_scan`. | [Daemon matcher and publication policy](../src/daemon/engine.rs). [Document local hash controls](../tests/coverage_gate_documents.rs) verify outer rule publication on three ordinary OOXML formats. | Qualify applicable families and exact ordering of parent, child, and deferred findings. Keep ordinary misses incomplete until all required stages have known completion. |
@@ -360,7 +360,7 @@ Stock reported `Heuristics.Limits.Exceeded.MaxFiles` and Barnacle returned `INCO
 A returning member needs an admitted child and observed output with the declared length.
 For compressed members, the bounded decoder reader must reach its end.
 Admission of a clipped prefix records incomplete even if traversal reports no limit.
-Header CRC matching and compressed stream integrity require separate qualification.
+Compressed stream integrity requires separate qualification. The header matcher evaluates fields carried in the headers.
 The catalog reconciliation counts retained records before the existing duplicate removal step.
 A deduplicated catalog needs separate evidence before it can qualify.
 Nested ZIP objects reconcile their own catalogs.
@@ -387,7 +387,7 @@ Stock raw type recognition can enter ZIP context and scan a local member. [Stock
 Barnacle records the source dispatch and the embedded local-header check on separate objects. [Source dispatch](../src/objects.rs) · [Local header check](../src/objects/archive/zip.rs)
 Stock applies a file limit when collecting raw ZIP matches, separately from the child scan limits. [Stock type matcher](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher-ac.c#L1517-L1545)
 Barnacle records observed candidate selection for both built-in and configured ZIP recognition.
-Raw hits omitted before candidate selection and local headers that use data descriptors still need separate evidence.
+Raw hits omitted before selection and data descriptors in the raw local-header path still need separate evidence.
 
 The [pinned Office header matrix](../tests/coverage_gate_office_headers.rs) checks the exact types and the later generic ZIP pass on both signed feeds.
 It compares rule order, member and envelope hashes, missing headers, a disabled archive parser, and `MaxFiles 1`.
@@ -403,6 +403,53 @@ cargo test --locked --lib zip_candidate_receipts
 cargo test --release --locked --features qualification --test coverage_gate_office_headers \
   -- --ignored --nocapture --test-threads=1
 ```
+
+### Container metadata applicability
+
+The [stock matcher](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher.c) evaluates exact and wildcard rules in reverse load order.
+For legacy ZIP metadata, a nonzero CRC constrains the match against the active header.
+The pinned [CDB loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c) leaves the reserved CRC field unset.
+A valid data descriptor can carry the CRC when the local ZIP header leaves that field zero.
+The central directory still carries the CRC. The central and local receipts identify which evaluation ran.
+A finding during the central evaluation can stop the scan before the corresponding local evaluation.
+
+The [signed CRC matrix](../tests/coverage_gate_zip_header_crc.rs) passed all 16 comparisons on both pinned feeds.
+It checks stored members, deflated members with data descriptors, competing envelope hashes, and an unrelated CRC.
+It also checks disabled archive parsing, a file cap, and the unused CDB CRC field.
+Barnacle returned 12 exact findings and four expected incomplete replies.
+The [native control](../src/objects/tests.rs) checks that the central match stops the scan before local metadata evaluation.
+A root allowlist entry suppresses the finding and records an exclusion for both headers.
+
+```sh
+cargo test --locked --lib zip_descriptor_crc_stops_at_the_central_metadata_receipt
+cargo test --release --locked --features qualification --test coverage_gate_zip_header_crc \
+  -- --ignored --nocapture --test-threads=1
+```
+
+The tagged stock source has 15 metadata matcher calls across these routes.
+
+| Stock route | Barnacle route and metadata status |
+| --- | --- |
+| [ZIP central and local headers](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c), including raw embedded ZIP | [ZIP handler](../src/objects/archive/zip.rs) evaluates applicable exact rules. OOXML uses the ZIP parser with its active Office type. |
+| [RAR, EGG, and ARJ listings](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c) | [Archive dispatch](../src/objects/archive.rs) can visit EGG and ARJ members. Their metadata calls are unimplemented. The pinned Debian package excludes UnRAR. |
+| [7z entries](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/7z_iface.c), [CAB and CHM entries](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/libmspack.c) | [Archive dispatch](../src/objects/archive.rs) can extract these types. The metadata calls are unimplemented. Embedded routes can also reach 7z and CAB. |
+| [TAR members](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/untar.c), [CPIO members](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/cpio.c) | [Archive dispatch](../src/objects/archive.rs) handles both TAR modes and four CPIO types. The metadata calls are unimplemented. |
+| [ISO files](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/iso9660.c), [InstallShield files](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ishield.c) | [Embedded dispatch](../src/objects/embedded.rs) can reach ISO and InstallShield contents. The metadata calls are unimplemented. |
+| [Mail fileblob](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/blob.c) | [Mailbox traversal](../src/objects.rs) scans saved messages and attachments. Stock's metadata call before fileblob content scanning is unimplemented. |
+
+Stock scans the previous TAR member before it evaluates metadata for the next member.
+For nonempty CPIO entries, stock passes the sanitized name to the matcher before checking the entry type.
+These paths evaluate metadata at different points from the ZIP directory pass. [TAR scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/untar.c) · [CPIO scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/cpio.c)
+
+The [archive inventory test](../tests/coverage_gate_zip_header_crc.rs) verifies the exact archive digests before counting container rule types.
+Each archive-only profile contains 121 exact ZIP and 14 exact RAR CDB records before ignores.
+Both profiles contain zero wildcard CDB records and zero legacy metadata records.
+These archives have no container metadata rule for an active type outside ZIP and RAR.
+The pinned Debian build lacks the UnRAR handler. Exact ZIP rules can still apply on embedded ZIP objects.
+
+Barnacle rejects wildcard container rules during database loading.
+On a profile with such rules, a nested archive or mail object can reach one of the missing metadata evaluations.
+Qualifying that profile requires accounting for those calls before publishing later competing findings.
 
 ## Legacy Office
 
