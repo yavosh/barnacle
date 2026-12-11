@@ -256,7 +256,8 @@ struct Pdf<'a> {
     objects: Vec<Object<'a>>,
     count: usize,
     undumped_objects: Option<usize>,
-    unique_physical_ids: bool,
+    object_ids: HashSet<Id>,
+    qualified_physical_ids: bool,
     packed_carriers: usize,
     obfuscated_name: bool,
     lengths: HashMap<Id, usize>,
@@ -264,6 +265,17 @@ struct Pdf<'a> {
     security: Option<security::Security>,
     /// Stock reads a locked document's streams without decrypting them.
     locked: bool,
+}
+
+impl Pdf<'_> {
+    fn record_object_id(&mut self, id: Id) -> bool {
+        // Stock stores a 24-bit object number and an 8-bit generation in pdf_obj.id.
+        let (number, generation) = id;
+        let unique = self.object_ids.insert(id);
+        let stock_number =
+            u32::try_from(number).is_ok_and(|number| number != 0 && number <= u32::MAX >> u8::BITS);
+        unique && stock_number && generation <= usize::from(u8::MAX)
+    }
 }
 
 fn stream_start(input: &mut Tokens<'_>) -> Option<usize> {
@@ -545,7 +557,8 @@ fn parse<'a>(
         objects: Vec::new(),
         count: 0,
         undumped_objects: None,
-        unique_physical_ids: true,
+        object_ids: HashSet::new(),
+        qualified_physical_ids: true,
         packed_carriers: 0,
         obfuscated_name: false,
         lengths: HashMap::new(),
@@ -558,7 +571,6 @@ fn parse<'a>(
     let mut encrypted = false;
     let mut ambiguous = false;
     let mut requests = Vec::new();
-    let mut physical_ids = HashSet::new();
     let mut count = 0usize;
     let mut undumped_objects = 0usize;
     let mut last = [None, None];
@@ -588,7 +600,7 @@ fn parse<'a>(
             start: input.pos,
             ..Object::default()
         };
-        pdf.unique_physical_ids &= physical_ids.insert(obj.id);
+        pdf.qualified_physical_ids &= pdf.record_object_id(obj.id);
         let ordinary_header_end = hooks
             .as_ref()
             .and_then(|hooks| hooks.ordinary_header_end(obj.start));
@@ -903,7 +915,7 @@ pub(super) fn extract(
         Stage::PdfInventory,
         if parsed
             .as_ref()
-            .is_some_and(|pdf| pdf.undumped_objects.is_some() && pdf.unique_physical_ids)
+            .is_some_and(|pdf| pdf.undumped_objects.is_some() && pdf.qualified_physical_ids)
         {
             StageOutcome::Returned
         } else {
@@ -1519,6 +1531,38 @@ fn page_text(
         file.write_all(&out[..used])?;
     }
     Ok(written + used as u64)
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn physical_and_packed_ids_share_the_stock_identity_domain() {
+        let mut pdf = Pdf {
+            objects: Vec::new(),
+            count: 0,
+            undumped_objects: None,
+            object_ids: HashSet::new(),
+            qualified_physical_ids: true,
+            packed_carriers: 0,
+            obfuscated_name: false,
+            lengths: HashMap::new(),
+            contents: HashSet::new(),
+            security: None,
+            locked: false,
+        };
+
+        assert!(pdf.record_object_id((1, 0)));
+        assert!(pdf.record_object_id((1, 1)));
+        assert!(!pdf.record_object_id((1, 0)));
+        assert!(pdf.record_object_id((2, 0)));
+        assert!(!pdf.record_object_id((2, 0)));
+        assert!(pdf.record_object_id((0xff_ffff, 255)));
+        assert!(!pdf.record_object_id((0x100_0000, 0)));
+        assert!(!pdf.record_object_id((3, 256)));
+        assert!(!pdf.record_object_id((0, 0)));
+    }
 }
 
 #[cfg(test)]

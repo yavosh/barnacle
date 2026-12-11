@@ -215,7 +215,7 @@ The ledger also observes these native document calls.
 | `PdfInventory` | The PDF parser returns its inventory or reports incomplete processing. |
 | `PdfSecurity` | The document security handler returns an access outcome. |
 | `PdfStream` | The recovered stream enters child scanning, produces a stop, is too short to scan, or is denied admission. |
-| `PdfPackedDirectory` | An inspected carrier needs the declared member count, distinct member IDs within the carrier, nonempty bodies, and a consumed numeric index. An uninspected carrier records `Incomplete` on normal return. |
+| `PdfPackedDirectory` | An inspected carrier needs the declared member count, nonempty bodies, and a consumed numeric index. Its IDs must be distinct from all discovered physical objects and previously inspected packed members. An uninspected carrier records `Incomplete` on normal return. |
 | `PdfPackedMembers` | The deferred member pass records its outcome. A denied member or page-text view records `Incomplete`, even if the pass can continue. |
 | `PdfPhysicalObject` | Each accounted physical object records its dump or exclusion outcome on the enclosing PDF. A denied selected view, unresolved exclusion, or inventory discrepancy records `Incomplete`. |
 | `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |
@@ -270,8 +270,25 @@ cargo test --release --locked --test object_pdf_streams \
   signed_packed_directory_and_deferred_member_match_stock -- --ignored --nocapture
 ```
 
-Cross-carrier identity, cross-reference handling, and remaining decoder paths still need evidence.
-The raw logs are under `revision-pdf-packed-receipts/` in the ignored qualification artifact directory.
+All discovered physical and packed objects share an identity ledger, including physical objects that need no dump.
+An object identity outside the reference engine's representation leaves incomplete evidence. [Stock physical and packed IDs](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L293-L370), [stock physical ID assignment](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L631-L633)
+A repeated packed identity leaves its directory incomplete even when the member count matches.
+Valid incremental controls repeat an identity across carriers and across physical and packed objects.
+They cover a physical font omitted from dumping, competing findings, and the packed carrier's file-count limit.
+Barnacle reproduced all 14 expected replies on the host using both verified archives.
+The paired stock run remains pending.
+The ignored qualification artifact directory has logs under `revision-pdf-shared-identity/` and `revision-pdf-packed-receipts/`.
+
+```sh
+cargo test --locked --test object_pdf_streams packed_receipts_account_for_identity_across_revisions
+cargo test --release --locked --test object_pdf_streams \
+  signed_pdf_revisions_keep_stock_precedence -- --ignored --nocapture
+```
+
+Stock checks the trailer's cross-reference target before running the pre hook.
+Its physical object discovery then walks the file independently. [Stock trailer and object discovery](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3524-L3591)
+Barnacle models the trailer flags and has a bounded cross-reference layout check for ordinary qpdf hook metadata. [Trailer flags](../src/objects/pdf/hooks.rs), [bounded qpdf layout check](../src/objects/pdf/hooks/ordinary.rs)
+Qualification still needs explicit cross-reference outcomes for each in-scope layout and revision path.
 
 Stock applies dump flags per object and skips non-DCT images unless bytecode forces a dump. [Stock dump selection](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1379-L1395)
 Barnacle reconciles parser discoveries with retained objects and ordinary no-dump objects.

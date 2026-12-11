@@ -1,6 +1,8 @@
 //! PDF 1.5 object-stream comparisons with the pinned Debian clamd.
 #[path = "common/coverage_gate.rs"]
 mod coverage_gate;
+#[path = "common/pdf_page.rs"]
+mod pdf_page;
 #[path = "common/pdf_text.rs"]
 mod pdf_text;
 #[path = "common/zip.rs"]
@@ -239,6 +241,87 @@ fn two_carriers(array_first: bool, catalog: Option<&[u8]>) -> io::Result<Vec<u8>
     ));
     write!(file, "\nendobj\nstartxref\n{start}\n%%EOF\n")?;
     Ok(file)
+}
+
+fn xref_entry(kind: u8, value: u32) -> [u8; 7] {
+    let mut entry = [0; 7];
+    entry[0] = kind;
+    entry[1..5].copy_from_slice(&value.to_be_bytes());
+    entry
+}
+
+/// Append an ordinary incremental revision whose xref selects the new definition.
+fn revise_pdf(base: &[u8], definition: &[u8], packed: bool) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let marker = b"startxref\n";
+    let trailer = base
+        .windows(marker.len())
+        .rposition(|w| w == marker)
+        .unwrap()
+        + marker.len();
+    let prior = base[trailer..].split(|&b| b == b'\n').next().unwrap();
+    let prior = std::str::from_utf8(prior).map_err(io::Error::other)?;
+    let mut file = base.to_vec();
+    file.push(b'\n');
+    let object_offset = u32::try_from(file.len()).map_err(io::Error::other)?;
+    let (xref_id, mut entries, decoded) = if packed {
+        let decoded = [b"5 0 ", definition].concat();
+        writeln!(file, "10 0 obj")?;
+        file.extend(stream(
+            "/Type/ObjStm /First 4 /N 1 /Filter /FlateDecode",
+            &zlib(&decoded)?,
+        ));
+        (
+            11,
+            vec![xref_entry(2, 10), xref_entry(1, object_offset)],
+            decoded,
+        )
+    } else {
+        writeln!(file, "5 0 obj")?;
+        file.extend_from_slice(definition);
+        (10, vec![xref_entry(1, object_offset)], Vec::new())
+    };
+    writeln!(file, "\nendobj")?;
+    let xref_offset = u32::try_from(file.len()).map_err(io::Error::other)?;
+    entries.push(xref_entry(1, xref_offset));
+    let dictionary = format!(
+        "/Type /XRef /Size {} /Root 1 0 R /W [1 4 2] /Prev {prior} /Index [5 1 10 {}]",
+        xref_id + 1,
+        entries.len() - 1,
+    );
+    writeln!(file, "{xref_id} 0 obj")?;
+    file.extend(stream(&dictionary, entries.as_flattened()));
+    writeln!(file, "\nendobj\nstartxref\n{xref_offset}\n%%EOF")?;
+    Ok((file, decoded))
+}
+
+struct RevisedPdfs {
+    original: Sample,
+    repacked_info: Vec<u8>,
+    physical_info: Vec<u8>,
+    repacked_font: Vec<u8>,
+    info_carrier: Vec<u8>,
+    font_carrier: Vec<u8>,
+}
+
+fn revised_pdfs() -> io::Result<RevisedPdfs> {
+    let original = sample(true, true, "6 0 R", [8, 6, 7])?;
+    let info = b"<< /Title (Revised quarterly report) >>\n";
+    let (repacked_info, info_carrier) = revise_pdf(&original.file, info, true)?;
+    let (physical_info, _) = revise_pdf(&original.file, info, false)?;
+    let plain = pdf_page::flate_page(pdf_page::ORDINARY_PAGE_CONTENT)?;
+    let (repacked_font, font_carrier) = revise_pdf(
+        &plain,
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\n",
+        true,
+    )?;
+    Ok(RevisedPdfs {
+        original,
+        repacked_info,
+        physical_info,
+        repacked_font,
+        info_carrier,
+        font_carrier,
+    })
 }
 
 const DEFERRED_PAGE: &[u8] =
@@ -988,6 +1071,191 @@ fn signed_packed_directory_and_deferred_member_match_stock() -> io::Result<()> {
     }
     assert_eq!(pairs, 14);
     eprintln!("Packed PDF matrix: {pairs} paired observations");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_pdf_revisions_keep_stock_precedence() -> io::Result<()> {
+    use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
+    use std::os::unix::fs::PermissionsExt;
+
+    const INFO: &str = "stream: PdfStreams.RevisedInfo.UNOFFICIAL FOUND\0";
+    const FONT: &str = "stream: PdfStreams.RevisedFont.UNOFFICIAL FOUND\0";
+    const EARLIER: &str = "stream: PdfStreams.OriginalInfo.UNOFFICIAL FOUND\0";
+    const PAGE_TEXT: &str = "stream: PdfStreams.OriginalText.UNOFFICIAL FOUND\0";
+    const FILE_LIMIT: &str = "stream: Heuristics.Limits.Exceeded.MaxFiles FOUND\0";
+    const OPTIONS: &str = "Bytecode no\nScanHTML no\n";
+    let pdfs = revised_pdfs()?;
+    let rules = hash(&pdfs.info_carrier, "RevisedInfo") + &hash(&pdfs.font_carrier, "RevisedFont");
+    let competing = rules.clone()
+        + &hash(&pdfs.original.directory, "OriginalInfo")
+        + &hash(pdf_page::ORDINARY_PAGE_TEXT, "OriginalText");
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let profiles = [
+        (
+            "incremental revisions",
+            &rules,
+            OPTIONS.to_owned(),
+            &[
+                ("packed info", &pdfs.repacked_info, INFO, INFO),
+                ("physical info", &pdfs.physical_info, MISS, INCOMPLETE),
+                ("packed font", &pdfs.repacked_font, FONT, FONT),
+            ][..],
+        ),
+        (
+            "competing carrier",
+            &competing,
+            OPTIONS.to_owned(),
+            &[
+                ("packed info", &pdfs.repacked_info, EARLIER, EARLIER),
+                ("packed font", &pdfs.repacked_font, PAGE_TEXT, PAGE_TEXT),
+            ],
+        ),
+        (
+            "exact file count",
+            &rules,
+            format!("{OPTIONS}MaxFiles 4\nAlertExceedsMax yes\n"),
+            &[("packed font", &pdfs.repacked_font, FONT, FONT)],
+        ),
+        (
+            "one fewer slot",
+            &rules,
+            format!("{OPTIONS}MaxFiles 3\nAlertExceedsMax yes\n"),
+            &[("packed font", &pdfs.repacked_font, FILE_LIMIT, INCOMPLETE)],
+        ),
+    ];
+    let mut pairs = 0;
+    for (generation, db, version) in verified_generations(root.path())? {
+        for (profile, rules, options, cases) in &profiles {
+            let context = format!("{generation} {profile}");
+            fs::write(db.join("pdf-revision.hdb"), rules)?;
+            let inputs: Vec<_> = cases
+                .iter()
+                .map(|(_, file, _, _)| file.as_slice())
+                .collect();
+            let results = paired_scan(root.path(), &db, version, &context, options, &inputs)?;
+            assert_eq!(results.len(), cases.len());
+            for ((label, _, stock_expected, candidate_expected), (stock, candidate)) in
+                cases.iter().zip(results)
+            {
+                pairs += 1;
+                eprintln!("{context} {label}: stock {stock:?}, candidate {candidate:?}");
+                assert_eq!(stock, *stock_expected, "{context} {label}");
+                assert_eq!(candidate, *candidate_expected, "{context} {label}");
+            }
+        }
+    }
+    assert_eq!(pairs, 14);
+    eprintln!("PDF revision matrix: {pairs} paired observations");
+    Ok(())
+}
+
+#[test]
+fn packed_receipts_account_for_identity_across_revisions() -> io::Result<()> {
+    use barnacle::objects::{
+        Options, ReceiptStage, ScanRules, StageOutcome, StageScope, Verdict,
+        scan_with_file_magic_result,
+    };
+
+    let pdfs = revised_pdfs()?;
+    let scratch = tempfile::tempdir()?;
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    for (label, file, rule, returned, incomplete) in [
+        ("original", &pdfs.original.file, None, 1, 0),
+        ("packed to packed", &pdfs.repacked_info, None, 1, 1),
+        ("packed to physical", &pdfs.physical_info, None, 0, 1),
+        (
+            "undumped physical to packed",
+            &pdfs.repacked_font,
+            None,
+            0,
+            1,
+        ),
+        (
+            "earlier packed hit",
+            &pdfs.repacked_info,
+            Some(pdfs.original.directory.as_slice()),
+            1,
+            0,
+        ),
+        (
+            "later packed hit",
+            &pdfs.repacked_info,
+            Some(pdfs.info_carrier.as_slice()),
+            1,
+            1,
+        ),
+    ] {
+        let result = scan_with_file_magic_result(
+            file,
+            &Options {
+                scan_html: false,
+                ..Options::default()
+            },
+            scratch.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: None,
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |object, _| {
+                Ok(if rule == Some(object.bytes) {
+                    Verdict::Found("Revision.Control".into())
+                } else {
+                    Verdict::Miss
+                })
+            },
+            || Ok(()),
+        )?;
+        assert_eq!(
+            result.verdict,
+            rule.map_or(Verdict::Miss, |_| Verdict::Found("Revision.Control".into())),
+            "{label}"
+        );
+        assert!(result.stage_evidence.receipts_accounted(), "{label}");
+        assert!(!result.limit_reached, "{label}");
+        let root = result
+            .stage_evidence
+            .receipts()
+            .find(|r| r.pattern.root)
+            .unwrap();
+        let count = |stage, outcome| {
+            root.pattern
+                .observations
+                .iter()
+                .filter(|entry| {
+                    entry.scope == scope && entry.stage == stage && entry.outcome == outcome
+                })
+                .map(|entry| entry.count)
+                .sum::<u64>()
+        };
+        assert_eq!(
+            count(ReceiptStage::PdfInventory, StageOutcome::Returned),
+            1,
+            "{label}"
+        );
+        assert_eq!(
+            count(ReceiptStage::PdfPackedDirectory, StageOutcome::Returned),
+            returned,
+            "{label}"
+        );
+        assert_eq!(
+            count(ReceiptStage::PdfPackedDirectory, StageOutcome::Incomplete),
+            incomplete,
+            "{label}"
+        );
+    }
     Ok(())
 }
 

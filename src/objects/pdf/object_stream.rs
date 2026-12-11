@@ -291,7 +291,6 @@ impl Packed {
                             && data.len() - open.size <= Snapshot::MEMORY_LIMIT
                     })));
         let mut entries = directory.entries(index, body);
-        let mut member_ids = HashSet::new();
         let mut valid_members = true;
         while let Some(Entry {
             ordinal: n,
@@ -305,7 +304,8 @@ impl Packed {
                 self.defer(&[], Deferred::Unsupported, None, sink)?;
                 break;
             }
-            valid_members &= !bytes.is_empty() && member_ids.insert(id);
+            let qualified_id = pdf.record_object_id((id, 0));
+            valid_members &= qualified_id && !bytes.is_empty();
             if let Some(hooks) = hooks.as_deref_mut() {
                 hooks.add_object((id, 0), directory.first + start);
             }
