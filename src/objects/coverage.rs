@@ -128,8 +128,7 @@ pub enum StageScope {
 pub enum StageOutcome {
     /// The call returned normally, without proving complete coverage.
     Returned,
-    /// A called dispatcher returned unrecognized or did not dispatch a handler.
-    /// This does not prove that no nested handler ran.
+    /// A dispatcher returned unrecognized, or a stage produced no scan-eligible output.
     Unrecognized,
     /// The call indicated a stop or left a pending traversal stop.
     Stopped,

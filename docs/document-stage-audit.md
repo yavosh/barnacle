@@ -67,7 +67,7 @@ The initial 16 paired observations produced eight exact findings and eight incom
 The standard reader could not extract a stream from the ordinary DOC fixture.
 A separate normal inventory DOC generation had the same result.
 No repair or alternate parser was attempted.
-Legacy DOC child matching and PPT attachment extraction remain unqualified.
+Legacy DOC child matching and full PPT attachment coverage remain unqualified.
 
 The receipt revision replayed all 58 stage and stylesheet pairs and all 16 PPT pairs.
 Every pinned outcome passed without reply mismatches.
@@ -101,6 +101,37 @@ The regression run passed 436 tests, with 195 ignored and specialized overlap-tr
 A prior parallel run encountered a local listener port collision. The serial replay passed.
 Formatting, Clippy, and build passed.
 The ignored qualification artifact directory contains the raw logs under `revision-document-stage-audit/`.
+
+### Page-text and OLE payload controls
+
+The PDF page contains ordinary text in a Flate-compressed stream.
+The [PDF matrix](../tests/coverage_gate_pdf_text.rs) compares decoded and normalized text rules, parser disablement, and scan-size boundaries.
+The 16 comparisons produce eight exact findings and eight incomplete replies.
+The decoded stream finding wins when both rules match.
+At the exact byte budget, stock reports the normalized-text finding and Barnacle returns incomplete in both generations.
+The internal verdict contains the expected text finding, and the traversal records a scan limit.
+The one-byte-short control raises the stock size-limit alert and returns incomplete in Barnacle.
+The [signed receipt test](../src/daemon/engine/tests/feed_differential/documents.rs) checks those two cases and an exact-budget diagnostic with HTML processing disabled.
+In that diagnostic profile, Barnacle publishes the text finding without a limit in either generation.
+
+The [OLE matrix](../tests/coverage_gate_ole_payloads.rs) compares passive text extracted from Package and PowerPoint objects.
+The 26 comparisons produce 16 exact findings and ten incomplete replies.
+Under both generations, an extracted text match wins over the corresponding whole-file match.
+Both daemons report the attachment finding at the exact byte budget.
+Barnacle returns incomplete on the short-budget controls.
+The local traversal tests verify each child finding and the corresponding `Stopped` stage receipt.
+
+Use the verified archive inputs to replay the matrices and receipt checks.
+
+```sh
+cargo test --release --locked --features qualification --test coverage_gate_pdf_text \
+  --test coverage_gate_ole_payloads -- --ignored --nocapture --test-threads=1
+cargo test --release --locked --features qualification --bin barnacle \
+  signed_pdf_text_budget_receipts -- --ignored --nocapture
+```
+
+The safe serial suite passed 457 tests, and the expanded preflight report matched the prior baseline.
+The raw logs are under `revision-page-text-and-payloads/` in the ignored qualification artifact directory.
 
 ## Common stages
 
@@ -155,7 +186,8 @@ The ledger also observes these native document calls.
 | --- | --- |
 | `PdfInventory` | The PDF parser returns its inventory or reports incomplete processing. |
 | `PdfSecurity` | The document security handler returns an access outcome. |
-| `PdfStream`, `PdfText` | Calls to scan recovered stream content and produce page text return. |
+| `PdfStream` | A call to scan recovered stream content returns. |
+| `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |
 | `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. |
 | `ZipMembers`, `ZipMember` | The ZIP handler and member visit calls return. |
 | `OleInventory`, `OleOfficeKind` | Compound storage inventory and stream classification calls return. |

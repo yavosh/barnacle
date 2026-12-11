@@ -1322,18 +1322,31 @@ fn scan_page_text(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {
     if denied || may_exceed_size {
         let stop_after = if may_exceed_size { remaining.max(5) } else { 5 };
         let size = page_text(data, sink, None, stop_after)?;
-        sink.record_native_stage(Stage::PdfText, StageOutcome::Returned);
-        if size <= 5 || sink.skip_declared_size(size) || !sink.can_enter_child() {
+        if size <= 5 {
+            sink.record_native_stage(Stage::PdfText, StageOutcome::Unrecognized);
+            return Ok(false);
+        }
+        if sink.skip_declared_size(size) || !sink.can_enter_child() {
+            sink.record_native_stage(Stage::PdfText, StageOutcome::Incomplete);
             return Ok(false);
         }
     }
     let mut snapshot = Snapshot::new(sink.temporary_directory());
     let size = page_text(data, sink, Some(&mut snapshot), u64::MAX)?;
-    sink.record_native_stage(Stage::PdfText, StageOutcome::Returned);
     if size <= 5 {
+        sink.record_native_stage(Stage::PdfText, StageOutcome::Unrecognized);
         return Ok(false);
     }
-    sink.visit_snapshot(snapshot, None, None)
+    let stopped = sink.visit_snapshot(snapshot, None, None)?;
+    sink.record_native_handling(
+        Stage::PdfText,
+        if stopped {
+            Handling::Stopped
+        } else {
+            Handling::Complete
+        },
+    );
+    Ok(stopped)
 }
 
 // The pinned contents pass reads parenthesized strings from arrays starting a line.

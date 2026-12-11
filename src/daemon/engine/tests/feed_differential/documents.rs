@@ -1,6 +1,9 @@
 //! Signed-feed differential for standard qpdf-generated document fixtures.
 use super::*;
 
+#[path = "../../../../../tests/common/pdf_page.rs"]
+mod pdf_page;
+
 fn document_corpus() -> io::Result<Vec<Case>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdf/open");
     // Only unmodified qpdf controls documented in the fixture README.
@@ -189,6 +192,73 @@ fn signed_pdf_native_stage_receipts_follow_profile() -> io::Result<()> {
                 assert!(observed);
                 assert!(matches!(result, ScanResult::Incomplete));
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires verified archives in BARNACLE_CVD_DIR and one later daily environment path"]
+fn signed_pdf_text_budget_receipts() -> io::Result<()> {
+    use barnacle::objects::{Stage, StageOutcome, StageScope};
+
+    const TEXT: &str = "CoverageGate.PdfPage.Text.UNOFFICIAL";
+    let page = pdf_page::flate_page(pdf_page::ORDINARY_PAGE_CONTENT)?;
+    let budget = (page.len()
+        + pdf_page::ORDINARY_PAGE_CONTENT.len()
+        + pdf_page::ORDINARY_PAGE_TEXT.len()) as u64;
+    let later = later_daily_from_env()?;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        f.config.objects.alert_exceeds_max = true;
+        f.write(
+            "page-text.hdb",
+            rule(pdf_page::ORDINARY_PAGE_TEXT, "CoverageGate.PdfPage.Text"),
+        );
+        let scope = StageScope::Object("CL_TYPE_PDF");
+        for (max_scan_size, scan_html, text_outcome) in [
+            (budget, true, StageOutcome::Stopped),
+            (budget - 1, true, StageOutcome::Incomplete),
+            (budget, false, StageOutcome::Stopped),
+        ] {
+            f.config.objects.max_scan_size = max_scan_size;
+            f.config.objects.scan_html = scan_html;
+            let db = Generation::load(&f.config)?;
+            assert!(db.objects.map_normalized_script, "{version:?}");
+            let mut observed = false;
+            let result = db.scan_checked_observed(
+                page.as_slice(),
+                || Ok(()),
+                |result| {
+                    observed = true;
+                    assert!(result.stage_evidence.receipts_accounted());
+                    assert_eq!(
+                        result.limit_reached, scan_html,
+                        "{version:?} {max_scan_size}"
+                    );
+                    assert!(!result.skipped_object && !result.handler_omission);
+                    assert_eq!(
+                        result
+                            .stage_evidence
+                            .count(scope, Stage::PdfText, text_outcome),
+                        1
+                    );
+                    let expected = if max_scan_size == budget {
+                        Verdict::Found(TEXT.to_owned())
+                    } else {
+                        Verdict::Incomplete
+                    };
+                    assert_eq!(result.verdict, expected);
+                },
+            )?;
+            assert!(observed);
+            let expected = if scan_html {
+                Outcome::Incomplete
+            } else {
+                Outcome::Found(TEXT.to_owned())
+            };
+            assert_eq!(reported(Ok(result)), expected);
         }
     }
     Ok(())

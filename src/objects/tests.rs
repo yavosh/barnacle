@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "../../tests/common/pdf_page.rs"]
+mod pdf_page;
 #[path = "../../tests/common/zip.rs"]
 mod zip;
 
@@ -432,6 +434,91 @@ fn pdf_security_receipts_distinguish_open_and_locked_documents() -> io::Result<(
                     && entry.stage == ReceiptStage::PdfSecurity
                     && entry.outcome == *outcome
                     && entry.count == 1)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pdf_text_receipts_track_normalized_child_admission() -> io::Result<()> {
+    let content = pdf_page::ORDINARY_PAGE_CONTENT;
+    let normalized = pdf_page::ORDINARY_PAGE_TEXT;
+    let full = pdf_page::flate_page(content)?;
+    let short = pdf_page::flate_page(b"BT\n/F1 12 Tf\n10 20 Td\n[(Short)] TJ\nET")?;
+    let budget = (full.len() + content.len() + normalized.len()) as u64;
+    let exact = Options {
+        max_scan_size: budget,
+        ..Options::default()
+    };
+    let limited = Options {
+        max_scan_size: budget - 1,
+        ..Options::default()
+    };
+    let disabled = Options {
+        scan_pdf: false,
+        ..Options::default()
+    };
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    for (bytes, options, expected, limit, stop) in [
+        (
+            &full,
+            Options::default(),
+            Some(StageOutcome::Returned),
+            false,
+            false,
+        ),
+        (&full, exact, Some(StageOutcome::Returned), false, false),
+        (
+            &full,
+            Options::default(),
+            Some(StageOutcome::Stopped),
+            false,
+            true,
+        ),
+        (
+            &short,
+            Options::default(),
+            Some(StageOutcome::Unrecognized),
+            false,
+            false,
+        ),
+        (&full, limited, Some(StageOutcome::Incomplete), true, false),
+        (&full, disabled, None, false, false),
+    ] {
+        let mut matched = false;
+        let evidence = observe(bytes, &options, |object| {
+            if object.bytes == normalized {
+                matched = true;
+                if stop {
+                    return Verdict::Found("Page.Text".to_owned());
+                }
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(
+            matched,
+            matches!(
+                expected,
+                Some(StageOutcome::Returned | StageOutcome::Stopped)
+            )
+        );
+        assert_eq!(evidence.limit_reached, limit);
+        assert!(evidence.stage_evidence.receipts_accounted());
+        let root = evidence
+            .stage_evidence
+            .receipts()
+            .find(|r| r.pattern.root)
+            .unwrap();
+        let text_outcome = root
+            .pattern
+            .observations
+            .iter()
+            .filter(|entry| entry.scope == scope && entry.stage == ReceiptStage::PdfText)
+            .map(|entry| (entry.outcome, entry.count))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            text_outcome,
+            expected.map(|outcome| (outcome, 1)).as_slice()
         );
     }
     Ok(())
