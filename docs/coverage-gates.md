@@ -15,10 +15,14 @@ With alerts disabled or an active allowlist, expiry returns the incomplete-scan 
 
 The scanner records the traversal verdict, whether finalization selected a deferred finding, and whether a limit occurred.
 It also records tiny, ignored, and trusted objects omitted by common visit paths.
+The result records the first classified root type and each distinct encountered type.
+This includes reclassified objects and match-only views.
+Tracked native handler omissions have a separate flag.
+The flag currently covers an OLE stage skipped when the scan budget is exhausted.
 The `finished` flag means root traversal reached finalization without a pending or consumed stop verdict.
 A direct finding can stop traversal and still publish if no recorded omission or limit blocks publication.
 The daemon applies the archive publication policy to this evidence.
-Native parser-level omissions that bypass the common visit paths remain untracked.
+Other native parser-level omissions that bypass the common visit paths remain untracked.
 These flags do not establish that every enabled stage or object type received complete coverage.
 [Traversal](../src/objects.rs) · [Daemon policy](../src/daemon/engine.rs) · [Policy tests](../src/daemon/engine/tests.rs)
 
@@ -164,6 +168,69 @@ The ignored local artifact directory contains the 12 raw logs and preflight repo
 The optional ZIP recognition stage remains a Stage 1 qualification blocker.
 The daemon accepts only the pinned `MaxZipTypeRcg` default as partial configuration.
 Nondefault values are rejected rather than ignored.
+
+## Document clean-verdict qualification
+
+The target groups are PDF, modern Office (DOCX, XLSX, PPTX), and legacy Office (DOC, XLS, PPT).
+No group qualifies for a clean verdict yet.
+The observed types and finalization flags do not prove that all applicable stages ran.
+
+The [document qualification tests](../tests/coverage_gate_documents.rs) declare this fixed ordinary corpus before comparison.
+The two [legacy Office controls](../tests/fixtures/legacy-office/README.md) are locally generated inventory documents.
+The public documents use the separately pinned rebuild manifests.
+
+| Format | Tracked controls | Rebuilt public controls |
+| --- | ---: | ---: |
+| PDF | 3 | 0 |
+| DOCX | 1 | 6 |
+| XLSX | 1 | 6 |
+| PPTX | 1 | 4 |
+| DOC | 1 | 0 |
+| XLS | 4 | 5 |
+| PPT | 1 | 0 |
+| Total | 12 | 21 |
+
+Stock must return OK for the 33 ordinary documents, and Barnacle must return incomplete.
+A separate test adds one harmless local whole-file hash rule for an ordinary document of each format.
+Stock must report the expected local rule name.
+Barnacle must report the same name or explicitly return incomplete.
+These controls test the envelope matcher and publication policy, not all parser stages.
+
+The fixed corpus passed 66 stock and candidate pairs across both verified generations.
+Stock returned OK in every pair. Barnacle returned incomplete in every pair.
+The local hash controls produced 12 exact findings and two incomplete replies.
+The incomplete replies both concern the ordinary legacy DOC control.
+The test pins these measured publication outcomes.
+
+The updated traversal evidence preserves the seven signed-feed comparison results:
+1,058 observations, 71 exact published findings, and 987 incomplete replies.
+All 240 strict limit and local-rule comparisons also passed on the updated candidate.
+The expanded preflight report remains byte-identical to the earlier candidate report.
+The first preflight command lacked the reference JSON in its disposable build.
+The separate replay passed after copying the pinned reference.
+The regression suite passed 434 tests, with 193 ignored.
+The specialized overlap-trigger tests remained excluded.
+The ignored local artifact directory preserves the raw logs under `revision-stage2-evidence/`.
+
+Run the comparisons with the pinned Linux reference and rebuilt public artifact directories.
+Set the two archive inputs as described in the qualification environment.
+
+```sh
+BARNACLE_REBUILT_PUBLIC_EXAMPLES_DIR=/path/to/original/artifacts \
+BARNACLE_REBUILT_ADDITIONAL_EXAMPLES_DIR=/path/to/additional/artifacts \
+cargo test --release --locked --features qualification --test coverage_gate_documents \
+  -- --ignored --nocapture --test-threads=1
+```
+
+| Group | Remaining qualification gate |
+| --- | --- |
+| PDF | Complete accounting for applicable extraction, normalization, and signature evaluation stages. |
+| Modern Office | Complete package traversal and nested object coverage. |
+| Legacy Office | Complete applicable compound-document passes, embedded object coverage, macro coverage, and encryption handling. |
+| All groups | Bind the approved scope to verified databases, scan options, and every encountered object type. Establish complete stage coverage and finding precedence. |
+
+Retain incomplete verdicts for every unqualified miss.
+Keep stock clamd authoritative and leave the deployment gate closed.
 
 ## Root preparation cost
 

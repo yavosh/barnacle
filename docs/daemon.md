@@ -44,7 +44,7 @@ The daemon stages `INSTREAM` uploads and body-scan snapshots in memory up to 64 
 Each upload retains up to `StreamMaxLength` or one byte beyond `MaxFileSize`, whichever is smaller.
 A zero `MaxFileSize` leaves `StreamMaxLength` as the storage limit.
 The experimental Stage 1 candidate scans authenticated official generations and can report immediate findings.
-It returns incomplete coverage for misses, traversal skips, deferred findings, and recorded traversal limits.
+It returns incomplete coverage for misses, traversal skips, deferred findings, and recorded limits or handler omissions.
 The root size and tiny-file policies remain separate.
 No type group qualifies for clean verdicts yet. [Qualification evidence](coverage-gates.md)
 See the [body signature inventory and comparison](body-patterns.md).

@@ -153,7 +153,10 @@ fn qualified_scan(db: &Generation, bytes: &[u8]) -> (Outcome, Outcome, qualifica
             internal = Some(match &result.verdict {
                 Verdict::Found(name) => Outcome::Found(name.clone()),
                 Verdict::Miss
-                    if result.finished && !result.limit_reached && !result.skipped_object =>
+                    if result.finished
+                        && !result.limit_reached
+                        && !result.skipped_object
+                        && !result.handler_omission =>
                 {
                     Outcome::Miss
                 }
@@ -165,7 +168,8 @@ fn qualified_scan(db: &Generation, bytes: &[u8]) -> (Outcome, Outcome, qualifica
                 Verdict::Found(name)
                     if !result.deferred_finding
                         && !result.limit_reached
-                        && !result.skipped_object =>
+                        && !result.skipped_object
+                        && !result.handler_omission =>
                 {
                     Outcome::Found(name.clone())
                 }

@@ -137,6 +137,7 @@ trait ChildSink {
     fn max_file_size(&self) -> u64;
     fn max_files(&self) -> usize;
     fn record_file_limit(&mut self);
+    fn record_handler_omission(&mut self);
     fn recorded_limit(&self) -> Option<Limit>;
     fn max_partitions(&self) -> usize;
     fn check_partition_intersections(&self) -> bool;
@@ -470,12 +471,15 @@ struct Traversal<'a> {
     root_hashes: Option<&'a FileHashes>,
     allowed: bool,
     parents: Vec<Layer>,
+    root_type: Option<&'static str>,
+    encountered_types: Vec<&'static str>,
     normalized_depth: usize,
     bytes_scanned: u64,
     files_scanned: usize,
     stopped: Option<Verdict>,
     consumed_stop: bool,
     skipped_object: bool,
+    handler_omission: bool,
     first_limit: Option<(Limit, bool)>,
     deferred_heuristic: Option<Verdict>,
     last_handler_hash: [u8; 16],
@@ -623,15 +627,21 @@ pub fn scan_with_file_magic(
     .map(|result| result.verdict)
 }
 
-/// Preserve the source of a finding for the caller's coverage policy.
+/// Observed traversal evidence for the caller. This does not prove parser completeness.
 pub struct TraversalResult {
     pub verdict: Verdict,
+    /// First classified root type, or none if the root was not classified.
+    pub root_type: Option<&'static str>,
+    /// Deduplicated types of classified, retyped, and match-only layers in first-seen order.
+    pub encountered_types: Vec<&'static str>,
     /// The finding was chosen by deferred heuristic, PUA, or limit finalization.
     pub deferred_finding: bool,
     /// A traversal limit prevented visiting an object or completing a stage.
     pub limit_reached: bool,
     /// A common visit path omitted a tiny, ignored, or trusted object.
     pub skipped_object: bool,
+    /// A tracked native handler omitted a stage without producing a traversal limit or stop.
+    pub handler_omission: bool,
     /// Finalization was reached without a pending or consumed stop verdict.
     pub finished: bool,
 }
@@ -659,12 +669,15 @@ pub fn scan_with_file_magic_result(
         root_hashes: rules.root_hashes,
         allowed: false,
         parents: Vec::new(),
+        root_type: None,
+        encountered_types: Vec::new(),
         normalized_depth: 0,
         bytes_scanned: 0,
         files_scanned: 0,
         stopped: None,
         consumed_stop: false,
         skipped_object: false,
+        handler_omission: false,
         first_limit: None,
         deferred_heuristic: None,
         last_handler_hash: [0; 16],
@@ -680,9 +693,12 @@ pub fn scan_with_file_magic_result(
     if let Some(verdict) = walk.stopped {
         return Ok(TraversalResult {
             verdict,
+            root_type: walk.root_type,
+            encountered_types: walk.encountered_types,
             deferred_finding: false,
             limit_reached,
             skipped_object: walk.skipped_object,
+            handler_omission: walk.handler_omission,
             finished: false,
         });
     }
@@ -698,9 +714,12 @@ pub fn scan_with_file_magic_result(
         (None, None) => Verdict::Miss,
     };
     Ok(TraversalResult {
+        root_type: walk.root_type,
+        encountered_types: walk.encountered_types,
         deferred_finding: matches!(verdict, Verdict::Found(_)),
         limit_reached,
         skipped_object: walk.skipped_object,
+        handler_omission: walk.handler_omission,
         finished: !walk.consumed_stop,
         verdict,
     })
@@ -713,6 +732,19 @@ enum MatchFlow {
 }
 
 impl Traversal<'_> {
+    fn record_type(&mut self, file_type: &'static str) {
+        if !self.encountered_types.contains(&file_type) {
+            self.encountered_types.push(file_type);
+        }
+    }
+
+    fn record_classified_type(&mut self, file_type: &'static str) {
+        if self.parents.is_empty() && self.root_type.is_none() {
+            self.root_type = Some(file_type);
+        }
+        self.record_type(file_type);
+    }
+
     fn take_stop(&mut self) -> Option<Verdict> {
         let stopped = self.stopped.take();
         self.consumed_stop |= stopped.is_some();
@@ -781,6 +813,7 @@ impl Traversal<'_> {
     ) -> io::Result<()> {
         let replaces_files = self.file_magic.is_some_and(FileMagic::replaces_files);
         if kind == InputKind::File && !replaces_files && classify::ignored(bytes) {
+            self.record_classified_type("CL_TYPE_IGNORED");
             self.skipped_object = true;
             if self.parents.is_empty() {
                 self.stopped = Some(Verdict::Skipped);
@@ -797,6 +830,7 @@ impl Traversal<'_> {
             }
             _ => classify::FileType::classify(bytes, kind, self)?,
         };
+        self.record_classified_type(file_type.name);
         if file_type.name == "CL_TYPE_IGNORED" {
             self.skipped_object = true;
             if self.parents.is_empty() {
@@ -816,6 +850,7 @@ impl Traversal<'_> {
                 return Ok(());
             }
             if !replaces_files && classify::ignored(bytes) {
+                self.record_type("CL_TYPE_IGNORED");
                 self.skipped_object = true;
                 return Ok(());
             }
@@ -986,7 +1021,8 @@ impl Traversal<'_> {
         evaluate: impl FnMut(&mut Self, LogicalStep<'_>) -> io::Result<Verdict>,
     ) -> io::Result<bool> {
         let owner = self.allowed;
-        if virtual_layer.is_some() {
+        if let Some(layer) = virtual_layer {
+            self.record_type(layer.file_type);
             self.with_map(bytes, |walk| {
                 walk.match_map_steps(bytes, virtual_layer, owner, raw_order, evaluate)
             })
@@ -1263,6 +1299,7 @@ impl Traversal<'_> {
                 _ => None,
             };
             if let Some((name, target, parser)) = late_parser {
+                self.record_type(name);
                 let layer = self.parents.last_mut().expect("current layer");
                 layer.file_type = name;
                 layer.target = target;
@@ -1390,6 +1427,7 @@ impl Traversal<'_> {
             }
             let status = if disk_at.is_some_and(|disk| hit_at.is_none_or(|hit| disk <= hit)) {
                 let (_, disk) = disks.next().expect("queued disk");
+                self.record_type(disk.name());
                 self.parents.last_mut().expect("current image").file_type = disk.name();
                 disk.extract(bytes, self)?
             } else if let Some(hit) = hits.next() {
@@ -1435,6 +1473,7 @@ impl Traversal<'_> {
             None
         };
         if let Some(disk) = disk {
+            self.record_type(disk.name());
             self.parents.last_mut().expect("current layer").file_type = disk.name();
             return disk.extract(bytes, self);
         }
@@ -1446,6 +1485,7 @@ impl Traversal<'_> {
             let Some((volume, layout)) = volume else {
                 return Ok(Handling::Incomplete);
             };
+            self.record_type(kind);
             self.parents.last_mut().expect("current layer").file_type = kind;
             return iso::extract(volume, layout, self);
         }
@@ -1457,6 +1497,7 @@ impl Traversal<'_> {
                 _ => None,
             };
             if let Some(xml) = xml.filter(|_| self.options.scan_xml_docs) {
+                self.record_type(kind);
                 self.parents.last_mut().expect("current layer").file_type = kind;
                 return xml.extract(bytes, self);
             }
@@ -1464,6 +1505,7 @@ impl Traversal<'_> {
                 return self.embedded_xdp(bytes);
             }
             if kind == "CL_TYPE_MHTML" && self.options.scan_mail {
+                self.record_type(kind);
                 self.parents.last_mut().expect("current layer").file_type = kind;
                 return text::before_raw(classify::Parser::Mail, bytes, self);
             }
@@ -1817,6 +1859,7 @@ impl ChildSink for Traversal<'_> {
             return Ok(Handling::Unrecognized);
         }
         layer.file_type = "CL_TYPE_XDP";
+        self.record_type("CL_TYPE_XDP");
         xdp::extract(bytes, self)
     }
 
@@ -1832,6 +1875,7 @@ impl ChildSink for Traversal<'_> {
             return Ok(Handling::Unrecognized);
         }
         layer.file_type = "CL_TYPE_ISO9660";
+        self.record_type("CL_TYPE_ISO9660");
         iso::extract(bytes, layout, self)
     }
 
@@ -1877,6 +1921,7 @@ impl ChildSink for Traversal<'_> {
         }
         // A suffix is another map of the same input. Stock checks its size
         // and pushes its type, then charges only the newly extracted children.
+        self.record_type(kind);
         self.parents.push(Layer {
             normalized: false,
             file_type: kind,
@@ -2044,6 +2089,9 @@ impl ChildSink for Traversal<'_> {
             size: bytes.len(),
             name: owner.name.clone(),
         };
+        if !mapped {
+            self.record_type(layer.file_type);
+        }
         self.match_steps(bytes, mapped.then_some(&layer), None, |walk, step| {
             let (owner, parents) = walk
                 .parents
@@ -2098,6 +2146,10 @@ impl ChildSink for Traversal<'_> {
         self.record_limit(Limit::MaxFiles);
     }
 
+    fn record_handler_omission(&mut self) {
+        self.handler_omission = true;
+    }
+
     fn ole_directory_limit(&mut self, depth: usize, preceding_streams: usize) -> bool {
         let limit = if depth > self.recursion_limit() {
             Limit::MaxRecursion
@@ -2139,3 +2191,6 @@ impl ChildSink for Traversal<'_> {
         self.temporary_directory
     }
 }
+
+#[cfg(test)]
+mod tests;

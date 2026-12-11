@@ -794,11 +794,12 @@ impl Generation {
         }
         let result = verdict?;
         observe(&result);
-        // No official type group qualifies for deferred findings or incomplete traversal yet.
+        // No official type group qualifies for deferred findings or recorded omissions yet.
         if self.has_archive
             && (result.deferred_finding
                 || result.limit_reached
                 || result.skipped_object
+                || result.handler_omission
                 || result.verdict == Verdict::Skipped)
         {
             return Ok(ScanResult::Incomplete);

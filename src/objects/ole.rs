@@ -128,6 +128,7 @@ fn native_payload(
 fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     // A container that consumed the last scan byte does not enter the OLE passes.
     if sink.remaining() == 0 {
+        sink.record_handler_omission();
         return Ok(Handling::Complete);
     }
     let Some(directory) = Inventory::read(bytes, sink)? else {

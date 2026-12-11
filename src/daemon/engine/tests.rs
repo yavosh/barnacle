@@ -130,6 +130,9 @@ fn qualified_finding(db: &Generation, payload: &[u8]) -> io::Result<Option<Strin
                 Verdict::Miss if result.skipped_object => {
                     Err("skipped object prevented a complete miss")
                 }
+                Verdict::Miss if result.handler_omission => {
+                    Err("handler omission prevented a complete miss")
+                }
                 Verdict::Miss if !result.finished => Err("traversal stopped before finalization"),
                 Verdict::Miss => Ok(None),
                 Verdict::Incomplete => Err("incomplete traversal"),
@@ -138,7 +141,10 @@ fn qualified_finding(db: &Generation, payload: &[u8]) -> io::Result<Option<Strin
             };
             observed = Some((
                 internal,
-                result.deferred_finding || result.limit_reached || result.skipped_object,
+                result.deferred_finding
+                    || result.limit_reached
+                    || result.skipped_object
+                    || result.handler_omission,
             ));
         },
     )?;
@@ -286,6 +292,89 @@ fn archive_traversal_evidence_records_earlier_skips_and_stops() -> io::Result<()
                     matches!(result, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL")
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinary_document_traversal_does_not_qualify_clean_verdicts() -> io::Result<()> {
+    let f = Fixture::new();
+    f.write("receipt.hdb", rule(b"warehouse receipt", "Receipt"));
+    let mut db = Generation::load(&f.config)?;
+    db.has_archive = true;
+    let documents: &[(&[u8], &str)] = &[
+        (
+            include_bytes!("../../../tests/fixtures/pdf/open/ordinary.pdf"),
+            "CL_TYPE_PDF",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/ooxml/report.docx"),
+            "CL_TYPE_OOXML_WORD",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/ooxml/report.xlsx"),
+            "CL_TYPE_OOXML_XL",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/ooxml/report.pptx"),
+            "CL_TYPE_OOXML_PPT",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/xls/arithmetic.xls"),
+            "CL_TYPE_MSOLE2",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/legacy-office/inventory.doc"),
+            "CL_TYPE_MSOLE2",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/legacy-office/inventory.ppt"),
+            "CL_TYPE_MSOLE2",
+        ),
+    ];
+    for (bytes, expected_type) in documents {
+        let mut observed = false;
+        let result = db.scan_checked_observed(
+            *bytes,
+            || Ok(()),
+            |result| {
+                observed = true;
+                assert_eq!(result.root_type, Some(*expected_type));
+                assert!(result.encountered_types.contains(expected_type));
+                assert!(!matches!(result.verdict, Verdict::Found(_)));
+            },
+        )?;
+        assert!(observed);
+        assert!(matches!(result, ScanResult::Incomplete));
+    }
+    Ok(())
+}
+
+#[test]
+fn archive_publication_requires_no_recorded_handler_omission() -> io::Result<()> {
+    let bytes = include_bytes!("../../../tests/fixtures/xls/ledger-summary.xls");
+    let mut f = Fixture::new();
+    f.config.objects.max_scan_size = bytes.len() as u64;
+    f.write("receipt.hdb", rule(bytes, "Receipt"));
+    let mut db = Generation::load(&f.config)?;
+    for official in [false, true] {
+        db.has_archive = official;
+        let mut observed = false;
+        let result = db.scan_checked_observed(
+            bytes.as_slice(),
+            || Ok(()),
+            |result| {
+                observed = true;
+                assert!(result.handler_omission);
+                assert_eq!(result.verdict, Verdict::Found("Receipt.UNOFFICIAL".into()));
+            },
+        )?;
+        assert!(observed);
+        if official {
+            assert!(matches!(result, ScanResult::Incomplete));
+        } else {
+            assert!(matches!(result, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL"));
         }
     }
     Ok(())
