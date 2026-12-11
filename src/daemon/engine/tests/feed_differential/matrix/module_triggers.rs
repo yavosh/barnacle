@@ -340,7 +340,56 @@ fn portable_executable(parts: &[Part]) -> Option<Vec<u8>> {
     Some(image)
 }
 
-/// An input of the trigger's target type, or `None` when this builder has no carrier.
+/// A PDF whose single unfiltered stream holds `body`.
+fn pdf(body: &[u8]) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Length ".to_vec();
+    pdf.extend(format!("{} >>\nstream\n", body.len()).as_bytes());
+    pdf.extend(body);
+    pdf.extend(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    pdf
+}
+
+/// An uncompressed Flash file with free parts inside one metadata tag.
+/// Absolute parts must already match the file header.
+fn flash(parts: &[Part], filler: u8) -> Option<Vec<u8>> {
+    let mut payload = Vec::new();
+    for part in parts {
+        match part.at {
+            At::Any => {
+                for _ in 0..part.copies {
+                    let at = payload.len();
+                    put(&mut payload, at, &[filler])?;
+                    let at = payload.len();
+                    put(&mut payload, at, &part.bytes)?;
+                }
+            }
+            At::Absolute(_) => (),
+            At::EntryPoint(_) | At::Section(..) | At::EndOfFile(_) => return None,
+        }
+    }
+    // A zero-sized stage, 12 frames per second, and one frame.
+    let mut body = vec![8, 0, 0, 12, 1, 0];
+    // Metadata tag 77 with a long-form length.
+    body.extend(((77u16 << 6) | 63).to_le_bytes());
+    body.extend(u32::try_from(payload.len()).ok()?.to_le_bytes());
+    body.extend(payload);
+    // ShowFrame and End tags.
+    body.extend([0x40, 0, 0, 0]);
+    let mut file = b"FWS\x0d".to_vec();
+    file.extend(u32::try_from(8 + body.len()).ok()?.to_le_bytes());
+    file.extend(body);
+    for part in parts.iter().filter(|part| part.copies > 0) {
+        if let At::Absolute(at) = part.at {
+            let end = at.checked_add(part.bytes.len())?;
+            if file.get(at..end)? != part.bytes {
+                return None;
+            }
+        }
+    }
+    Some(file)
+}
+
+/// An input that carries the trigger's target type, or `None` when this builder has no carrier.
 fn carrier(trigger: &str) -> Option<(u32, Vec<u8>)> {
     let target = trigger
         .split(';')
@@ -349,6 +398,11 @@ fn carrier(trigger: &str) -> Option<(u32, Vec<u8>)> {
         .find_map(|attribute| attribute.strip_prefix("Target:"))?
         .parse::<u32>()
         .ok()?;
+    let in_pdf = trigger
+        .split(';')
+        .nth(1)?
+        .split(',')
+        .any(|attribute| attribute == "Container:CL_TYPE_PDF");
     let mut filler = if matches!(target, 3 | 7) { b'x' } else { 0 };
     // Filler must not form a subsignature whose count condition requires it to be absent.
     if parts(trigger, filler)?.iter().any(|part| part.copies == 0) {
@@ -368,14 +422,10 @@ fn carrier(trigger: &str) -> Option<(u32, Vec<u8>)> {
             text.push(b'\n');
             text
         }
-        10 => {
-            let body = flat(&parts, Vec::new(), b'\n')?;
-            let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Length ".to_vec();
-            pdf.extend(format!("{} >>\nstream\n", body.len()).as_bytes());
-            pdf.extend(&body);
-            pdf.extend(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
-            pdf
-        }
+        // A graphics trigger restricted to PDF containers matches an extracted stream.
+        5 if in_pdf => pdf(&flat(&parts, Vec::new(), filler)?),
+        10 => pdf(&flat(&parts, Vec::new(), b'\n')?),
+        11 => flash(&parts, filler)?,
         _ => return None,
     };
     Some((target, bytes))
@@ -477,14 +527,14 @@ fn signed_module_triggers() -> io::Result<()> {
     // One input runs a logical module until the 10-second bytecode timeout in both engines.
     // Stock ran 0.7 to 1.9 billion opcodes per run in two traces without finishing.
     // The opcode count depends on host speed. Every run ended in a miss.
-    assert_eq!((members, triggers.len(), built, entered), (85, 82, 76, 71));
+    assert_eq!((members, triggers.len(), built, entered), (85, 82, 79, 74));
     assert_eq!(
         (
             summary.exact_findings,
             summary.complete_misses,
             summary.incomplete
         ),
-        (9, 63, 4),
+        (9, 66, 4),
         "{summary:?}"
     );
     assert_eq!(
@@ -495,7 +545,7 @@ fn signed_module_triggers() -> io::Result<()> {
     assert_eq!(
         distinct,
         qualification::DistinctCounts {
-            logical: 65,
+            logical: 67,
             pdf: 2,
             pe_all: 2,
             pe_unpacker: 5,
@@ -564,7 +614,7 @@ fn signed_triggers_full_feed() -> io::Result<()> {
                 summary.complete_misses,
                 summary.incomplete
             ),
-            (9, 64, 3),
+            (9, 67, 3),
             "{version}: {summary:?}"
         );
         assert_eq!(
@@ -575,7 +625,7 @@ fn signed_triggers_full_feed() -> io::Result<()> {
         assert_eq!(
             distinct,
             qualification::DistinctCounts {
-                logical: 65,
+                logical: 67,
                 pdf: 2,
                 pe_all: 2,
                 pe_unpacker: 5,
