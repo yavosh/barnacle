@@ -315,6 +315,97 @@ PE_ALL and most logical and PE unpacker modules remain unexercised by this ordin
 No input targets a malware signature.
 Do not infer complete official-feed coverage or change the production gate from these results.
 
+### Synthesized signed trigger coverage
+
+The [trigger test](../src/daemon/engine/tests/feed_differential/matrix/module_triggers.rs) reads each logical trigger from the authenticated `bytecode.cvd` v339.
+It skips members outside the pinned engine level, as both engines do.
+For each remaining trigger, it builds a small input that satisfies the trigger.
+It builds these inputs in memory at test time, as [issue #102](https://github.com/yavosh/barnacle/issues/102) allows. They never enter Git.
+Each input places trigger bytes inside a minimal raw, PE32, HTML, ASCII text, PDF, or Flash wrapper.
+A graphics trigger restricted to PDF containers gets an unfiltered PDF stream.
+Both engines use the signed-bytecode-only profile. Barnacle uses the test-only matcher path.
+
+The builder supports fixed, entry-point, section, and end-of-file offsets.
+It also supports wildcards, ranges, alternatives, and `=` and `>` count conditions.
+
+```sh
+BARNACLE_CVD_DIR=/path/to/28187-snapshot \
+cargo test --release --locked --features qualification --bin barnacle signed_module_triggers -- --ignored --nocapture
+```
+
+Of the 85 archive members, 82 are within the pinned engine level, and 79 of those yield an input.
+The other three eligible members are the two PDF hooks, which have no trigger, and one trigger that needs an OLE2 compound file.
+No input produces a disagreement. Barnacle returns incomplete for four inputs where stock replies `OK`.
+Two runs produced identical results.
+
+| Eligible members | Inputs | Inputs that enter a Barnacle hook | Exact findings | Internal misses | Incomplete | Disagreements | Errors |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 82 | 79 | 74 | 9 | 66 | 4 | 0 | 0 |
+
+Nine inputs produce signed bytecode detections. Barnacle reports the exact stock name for each one.
+The test asserts both the internal outcome and the public result mapping.
+
+The qualification counters measure Barnacle. A separate stock debug trace scanned the same 79 inputs.
+Stock runs 79 of the 82 eligible modules. Barnacle enters 76.
+The trace used this command on each input in the pinned Debian image.
+
+```sh
+clamscan --debug --no-summary --database=bytecode.cvd --bytecode=yes --bytecode-timeout=10000 --heuristic-alerts=yes "$input"
+```
+
+Each `Bytecode N: executing` line identifies one module run. Builtin module 0 runs once at engine startup.
+
+| Hook category | Barnacle distinct entered modules | Engine-eligible modules | Ordinary corpus |
+| --- | ---: | ---: | ---: |
+| Logical | 67 | 72 | 1 |
+| PDF | 2 | 2 | 2 |
+| PE unpacker | 5 | 6 | 1 |
+| PE_ALL | 2 | 2 | 0 |
+
+Neither engine runs these three modules on the built inputs:
+
+- One logical trigger needs an OLE2 compound file, which the builder cannot create.
+- One logical trigger requires a PE icon group. The bytecode-only profile loads no icon database.
+- One PE unpacker trigger spans the PE header structure. The builder overwrites the header.
+
+Stock runs three more logical modules that Barnacle does not enter.
+Their inputs begin with malformed RTF, CHM, and Windows imaging headers.
+Barnacle returns incomplete for these inputs. Stock replies `OK`.
+
+One input runs a logical module until the 10-second bytecode timeout.
+Stock runs that module twice on the same binary data and replies `OK` after 20 seconds.
+In this profile, Barnacle runs it once and stops after 10 seconds. Its internal verdict is a miss.
+In two traces, stock ran 0.7 to 1.9 billion opcodes per run without finishing. The opcode count depends on host speed. Every run ended in a miss.
+
+#### Complete signed feed
+
+A second test scans the same 79 inputs with the complete signed feed: main v63, bytecode v339, and each daily generation.
+Ordinary signatures load with the signed modules, so an earlier rule can win before a module runs.
+
+```sh
+BARNACLE_CVD_DIR=/path/to/28187-snapshot \
+BARNACLE_LATER_DAILY_CVD=/path/to/28197/daily.cvd \
+cargo test --release --locked --features qualification --bin barnacle signed_triggers_full_feed -- --ignored --nocapture
+```
+
+Both daily generations give the same results.
+
+| Daily version | Inputs | Exact findings | Internal misses | Incomplete | Disagreements | Errors |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 28187 | 79 | 9 | 67 | 3 | 0 | 0 |
+| 28197 | 79 | 9 | 67 | 3 | 0 | 0 |
+
+Barnacle enters 67 logical, 2 PDF, 2 PE_ALL, and 5 PE unpacker modules, the same counts as the bytecode-only profile.
+One logical module differs. Two inputs change their result:
+
+- The EICAR input reports the ordinary `Eicar-Test-Signature` in both engines. Barnacle no longer enters the signed `Eicar-Signature` module.
+- With the complete feed, Barnacle enters the Windows imaging module. Stock replies `OK`. Barnacle's internal verdict is a miss.
+
+Barnacle also enters most modules for raw inputs twice per input, including the timeout input.
+Stock traces of the bytecode-only profile show the same two runs on binary data.
+Barnacle never enters the icon-group module. It needs a PE icon that matches a daily icon group.
+No stock trace covers the complete feed.
+
 ### Standard qpdf document qualification
 
 The [document profile](../src/daemon/engine/tests/feed_differential/documents.rs) adds 80 ordinary-document comparisons.

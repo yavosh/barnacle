@@ -303,3 +303,5 @@ fn signed_feed_profile_matrix() -> io::Result<()> {
 }
 
 mod bytecode_only;
+
+mod module_triggers;

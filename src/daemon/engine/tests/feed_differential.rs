@@ -102,7 +102,10 @@ fn reported(result: io::Result<ScanResult>) -> Outcome {
 }
 
 fn stock_outcome(socket: &Path, bytes: &[u8]) -> Outcome {
-    let reply = stock::stream_frame(bytes).and_then(|frame| stock::unix_request(socket, &frame));
+    stock_reply(stock::stream_frame(bytes).and_then(|frame| stock::unix_request(socket, &frame)))
+}
+
+fn stock_reply(reply: io::Result<String>) -> Outcome {
     match reply {
         Ok(reply) if reply == "stream: OK\0" => Outcome::Miss,
         Ok(reply) => {
