@@ -1,0 +1,655 @@
+{
+  "architecture": "arm64",
+  "config_template": "Foreground yes\nDatabaseDirectory {db}\nLocalSocket {root}/socket\nTemporaryDirectory {root}\nDisableCache yes\nSelfCheck 0\nDetectPUA no\nStreamMaxLength 25M\n",
+  "database_sha256": {
+    "bytecode.cvd": "6d4aa01f219e988060fc419f495d07f27e0cdf1a2cccc065971da922c76f7ffb",
+    "daily.cvd": "423f7774182bfbc82b50c7796c68a93f8b1817ef7ebbc88d7def444bc2c8f35b",
+    "main.cvd": "0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365"
+  },
+  "reference_package": "1.4.3+dfsg-1",
+  "scans": {
+    "clam-aspack.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 7680,
+      "sha256": "fa2901d4e97497165ce275bd8a9e94fe5266ea7a0795d96e0e439da0c7645c36",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam-fsg.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 6656,
+      "sha256": "13f8764444fb9a0ffc9bfe2120e1ad163779846b747163bf14b71519504cb9ae",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam-mew.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 1560,
+      "sha256": "bfe7eeb1939e8bc16f90cb5d921437056e0e456a00a8ea3b31bd9754f6c89885",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam-nsis.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 47437,
+      "sha256": "652847877739943f99273c1388c56c375cb6715b01c7135f7bab882a0be3f888",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam-pespin.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 16384,
+      "sha256": "1dba66766f99bbd55c28113775a54a9cc22d93735494be96237a4081be89e82b",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam-petite.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 4096,
+      "sha256": "f4091b710d78322370e849381cddedc878bbe580563d993f4195b2bcb1ffc5b8",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam-upack.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 1852,
+      "sha256": "80a03f1b06996e084f54e6218019e1f0e2c3e789c72a9264145c8e0602c84702",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam-upx.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 3072,
+      "sha256": "d1973ca87229f403ef214905c4a9c2f2a4cca73e1b5b0217eb3f7595e706e16f",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam-wwpack.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 4096,
+      "sha256": "f8a027d8f09a8943c32e0cdee35fe0d4ce77da174c7773cafde752397d4a75f4",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam-yc.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 6226,
+      "sha256": "4ebe56972199136a749eca73eb221272cabf725436d6b939b8c1182383c562a9",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.7z": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 362,
+      "sha256": "eb9075912c0ecd1ddc840922f87795061466314f403f20ea8bb9daf5d533c242",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.arj": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 393,
+      "sha256": "8fdcc534e30eb458ae180a32fc533b6d97635ba56ec8de5598e30be5396bba14",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.bin-be.cpio": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 1024,
+      "sha256": "b7a4701f8555156559f7957c4f395f88e1d1253a42578d96f5ebacf19528533c",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.bin-le.cpio": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 1024,
+      "sha256": "579b55e1dc10d79d232c43289658f206a946ee69131332b63ff2613dc117cea9",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.bz2.zip": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 462,
+      "sha256": "9a530bcae3f2a04fd0c4f4941ea12caf7ce6d4dc02fb19b29b457405da232df6",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.cab": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 621,
+      "sha256": "489ffd1f819cf09d742de715a20f4e0cc6b8d50bc837452b59f5b09304e961a5",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.chm": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 10950,
+      "sha256": "f22f10a9fa67f984589d85db753b83e1e3dd6780aa9f425d0fa27fd545d9bd7e",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.d64.zip": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 422,
+      "sha256": "2bac004b55ab73043e5b0f4af8a100d50f5d2586592ae17899232b287b643fe3",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.ea05.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 211738,
+      "sha256": "981564018dff1f07a4ce0afe4388a2804b5db94cfd22a9dd4d6047761041effc",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.ea06.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 257960,
+      "sha256": "04e2ca3b7f3f55736bd3cd56c7c6b9e4423fa9574870d3ae316552c118e32fe3",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 544,
+      "sha256": "71e7b604d18aefd839e51a39c88df8383bb4c071dc31f87f00a2b5df580d4495",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.exe.binhex": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 833,
+      "sha256": "1cf8e74b9f77c8a1cabf325670a9a01075713de50a2e0c5be9ff361d25f5f7f1",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.exe.bz2": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 348,
+      "sha256": "0376edde0203be9370ffcf52a15e0b19ad8ebc342f67c3c1743241d0ba230fd1",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.exe.html": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 782,
+      "sha256": "7629414b98069b77fa0022e545a28651e2fc8f96e3435dafd43ee9387b97ebcf",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.exe.mbox.base64": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 919,
+      "sha256": "0878e94280d2f5f02268c733f91bc3293f8a89b4ae65ed8dc606bb489e09a388",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.exe.mbox.uu": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 960,
+      "sha256": "a3c2e42cadd5cb0ea69b4fc47d4bf45040b66ade44c33cb288cb44ce6fe8b5f9",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.exe.rtf": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 20255,
+      "sha256": "bba4eab51c27a6ffbd86bf870048da1902cc7235a4de49cf30208906dac50f85",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.exe.szdd": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 308,
+      "sha256": "29a6a08fa2effe9ab4ee9fd7d7e72f13f621ad7d41fd980843e5005130c0fa8e",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.impl.zip": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 394,
+      "sha256": "3710fd5041dfae427b5d1827a79d4e4778f075301fd69bb66498ef387c6fa266",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.mail": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 1337,
+      "sha256": "e42bcd485cd1c3f145a465eacae2a8f6dffe69b2319f84d9bd7d97b670363338",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.newc.cpio": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 1024,
+      "sha256": "fbdea780c00804b6bc26dbbfc959f39f6899e50cb805844c20c2a2dce0ff1546",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.odc.cpio": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 1024,
+      "sha256": "6a8b1e791abc8a9423d085c83cef7870413b985c79390262bf2bcbae66215d18",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.ole.doc": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 16384,
+      "sha256": "5ecdc3d43a7632d400bf3c6fd9422f31d67467da0feca98f2f414f7dde803c39",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.pdf": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 7277,
+      "sha256": "c46d28b54a8efe5821125e9002c6de29f52f5ad736625637326e47ceb49a07e7",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.ppt": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 33793,
+      "sha256": "e9dcedfb1014b23fc7895db5eb8e0eb9613e3a28210faccb337c100615c48b1f",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.sis": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 596,
+      "sha256": "2e75399c9f6fa7741db9ccf506de2895b3a78a3d574fa776c65f533b717555b5",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.tar.gz": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 477,
+      "sha256": "2d7aeb4086f06669fefda4a84d17aa9d9eb7d2e2ee66471bc40a7e69458145bc",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.tnef": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 9738,
+      "sha256": "cd5b6e9c5e1c76f13eeb367d58ee2115e54be0215e9336764134c78b93044110",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam.zip": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 404,
+      "sha256": "50ba85a2ed7923a9ef81879a6ce5c95fb18ed71ed680569ffdbfac242a12de41",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam_IScab_ext.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 1748612,
+      "sha256": "12034f5b33659db235db83a18b4f5d972219a07aab633c6e23a6de8372205a0a",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam_IScab_int.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 1744032,
+      "sha256": "124d5f640891430e4f7fa9bbb95c46601f132d6cfb070924c85f81e221acbe9b",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam_ISmsi_ext.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 1215239,
+      "sha256": "d33908f09dfee2c0299618beb0b5b24fd40db0a8285f46841cbd2b42b179b58b",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam_ISmsi_int.exe": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 1184248,
+      "sha256": "f7531f276c9ce9558676a435d926c1234226215e4392c57143b589c470f7235f",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    },
+    "clam_cache_emax.tgz": {
+      "barnacle": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      },
+      "bytes": 3079,
+      "sha256": "f2b5fd5eaf1c4526ac39559964dc360d28de673599b8676f8718307cbb38ef89",
+      "stock": {
+        "reply": "stream: Clamav.Test.File-6 FOUND\u0000",
+        "signature": "Clamav.Test.File-6",
+        "verdict": "detected"
+      }
+    }
+  },
+  "schema": 1,
+  "score": {
+    "exact_reply_matches": 44,
+    "exact_signature_matches": 44,
+    "files": 44,
+    "verdict_pairs": {
+      "clean": {
+        "clean": 0,
+        "detected": 0,
+        "error": 0
+      },
+      "detected": {
+        "clean": 0,
+        "detected": 44,
+        "error": 0
+      },
+      "error": {
+        "clean": 0,
+        "detected": 0,
+        "error": 0
+      }
+    }
+  },
+  "version_replies": {
+    "barnacle": "ClamAV 1.4.3/28187/Wed Nov 18 06:28:39 2026\u0000",
+    "stock": "ClamAV 1.4.3/28187/Wed Nov 18 06:28:39 2026\u0000"
+  }
+}

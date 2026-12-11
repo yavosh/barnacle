@@ -607,8 +607,12 @@ Stock's x87 records use their own stack register IDs and preserve raw short disp
 Paired tests cover ordinary two-byte bit scans, register and immediate bit-index operations, canonical SETcc, XADD, and CMPXCHG records.
 These include register and memory operands, operand-size prefixes, and truncated instruction data.
 The stock SETNZ record uses the SETNO operation ID.
+Both Debian InstallShield CAB fixtures call through a 32-bit memory operand at file offset 49,694.
+The internal MSI reaches an SGDT instruction at offset 25,750 in a child.
+Paired tests check the full records, next offsets, and truncated operands for these encodings.
+Logical bytecode reads a zero PE entry point for objects without a DOS header.
 Unmodeled encodings return an explicit unsupported error.
-These include remaining x87 forms, indirect calls and jumps, and several two-byte groups.
+These include remaining x87 forms, far indirect calls, indirect jumps, and several two-byte groups.
 Programs that use first offsets currently require indexed pattern subsignatures.
 An ASCII-target bytecode rule forces a normalized file map for script scanning.
 An unmapped script scan matches normalized text. Its bytecode reads the owning file map.

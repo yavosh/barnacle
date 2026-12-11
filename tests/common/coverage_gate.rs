@@ -140,11 +140,19 @@ pub fn paired_scan(
         } else {
             "BytecodeUnsigned no\n"
         };
+        let mode = if options
+            .lines()
+            .any(|line| line.starts_with("BytecodeMode "))
+        {
+            ""
+        } else {
+            "BytecodeMode ForceInterpreter\n"
+        };
         fs::write(
             &config,
             format!(
                 "Foreground yes\nDisableCache yes\nSelfCheck 0\nDetectPUA no\n\
-                 {bytecode_default}{unsigned_default}BytecodeMode ForceInterpreter\n\
+                 {bytecode_default}{unsigned_default}{mode}\
                  DatabaseDirectory {}\nLocalSocket {}\nTemporaryDirectory {}\n{options}",
                 db.display(),
                 socket.display(),
@@ -159,7 +167,13 @@ pub fn paired_scan(
         );
         inputs
             .iter()
-            .map(|bytes| daemon::unix_request(&socket, &daemon::stream_frame(bytes)?))
+            .map(|bytes| {
+                daemon::unix_request_with_timeout(
+                    &socket,
+                    &daemon::stream_frame(bytes)?,
+                    std::time::Duration::from_secs(120),
+                )
+            })
             .collect()
     };
     let stock = run(Path::new("/usr/sbin/clamd"))?;

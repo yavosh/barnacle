@@ -66,3 +66,29 @@ Barnacle used revision `4cd8aa1`. Both daemons used daily database version 28187
 Stock ClamAV reported `Clamav.Test.File-6` for every fixture.
 Barnacle reported `Incomplete scan: unsupported detection coverage.` for every fixture.
 The [per-file results](clamav-testfiles-results.json) record the inputs and both replies.
+
+## Debian corpus parity
+
+The December 12 comparison used Debian arm64 clamd `1.4.3+dfsg-1` with verified main 63, daily 28187, and bytecode 339.
+The runner sent all 44 files over `INSTREAM` with caching disabled.
+Every input length, SHA-256, and stock reply matched the Stage 1 replay.
+
+| Candidate | Exact replies | Exact signatures |
+| --- | ---: | ---: |
+| Stage 1, `0d8eaea` | 29/44 | 29/44 |
+| Debian corpus parity | 44/44 | 44/44 |
+
+Both scanners returned `Clamav.Test.File-6` for every file. [Per-file results](clamav-testfiles-parity.json)
+
+| Changed fixtures | Stock behavior reproduced |
+| --- | --- |
+| MEW, Upack, Petite, PESpin, yC, WWPack, ASPack | Scan the rebuilt children. The yC child needs a second UPX pass. |
+| Three InstallShield installers | Decode the observed x86 instructions and scan the installer payloads in stock order. The external MSI also passes as a control. |
+| Imploded ZIP and Word document | Decode the ZIP member and traverse the Word Package stream. |
+| CHM and HTML | Account for tiny members and projections before scanning the later payload. |
+| Nested gzip and TAR | Record the recursion denial in the first branch and publish the immediate finding in the later sibling. |
+
+The PE comparison checks each rebuilt child against its stock size and SHA-256.
+The paired daemon test checks the Debian fixtures with both pinned daily generations. [PE child comparisons](../../tests/object_debian_packers.rs) · [Paired daemon tests](../../tests/coverage_gate_debian_corpus.rs)
+
+This result covers the pinned corpus and scan profile. Stock clamd remains authoritative for deployment.

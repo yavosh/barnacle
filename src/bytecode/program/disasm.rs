@@ -234,6 +234,17 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(usize, [u8; 64])> {
         0x0f => {
             let second = input.byte()?;
             match second {
+                0x01 => {
+                    let (extension, rm) = input.modrm(3, address16)?;
+                    if extension != 0 {
+                        return Err(Error::Unsupported);
+                    }
+                    if rm[0] != 4 {
+                        return Err(Error::Invalid);
+                    }
+                    args[0] = rm;
+                    167 // SGDT
+                }
                 0x40..=0x4f | 0xaf | 0xb6 | 0xb7 | 0xbc..=0xbf => {
                     let source_size = if matches!(second, 0xb6 | 0xb7 | 0xbe | 0xbf) {
                         second & 1
@@ -493,9 +504,10 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(usize, [u8; 64])> {
             let (extension, rm) = input.modrm(size, address16)?;
             args[0] = rm;
             match extension {
-                0 => 59, // INC
-                1 => 52, // DEC
-                2..=5 if opcode == 0xff => return Err(Error::Unsupported),
+                0 => 59,                   // INC
+                1 => 52,                   // DEC
+                2 if opcode == 0xff => 17, // CALL near
+                3..=5 if opcode == 0xff => return Err(Error::Unsupported),
                 6 if opcode == 0xff => 124, // PUSH
                 _ => return Err(Error::Invalid),
             }

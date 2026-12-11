@@ -408,6 +408,74 @@ pub(super) fn identity_for_scan<'a>(
     })
 }
 
+/// Qualify only a synchronous PE finding in a later member of the same TAR.
+pub(super) fn permits_tar_sibling(
+    identity: Option<&QualificationIdentity>,
+    result: &TraversalResult,
+) -> bool {
+    if !matches!(result.verdict, Verdict::Found(_))
+        || result.deferred_finding
+        || result.handler_omission
+        || result.skipped_object
+        || result.root_type != Some("CL_TYPE_GZ")
+        || result.encountered_types != ["CL_TYPE_GZ", "CL_TYPE_POSIX_TAR", "CL_TYPE_MSEXE"]
+        || !result.stage_evidence.receipts_accounted()
+    {
+        return false;
+    }
+    let count = |kind, stage, outcome| {
+        result
+            .stage_evidence
+            .count(StageScope::Object(kind), stage, outcome)
+    };
+    if count(
+        "CL_TYPE_GZ",
+        Stage::GzipRecursionDenial,
+        StageOutcome::Unrecognized,
+    ) != 1
+        || count(
+            "CL_TYPE_POSIX_TAR",
+            Stage::TarSiblingFinding,
+            StageOutcome::Stopped,
+        ) != 1
+        || count(
+            "CL_TYPE_MSEXE",
+            Stage::RawSignatureEvaluation,
+            StageOutcome::Stopped,
+        ) != 1
+        || result
+            .stage_evidence
+            .entries()
+            .any(|entry| entry.outcome == StageOutcome::Incomplete)
+    {
+        return false;
+    }
+    let Some(identity) = identity else {
+        return false;
+    };
+    let config = Config {
+        disable_cache: true,
+        stream_max_length: 25 << 20,
+        ..Config::default()
+    };
+    if identity.requested != RequestedProfile::capture(&config, PuaPolicy::Disabled) {
+        return false;
+    }
+    let [daily, second, third] = identity.archive_provenance.as_slice() else {
+        return false;
+    };
+    const MAIN: &str = "main.cvd version=63 flevel=90 sha256=0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365";
+    const BYTECODE: &str = "bytecode.cvd version=339 flevel=90 sha256=6d4aa01f219e988060fc419f495d07f27e0cdf1a2cccc065971da922c76f7ffb";
+    matches!(
+        (second.as_str(), third.as_str()),
+        (MAIN, BYTECODE) | (BYTECODE, MAIN)
+    ) && matches!(
+        daily.as_str(),
+        "daily.cvd version=28187 flevel=90 sha256=423f7774182bfbc82b50c7796c68a93f8b1817ef7ebbc88d7def444bc2c8f35b"
+            | "daily.cld version=28197 flevel=90 sha256=616426628a8d10596e32fd3a392a1b70b8e5923fd3848636f221269664bb1084"
+    )
+}
+
 pub(super) fn permits_clean(
     identity: Option<&QualificationIdentity>,
     scratch_root: &Path,

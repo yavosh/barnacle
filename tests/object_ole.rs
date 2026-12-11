@@ -43,6 +43,19 @@ fn word_document() -> Vec<u8> {
     fib
 }
 
+fn word_2003_document() -> Vec<u8> {
+    let mut fib = vec![0; 0x5c0];
+    fib[..4].copy_from_slice(&[0xec, 0xa5, 0xc1, 0]);
+    fib[0x20] = 14;
+    fib[0x3e] = 22;
+    fib[0x98] = 0xa4;
+    fib[0x5ba..0x5be].copy_from_slice(&[2, 0, 0x0c, 1]);
+    // These modern table fields alias a legacy WordBasic offset beyond the stream.
+    fib[0x11a] = 1;
+    fib[0x11c] = 1;
+    fib
+}
+
 fn powerpoint() -> Vec<u8> {
     let text: Vec<u8> = "Sample notes"
         .encode_utf16()
@@ -174,6 +187,14 @@ fn compare(exe: &Path, stock: bool) -> io::Result<()> {
             Some("Second"),
         ),
         ("nested package", embedded, Some("Second")),
+        (
+            "Word 2003 nested Package",
+            cfb(&[
+                ("WordDocument", &word_2003_document()),
+                ("ObjectPool/A/\x01Ole10Native", &native),
+            ])?,
+            Some("Second"),
+        ),
         ("inert Word stream", anchored, Some("First")),
         (
             "Word FIB with zero macro length",
@@ -222,6 +243,52 @@ fn compare(exe: &Path, stock: bool) -> io::Result<()> {
         };
     for (label, bytes, expect) in &cases {
         check(&socket, label, bytes, *expect)?;
+    }
+    if !stock {
+        for (label, at, value) in [
+            ("encrypted Word", 11, 1),
+            ("obfuscated Word", 11, 128),
+            ("legacy WordBasic macro length", 2, 0x65),
+            ("readable legacy macro offset", 0x11a, 0),
+            ("bad Word offset table", 0x98, 1),
+            ("bad Word extension count", 0x5ba, 1),
+            ("bad Word version", 0x5bc, 0),
+        ] {
+            let mut fib = word_2003_document();
+            fib[at] = value;
+            let file = cfb(&[
+                ("WordDocument", &fib),
+                ("ObjectPool/A/\x01Ole10Native", &native),
+            ])?;
+            check(&socket, label, &file, None)?;
+        }
+        let fib = word_2003_document();
+        for (label, file) in [
+            (
+                "truncated modern FIB",
+                cfb(&[
+                    ("WordDocument", &fib[..12]),
+                    ("ObjectPool/A/\x01Ole10Native", &native),
+                ])?,
+            ),
+            (
+                "truncated Word extension",
+                cfb(&[
+                    ("WordDocument", &fib[..fib.len() - 1]),
+                    ("ObjectPool/A/\x01Ole10Native", &native),
+                ])?,
+            ),
+            (
+                "Word with VBA child",
+                cfb(&[
+                    ("WordDocument", &fib),
+                    ("Macros/VBA/dir", muted),
+                    ("ObjectPool/A/\x01Ole10Native", &native),
+                ])?,
+            ),
+        ] {
+            check(&socket, label, &file, None)?;
+        }
     }
     drop(service);
     for (id, options, sample, expected) in [

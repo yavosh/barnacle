@@ -62,6 +62,86 @@ fn ishield(entries: &[(&[u8], &[u8])]) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[test]
+fn tiny_ishield_member_before_a_finding() -> io::Result<()> {
+    use barnacle::objects::{
+        Options, ScanRules, Stage, StageOutcome, StageScope, Verdict, scan_with_file_magic_result,
+    };
+
+    let payload = FIRST.repeat(256);
+    let resource = ishield(&[(b"empty", b""), (b"short", b"12345"), (b"note", &payload)])?;
+    let temp = tempfile::tempdir()?;
+    let observe = |resource: &[u8], options: &Options| {
+        scan_with_file_magic_result(
+            &pe_overlay(resource),
+            options,
+            temp.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: None,
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |object, _| {
+                Ok(if object.bytes == payload {
+                    Verdict::Found("First".into())
+                } else {
+                    Verdict::Miss
+                })
+            },
+            || Ok(()),
+        )
+    };
+    let exact = (pe_overlay(&resource).len() + payload.len()) as u64;
+    let options = Options {
+        max_scan_size: exact,
+        ..Options::default()
+    };
+    let result = observe(&resource, &options)?;
+    assert_eq!(
+        result.stage_evidence.count(
+            StageScope::Object("CL_TYPE_ISHIELD_MSI"),
+            Stage::InstallShieldMemberMinimumSize,
+            StageOutcome::Unrecognized
+        ),
+        2
+    );
+    assert_eq!(result.verdict, Verdict::Found("First".into()));
+    assert!(!result.skipped_object);
+    assert!(!result.limit_reached);
+    let short = observe(
+        &resource,
+        &Options {
+            max_scan_size: exact - 1,
+            ..options
+        },
+    )?;
+    assert!(short.limit_reached);
+    assert_ne!(short.verdict, result.verdict);
+    let mut truncated = resource;
+    // Remove the last checksum byte from the first stream, preserving the next record.
+    let length_offset = 46 + 268;
+    let packed = u64::from_le_bytes(
+        truncated[length_offset..length_offset + 8]
+            .try_into()
+            .unwrap(),
+    );
+    truncated[length_offset..length_offset + 8].copy_from_slice(&(packed - 1).to_le_bytes());
+    truncated.remove(46 + 312 + packed as usize - 1);
+    assert_eq!(
+        observe(&truncated, &Options::default())?.verdict,
+        Verdict::Incomplete
+    );
+    Ok(())
+}
+
 fn legacy_shield(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
     let mut data = Vec::new();
     for &(name, bytes) in entries {
@@ -83,6 +163,32 @@ fn legacy_shield(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
     last[20..24].copy_from_slice(&1024u32.to_le_bytes());
     image.extend(data);
     image
+}
+
+fn legacy_cabinet() -> io::Result<Vec<u8>> {
+    let mut cabinet = vec![0; 4];
+    for part in FIRST.chunks(16) {
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(part)?;
+        let compressed = encoder.finish()?;
+        cabinet.extend((compressed.len() as u16).to_le_bytes());
+        cabinet.extend(compressed);
+    }
+    let mut header = vec![0; 20 + 80 + 87];
+    header[..4].copy_from_slice(b"ISc(");
+    header[12..16].copy_from_slice(&20u32.to_le_bytes());
+    header[32..36].copy_from_slice(&80u32.to_le_bytes());
+    header[60..64].copy_from_slice(&1u32.to_le_bytes());
+    let file = &mut header[100..];
+    file[..2].copy_from_slice(&4u16.to_le_bytes());
+    file[2..10].copy_from_slice(&(FIRST.len() as u64).to_le_bytes());
+    file[10..18].copy_from_slice(&((cabinet.len() - 4) as u64).to_le_bytes());
+    file[18..26].copy_from_slice(&4u64.to_le_bytes());
+    file[85..87].copy_from_slice(&2u16.to_le_bytes());
+    Ok(legacy_shield(&[
+        (b"data2.cab", &cabinet),
+        (b"data1.hdr", &header),
+    ]))
 }
 
 fn compare(exe: &Path) -> io::Result<()> {
@@ -163,6 +269,7 @@ fn compare(exe: &Path) -> io::Result<()> {
         ("NSIS outer hash", with_hash, "Outer"),
         ("InstallShield", shield.clone(), "First"),
         ("legacy InstallShield", legacy.clone(), "First"),
+        ("legacy split cabinet", legacy_cabinet()?, "First"),
         (
             "one-section legacy carrier",
             pe_overlay(&legacy[1536..]),

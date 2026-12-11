@@ -296,7 +296,7 @@ fn zip_member_receipts_distinguish_admission_outcomes() -> io::Result<()> {
         (b"notes", StageOutcome::Unrecognized, None),
         (b"", StageOutcome::Unrecognized, None),
     ];
-    for (method, descriptor) in [0, 8, 9, 12]
+    for (method, descriptor) in [0, 6, 8, 9, 12]
         .into_iter()
         .flat_map(|method| [(method, false), (method, true)])
     {
@@ -334,7 +334,7 @@ fn zip_member_receipts_distinguish_admission_outcomes() -> io::Result<()> {
             assert_eq!(evidence.limit_reached, limit.is_some(), "{context}");
             assert_eq!(
                 evidence.skipped_object,
-                matches!(method, 8 | 12) && outcome == StageOutcome::Unrecognized,
+                matches!(method, 6 | 8 | 12) && outcome == StageOutcome::Unrecognized,
                 "{context}"
             );
             assert!(evidence.stage_evidence.receipts_accounted(), "{context}");
@@ -1167,6 +1167,82 @@ fn raw_zip_descriptor_receipts_distinguish_metadata_and_admission() -> io::Resul
             .map(|entry| (entry.outcome, entry.count))
             .collect();
         assert_eq!(notes, headers.as_slice(), "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn disabled_zip_parser_skips_imploded_members() -> io::Result<()> {
+    let note: &[u8] = b"library catalogue entry";
+    let archive = zip::zip_with_method(&[("notes", note)], 6, false, false)?;
+    let options = Options {
+        scan_zip: false,
+        ..Options::default()
+    };
+    let result = observe(&archive, &options, |obj| {
+        assert_ne!(obj.bytes, note);
+        Verdict::Miss
+    })?;
+    assert_eq!(result.verdict, Verdict::Miss);
+    Ok(())
+}
+
+#[test]
+fn pe_classification_without_a_dos_header_leaves_later_members_eligible() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("package.ftm");
+    std::fs::write(
+        &path,
+        "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n1:*:50454d41524b:PE marker:CL_TYPE_ANY:CL_TYPE_MSEXE\n",
+    )?;
+    let magic = FileMagic::load(&[&path], crate::PINNED_FLEVEL)?;
+    let note: &[u8] = b"second envelope";
+    for (first, verdict) in [
+        (b"prefix PEMARK".as_slice(), Verdict::Found("Later".into())),
+        (b"MZ truncated PEMARK", Verdict::Incomplete),
+        (b"ZM truncated PEMARK", Verdict::Incomplete),
+    ] {
+        let zip = zip::zip(&[("a", first), ("b", note)], true, false, false)?;
+        let result = observe_with_matchers(&zip, &Options::default(), None, Some(&magic), |obj| {
+            if obj.bytes == note {
+                Verdict::Found("Later".into())
+            } else {
+                Verdict::Miss
+            }
+        })?;
+        assert_eq!(result.verdict, verdict, "{first:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn embedded_zip_filename_outside_map_leaves_later_candidates_eligible() -> io::Result<()> {
+    let payload = b"quarterly records for the library";
+    let good = zip::zip(&[("note.txt", payload)], false, false, false)?;
+    let mut carrier = vec![b' '; 2048];
+    let mut header = [0; 30];
+    header[..4].copy_from_slice(b"PK\x03\x04");
+    for length in [good.len() as u16, u16::MAX] {
+        header[26..28].copy_from_slice(&length.to_le_bytes());
+        carrier.truncate(2048);
+        carrier.extend(header);
+        carrier.extend(&good);
+        let result = observe(&carrier, &Options::default(), |object| {
+            if object.bytes == payload {
+                Verdict::Found("Later".into())
+            } else {
+                Verdict::Miss
+            }
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("Later".into()));
+        assert_eq!(
+            result.stage_evidence.count(
+                StageScope::Object("CL_TYPE_ZIP"),
+                Stage::ZipLocalHeader,
+                StageOutcome::Unrecognized
+            ),
+            1
+        );
     }
     Ok(())
 }
@@ -2332,6 +2408,7 @@ fn receipts_attribute_direct_archive_map_and_children_separately() -> io::Result
         skipped_object: false,
         handler_omission: false,
         first_limit: None,
+        gzip_recursion_only: false,
         deferred_heuristic: None,
         last_handler_hash: [0; 16],
         pdf_hooks: None,

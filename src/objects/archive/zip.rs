@@ -7,6 +7,8 @@ use std::io::{self, Cursor, Read, Write};
 #[cfg(test)]
 mod codec_tests;
 
+mod implode;
+
 const LOCAL: &[u8; 4] = b"PK\x03\x04";
 const CENTRAL: &[u8; 4] = b"PK\x01\x02";
 const END: &[u8; 4] = b"PK\x05\x06";
@@ -35,8 +37,12 @@ struct CentralRecord {
 }
 
 fn plain_member_flags(flags: u16, method: u16) -> bool {
-    // ZIP APPNOTE 4.4.4 permits bits 1 and 2 as options for DEFLATE and Deflate64.
-    let compression_options = if matches!(method, 8 | 9) { 0x0006 } else { 0 };
+    // ZIP APPNOTE 4.4.4 permits bits 1 and 2 as options for Implode, DEFLATE, and Deflate64.
+    let compression_options = if matches!(method, 6 | 8 | 9) {
+        0x0006
+    } else {
+        0
+    };
     flags & !(8 | 0x0800 | compression_options) == 0 // Descriptor and UTF-8.
 }
 
@@ -211,6 +217,20 @@ impl<'a> Entry<'a> {
                     *complete_size = self.verified_stored_size(len, sink)?;
                 }
                 Ok(Handling::Complete)
+            }
+            6 => {
+                let Some(reader) =
+                    implode::Implode::new(self.compressed, self.flags, self.expanded_len)
+                else {
+                    return Ok(Handling::Incomplete);
+                };
+                self.scan(
+                    ZipOutput::new(reader, max_file_size),
+                    implode::Implode::total_in,
+                    sink,
+                    track_unpack,
+                    complete_size,
+                )
             }
             8 => self.scan(
                 ZipOutput::new(DeflateDecoder::new(self.compressed), max_file_size),
@@ -797,6 +817,14 @@ pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::
     // Stock bounds the suffix before reading its header or checking metadata.
     if u32::try_from(bytes.len()).is_err() {
         sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Incomplete);
+        return Ok(Handling::Complete);
+    }
+    if let Some((head, rest)) = bytes.split_at_checked(30)
+        && head.starts_with(LOCAL)
+        && rest.len() <= usize::from(u16_at(head, 26))
+    {
+        // Stock leaves before matching metadata when the filename reaches or exceeds EOF.
+        sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Unrecognized);
         return Ok(Handling::Complete);
     }
     if sink.has_zip_metadata()

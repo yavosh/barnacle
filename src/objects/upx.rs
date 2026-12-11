@@ -19,7 +19,7 @@ const FALLBACK_STREAM_START: u32 = 0x15;
 const CHECK_BLOCK: usize = 64 * 1024;
 
 // Stock writes this DOS header and stub before the original PE header.
-const DOS_HEADER: &[u8; 0xd0] = b"\
+pub(super) const DOS_HEADER: &[u8; 0xd0] = b"\
     MZ\x90\0\x02\0\0\0\x04\0\x0f\0\xff\xff\0\0\xb0\0\0\0\0\0\0\0@\0\x1a\0\0\0\0\0\
     \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\xd0\0\0\0\
     \x0e\x1f\xb4\x09\xba\x0d\0\xcd\x21\xb4\x4c\xcd\x21\
@@ -130,7 +130,23 @@ impl<'a> Packed<'a> {
             return None;
         }
         // The stub starts with pushad, mov esi, stream and lea edi, [esi + disp].
-        let code = upx1.raw_bytes(bytes, entry.checked_sub(upx1.rva)?, 12)?;
+        let stub = if entry == 0 {
+            // yC clears the entry RVA. Stock tries NRV2B at the start of UPX1.
+            // Verify the UPX 3.01 loader at the aligned end of the declared stream.
+            let offset = upx1.raw as usize;
+            let pack = bytes.get(offset.checked_sub(PACK_HEADER_SIZE)?..offset)?;
+            let label = offset.checked_sub(PACK_HEADER_SIZE + VERSION_LABEL_SIZE)?;
+            if bytes.get(label..label + VERSION_LABEL_SIZE)? != b"3.01\0"
+                || !pack.starts_with(PACK_HEADER)
+                || pack.get(6)? != &2
+            {
+                return None;
+            }
+            le32(pack, 20)?.checked_next_multiple_of(16)?
+        } else {
+            entry.checked_sub(upx1.rva)?
+        };
+        let code = upx1.raw_bytes(bytes, stub, 12)?;
         let esi = le32(code, 2)?;
         if code[..2] != [0x60, 0xbe]
             || code[6..8] != [0x8d, 0xbe]

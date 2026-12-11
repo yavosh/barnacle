@@ -17,8 +17,16 @@ pub fn exchange(mut stream: impl Read + Write, bytes: &[u8]) -> io::Result<Strin
 }
 
 pub fn unix_request(socket: &Path, bytes: &[u8]) -> io::Result<String> {
+    unix_request_with_timeout(socket, bytes, Duration::from_secs(10))
+}
+
+pub fn unix_request_with_timeout(
+    socket: &Path,
+    bytes: &[u8],
+    timeout: Duration,
+) -> io::Result<String> {
     let connection = UnixStream::connect(socket)?;
-    connection.set_read_timeout(Some(Duration::from_secs(10)))?;
+    connection.set_read_timeout(Some(timeout))?;
     connection.set_write_timeout(Some(Duration::from_secs(10)))?;
     exchange(connection, bytes)
 }

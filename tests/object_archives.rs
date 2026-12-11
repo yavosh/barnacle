@@ -448,6 +448,10 @@ fn compare(exe: &Path) -> io::Result<()> {
         ("truncated gzip trailer", short_gzip),
         ("stored ZIP", zip::zip(&entries, false, false, false)?),
         (
+            "imploded ZIP with competing children",
+            zip::zip_with_method(&entries, 6, false, false)?,
+        ),
+        (
             "bzip2 ZIP",
             zip::zip_with_method(&entries, 12, true, false)?,
         ),
@@ -685,5 +689,70 @@ fn stock_xz_dictionary_limit() -> io::Result<()> {
         unix_request(&socket, &receipt)?,
         "stream: Archive.Receipt.UNOFFICIAL FOUND\0"
     );
+    Ok(())
+}
+
+#[test]
+fn chm_accounts_for_a_complete_minimum_size_member() -> io::Result<()> {
+    use barnacle::objects::{
+        Options, ScanRules, Stage, StageOutcome, StageScope, Verdict, scan_with_file_magic_result,
+    };
+    let temp = tempfile::tempdir()?;
+    for compressed in [false, true] {
+        let file = chm::chm(b"small", FIRST, compressed);
+        let run = |options: &Options| {
+            scan_with_file_magic_result(
+                &file,
+                options,
+                temp.path(),
+                ScanRules {
+                    early_raw: false,
+                    pdf_hooks: None,
+                    pe_hooks: None,
+                    section_hashes: None,
+                    import_hashes: None,
+                    certificates: None,
+                    metadata: None,
+                    phishing: None,
+                    allowlist: None,
+                    root_hashes: None,
+                },
+                None,
+                |obj, _| {
+                    Ok(if obj.bytes == FIRST {
+                        assert_eq!(obj.layer.name.as_deref(), Some(b"/second".as_slice()));
+                        Verdict::Found("Later".into())
+                    } else {
+                        Verdict::Miss
+                    })
+                },
+                || Ok(()),
+            )
+        };
+        let result = run(&Options::default())?;
+        assert_eq!(result.verdict, Verdict::Found("Later".into()));
+        assert!(!result.skipped_object);
+        assert_eq!(
+            result.stage_evidence.count(
+                StageScope::Object("CL_TYPE_MSCHM"),
+                Stage::ChmMemberMinimumSize,
+                StageOutcome::Unrecognized
+            ),
+            1
+        );
+        let short = run(&Options {
+            max_scan_size: file.len() as u64 + 4,
+            ..Options::default()
+        })?;
+        assert!(short.limit_reached || short.handler_omission);
+        assert_eq!(
+            short.stage_evidence.count(
+                StageScope::Object("CL_TYPE_MSCHM"),
+                Stage::ChmMemberMinimumSize,
+                StageOutcome::Unrecognized
+            ),
+            0
+        );
+    }
     Ok(())
 }

@@ -12,6 +12,57 @@ pub(super) fn is_workbook(entry: &Stream) -> bool {
     entry.name.eq_ignore_ascii_case("book") || entry.name.eq_ignore_ascii_case("workbook")
 }
 
+fn word_kind(mut data: Input<'_>) -> io::Result<Kind> {
+    let mut header = [0; 0x120];
+    let size = data.len().min(header.len() as u64) as usize;
+    data.read_exact(&mut header[..size])?;
+    let field = |at| u16::from_le_bytes([header[at], header[at + 1]]);
+    let modern = header[..4] == [0xec, 0xa5, 0xc1, 0];
+    if modern && (size < header.len() || field(10) & 0x8100 != 0) {
+        return Ok(Kind::Unsupported); // Truncated, encrypted, or obfuscated.
+    }
+    if size < header.len() || header[0x11c..] == [0; 4] {
+        return Ok(Kind::Ordinary);
+    }
+    // Word 6 stores its WordBasic length at 0x11c. In Word 97 and later,
+    // the same bytes are inside FibRgFcLcb. Validate the FIB before taking that path.
+    if !modern || field(0x20) != 14 || field(0x3e) != 22 {
+        return Ok(Kind::Unsupported);
+    }
+    // Stock also probes the legacy offset in modern documents. Keep a readable
+    // macro candidate incomplete until that parser is supported.
+    let macro_offset = u32::from_le_bytes(header[0x118..0x11c].try_into().unwrap());
+    if u64::from(macro_offset) < data.len() {
+        return Ok(Kind::Unsupported);
+    }
+    let pairs = field(0x98);
+    let (version, words) = match pairs {
+        0x5d => (0xc1, 0),
+        0x6c => (0xd9, 2),
+        0x88 => (0x101, 2),
+        0xa4 => (0x10c, 2),
+        0xb7 => (0x112, 5),
+        _ => return Ok(Kind::Unsupported),
+    };
+    let tail = 0x9a + 8 * u64::from(pairs);
+    if tail + 2 + 2 * u64::from(words) > data.len() {
+        return Ok(Kind::Unsupported);
+    }
+    data.seek(SeekFrom::Start(tail))?;
+    let mut word = [0; 2];
+    data.read_exact(&mut word)?;
+    if u16::from_le_bytes(word) != words {
+        return Ok(Kind::Unsupported);
+    }
+    if words != 0 {
+        data.read_exact(&mut word)?;
+        if u16::from_le_bytes(word) != version {
+            return Ok(Kind::Unsupported);
+        }
+    }
+    Ok(Kind::Ordinary)
+}
+
 pub(super) fn kind(
     doc: &mut Document,
     directory: &Inventory,
@@ -32,19 +83,7 @@ pub(super) fn kind(
         return survey.map(|(kind, _)| kind);
     }
     if entry.name.eq_ignore_ascii_case("worddocument") {
-        let mut data = Input::open(doc, directory, entry)?;
-        // The WordBasic macro region length in the file information block is zero for ordinary text.
-        if data.len() < 0x120 {
-            return Ok(Kind::Ordinary);
-        }
-        data.seek(SeekFrom::Start(0x11c))?;
-        let mut len = [0; 4];
-        data.read_exact(&mut len)?;
-        return Ok(if u32::from_le_bytes(len) == 0 {
-            Kind::Ordinary
-        } else {
-            Kind::Unsupported
-        });
+        return word_kind(Input::open(doc, directory, entry)?);
     }
     Ok(Kind::Ordinary)
 }
