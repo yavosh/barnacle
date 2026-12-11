@@ -14,9 +14,8 @@ const ALIGNMENT: u32 = 0x1000;
 const FILE_ALIGNMENT: u32 = 0x200;
 // Stock writes the first section at offset 0x1000 and each later section right after it.
 const FIRST_SECTION: usize = 0x1000;
-// Stock's fallback path decoded only streams that start 0x15 bytes into UPX1.
-// Other offsets are unverified.
-const STREAM_START: u32 = 0x15;
+// Stock's fallback path decoded newer releases at this offset within UPX1.
+const FALLBACK_STREAM_START: u32 = 0x15;
 const CHECK_BLOCK: usize = 64 * 1024;
 
 // Stock writes this DOS header and stub before the original PE header.
@@ -93,7 +92,7 @@ impl Section {
 
 struct Packed<'a> {
     method: Method,
-    start: u32,
+    stream_at_expected_offset: bool,
     stream: &'a [u8],
     // The stream and the rest of the file. Stock reads the rest of UPX1.
     // A longer input only lets more decoders reach an end marker.
@@ -146,7 +145,7 @@ impl<'a> Packed<'a> {
         let version = bytes.get(
             offset.checked_sub(PACK_HEADER_SIZE + VERSION_LABEL_SIZE)?..offset - PACK_HEADER_SIZE,
         )?;
-        if !pack.starts_with(PACK_HEADER) || !matches!(version, b"3.96\0" | b"4.24\0" | b"5.31\0") {
+        if !pack.starts_with(PACK_HEADER) {
             return None;
         }
         let method = match pack[6] {
@@ -155,9 +154,14 @@ impl<'a> Packed<'a> {
             8 => Method::Nrv2e,
             _ => return None,
         };
+        let stream_at_expected_offset = match (version, method, start) {
+            (b"3.01\0", Method::Nrv2b, 0) => true,
+            (b"3.96\0" | b"4.24\0" | b"5.31\0", _, _) => start == FALLBACK_STREAM_START,
+            _ => return None,
+        };
         Some(Self {
             method,
-            start,
+            stream_at_expected_offset,
             stream: upx1.raw_bytes(bytes, start, le32(pack, 20)?)?,
             rest: bytes.get(offset..)?,
             unpacked: le32(pack, 16)? as usize,
@@ -174,7 +178,7 @@ impl<'a> Packed<'a> {
         check: &mut dyn FnMut() -> io::Result<()>,
     ) -> io::Result<Option<Vec<u8>>> {
         if self.rva != FIRST_SECTION
-            || self.start != STREAM_START
+            || !self.stream_at_expected_offset
             || self.unpacked as u64 > self.buffer
         {
             return Ok(None);
