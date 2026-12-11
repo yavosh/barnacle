@@ -1,4 +1,6 @@
 //! Capture and compare local ClamD protocol replies and unmodified clamdscan results.
+#[path = "compat_oracle/corpus.rs"]
+mod corpus;
 #[path = "compat_oracle/daemon.rs"]
 mod daemon;
 #[path = "compat_oracle/fixtures.rs"]
@@ -371,8 +373,13 @@ fn main() -> io::Result<()> {
         [op, expected, observed] if op == "compare" => {
             compare(&load(Path::new(expected))?, &load(Path::new(observed))?)
         }
+        [op, db, exe, input] if op == "corpus" => {
+            let report = corpus::capture(Path::new(db), Path::new(exe), Path::new(input))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
         _ => Err(io::Error::other(
-            "usage: compat_oracle record|record-stage1 OFFICIAL_DB | check|check-partial OFFICIAL_DB DAEMON REFERENCE.json | compare REFERENCE.json OBSERVED.json",
+            "usage: compat_oracle record|record-stage1 OFFICIAL_DB | check|check-partial OFFICIAL_DB DAEMON REFERENCE.json | compare REFERENCE.json OBSERVED.json | corpus OFFICIAL_DB BARNACLE_EXE CORPUS_DIR",
         )),
     }
 }
