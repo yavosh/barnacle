@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 const STREAM_MAX_BYTES: u64 = 25 * 1024 * 1024;
@@ -23,7 +24,7 @@ pub fn capture(source: &Path, barnacle: &Path, input: &Path) -> io::Result<Value
         REVISION,
     )?;
 
-    let temporary = tempfile::tempdir_in("/tmp")?;
+    let temporary = private_workspace()?;
     let root = temporary.path();
     let corpus = snapshot_corpus(input, &root.join("fixtures"))?;
     let db = root.join("db");
@@ -52,6 +53,12 @@ pub fn capture(source: &Path, barnacle: &Path, input: &Path) -> io::Result<Value
         "score": score(corpus.len(), stock.iter().map(|(name, result)| (result, &barnacle[name]))),
         "scans": scans,
     }))
+}
+
+fn private_workspace() -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
 }
 
 fn snapshot_corpus(input: &Path, destination: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
@@ -185,6 +192,14 @@ fn score<'a>(files: usize, outcomes: impl Iterator<Item = (&'a Value, &'a Value)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_disallows_group_and_other_access() -> io::Result<()> {
+        let workspace = private_workspace()?;
+        let mode = fs::metadata(workspace.path())?.permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+        Ok(())
+    }
 
     #[test]
     fn score_keeps_incomplete_scans_and_wrong_signatures_distinct() {

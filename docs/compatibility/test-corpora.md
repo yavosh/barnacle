@@ -12,14 +12,14 @@
 ## Fetch the pinned Debian corpus
 
 Use an isolated Debian 13 arm64 guest or container. Fetch and extract the package to a new directory outside the checkout.
-The package contains 44 input files. Debian ships the RAR fixtures in a separate package. [Package checksum](https://packages.debian.org/trixie/all/clamav-testfiles/download)
+The package contains 44 input files. Debian ships the RAR fixtures in a separate package. [Debian package page](https://packages.debian.org/trixie/clamav-testfiles) · [Debian Snapshot record](https://snapshot.debian.org/mr/binary/clamav-testfiles/1.4.6%2Bdfsg-1~deb13u1/binfiles)
 
 ```sh
 corpus_root=$(mktemp -d)
 package=clamav-testfiles_1.4.6+dfsg-1~deb13u1_all.deb
 checksum=291ff1eca46ce306b7bed18826ee172428796ec4fc04758f37e4e69aed20722b
 curl --fail --location --output "$corpus_root/$package" \
-  "https://deb.debian.org/debian/pool/main/c/clamav/$package" &&
+  https://snapshot.debian.org/file/3601a4c5ce3660f9c7742ea842b45b00eed0f587 &&
   printf '%s  %s\n' "$checksum" "$corpus_root/$package" | sha256sum --check &&
   dpkg-deb --extract "$corpus_root/$package" "$corpus_root"
 ```
