@@ -130,7 +130,7 @@ fn text_field<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(value)
 }
 
-fn record(bytes: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+fn record(bytes: &[u8]) -> Option<(&[u8], &[u8], usize)> {
     let mut tail = bytes;
     let name = text_field(&mut tail)?;
     text_field(&mut tail)?;
@@ -143,8 +143,7 @@ fn record(bytes: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     if name.is_empty() || length >= tail.len() {
         return None;
     }
-    let (data, next) = tail.split_at(length);
-    Some((name, data, next))
+    Some((name, tail, length))
 }
 
 fn cabinet_number(name: &[u8]) -> Option<u16> {
@@ -169,12 +168,13 @@ pub(in crate::objects) fn legacy(
     let mut cabinets = Vec::new();
     let mut numbers = std::collections::HashMap::new();
     let mut found = false;
-    while let Some((name, data, next)) = record(bytes) {
+    while let Some((name, payload, length)) = record(bytes) {
+        let (data, next) = payload.split_at(length);
         sink.check()?;
         found = true;
         bytes = next;
         if name.eq_ignore_ascii_case(b"data1.hdr") && header.is_none() {
-            header = Some(data);
+            header = Some((data, payload));
         } else if let Some(number) = cabinet_number(name)
             && let std::collections::hash_map::Entry::Vacant(slot) = numbers.entry(number)
         {
@@ -187,13 +187,16 @@ pub(in crate::objects) fn legacy(
     if !found {
         return Ok(Handling::Unrecognized);
     }
-    if let Some(header) = header.filter(|h| h.starts_with(b"ISc("))
+    if let Some((_, map)) = header.filter(|(data, _)| data.starts_with(b"ISc("))
         && !cabinets.is_empty()
     {
-        return cabinet::scan(header, &cabinets, &numbers, sink);
+        let status = cabinet::scan(map, &cabinets, &numbers, sink)?;
+        if status != Handling::Unrecognized {
+            return Ok(status);
+        }
     }
-    for data in header.into_iter().chain(cabinets) {
-        if sink.child_bytes(data, None)? {
+    for data in header.map(|(data, _)| data).into_iter().chain(cabinets) {
+        if !data.is_empty() && sink.child_bytes(data, None)? {
             return Ok(Handling::Stopped);
         }
     }

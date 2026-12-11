@@ -72,6 +72,7 @@ The [per-file results](clamav-testfiles-results.json) record the inputs and both
 The December 12 comparison used Debian arm64 clamd `1.4.3+dfsg-1` with verified main 63, daily 28187, and bytecode 339.
 The runner sent all 44 files over `INSTREAM` with caching disabled.
 Every input length, SHA-256, and stock reply matched the Stage 1 replay.
+The updated Stage 1 revision `62257e1` reproduced the complete baseline report from `0d8eaea`.
 
 | Candidate | Exact replies | Exact signatures |
 | --- | ---: | ---: |
