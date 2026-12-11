@@ -10,10 +10,12 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 
 const NOTE: &[u8] = b"stationery delivery confirmed on Friday";
+const SCHEDULE: &[u8] = b"the next staff meeting begins at two";
 const UNRELATED: &[u8] = b"the office opens at nine every Monday";
 const TINY: &[u8] = b"notes";
 
 const MEMBER: &str = "stream: CoverageGate.ZipMember.Note.UNOFFICIAL FOUND\0";
+const SCHEDULE_FOUND: &str = "stream: CoverageGate.ZipMember.Schedule.UNOFFICIAL FOUND\0";
 const SCAN_SIZE: &str = "stream: Heuristics.Limits.Exceeded.MaxScanSize FOUND\0";
 const SCAN_OPTIONS: &str = "ScanHTML no\nAlertExceedsMax yes\n";
 
@@ -38,8 +40,21 @@ fn verified_archive_zip_member_admission_matches_stock() -> io::Result<()> {
     let unrelated_deflated = archive(UNRELATED, true)?;
     let tiny_stored = archive(TINY, false)?;
     let tiny_deflated = archive(TINY, true)?;
+    let ordered = |first, second, deflate| {
+        zip::zip(
+            &[("first.txt", first), ("second.txt", second)],
+            deflate,
+            false,
+            false,
+        )
+    };
+    let note_first_stored = ordered(NOTE, SCHEDULE, false)?;
+    let note_first_deflated = ordered(NOTE, SCHEDULE, true)?;
+    let schedule_first_stored = ordered(SCHEDULE, NOTE, false)?;
+    let schedule_first_deflated = ordered(SCHEDULE, NOTE, true)?;
     let child = rule(NOTE, "Note")?;
     let competing = child.clone()
+        + &rule(SCHEDULE, "Schedule")?
         + &rule(&stored, "Envelope")?
         + &rule(&deflated, "Envelope")?
         + &rule(TINY, "Tiny")?;
@@ -83,6 +98,20 @@ fn verified_archive_zip_member_admission_matches_stock() -> io::Result<()> {
                 ),
                 ("tiny stored note", &tiny_stored, MISS, INCOMPLETE),
                 ("tiny deflated note", &tiny_deflated, MISS, INCOMPLETE),
+                ("stored note first", &note_first_stored, MEMBER, MEMBER),
+                ("deflated note first", &note_first_deflated, MEMBER, MEMBER),
+                (
+                    "stored schedule first",
+                    &schedule_first_stored,
+                    SCHEDULE_FOUND,
+                    SCHEDULE_FOUND,
+                ),
+                (
+                    "deflated schedule first",
+                    &schedule_first_deflated,
+                    SCHEDULE_FOUND,
+                    SCHEDULE_FOUND,
+                ),
             ],
         )?;
 
@@ -103,6 +132,6 @@ fn verified_archive_zip_member_admission_matches_stock() -> io::Result<()> {
     }
     eprintln!("ZIP member matrix: {pairs} paired observations");
     assert!(mismatches.is_empty(), "Reply mismatches: {mismatches:?}");
-    assert_eq!(pairs, 20);
+    assert_eq!(pairs, 28);
     Ok(())
 }

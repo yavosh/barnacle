@@ -660,12 +660,21 @@ pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::
 }
 
 pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
-    let result = extract_members(bytes, sink)?;
-    sink.record_native_handling(Stage::ZipMembers, result);
+    let mut catalog_reconciled = false;
+    let result = extract_members(bytes, sink, &mut catalog_reconciled)?;
+    let receipt = match result {
+        Handling::Complete if !catalog_reconciled => Handling::Incomplete,
+        result => result,
+    };
+    sink.record_native_handling(Stage::ZipMembers, receipt);
     Ok(result)
 }
 
-fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
+fn extract_members(
+    bytes: &[u8],
+    sink: &mut dyn ChildSink,
+    catalog_reconciled: &mut bool,
+) -> io::Result<Handling> {
     if let Some(Directory {
         offset: directory_offset,
         count,
@@ -779,7 +788,9 @@ fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handlin
         {
             return Ok(record_directory(sink, Handling::Incomplete));
         }
-        let outcome = if !capped && visited == count && records.len() == count {
+        let retained = records.len();
+        let catalog_complete = !capped && visited == count && retained == count;
+        let outcome = if catalog_complete {
             Handling::Complete
         } else {
             Handling::Incomplete
@@ -810,6 +821,7 @@ fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handlin
         records.dedup();
         let attempted = records.len();
         let track_unpack = metadata && attempted >= 4;
+        let mut completed = 0;
         let mut unpacked = 0;
         let mut last_end = 0;
         for (offset, sizes) in records {
@@ -831,7 +843,7 @@ fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handlin
                 entry.visit(sink, false)?
             };
             match status {
-                Handling::Complete => {}
+                Handling::Complete => completed += 1,
                 Handling::Stopped => return Ok(Handling::Complete),
                 other => return Ok(other),
             }
@@ -839,6 +851,7 @@ fn extract_members(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handlin
         if track_unpack && unpacked != 0 && unpacked <= attempted / 4 {
             return retry_local(bytes, unpacked, sink);
         }
+        *catalog_reconciled = catalog_complete && completed == retained;
     } else {
         // In 1.4.3 the local-header retry requires a previously extracted directory entry.
         // An archive missing its entire directory therefore produces no child.

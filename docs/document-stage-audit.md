@@ -211,7 +211,7 @@ The ledger also observes these native document calls.
 | `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. |
 | `ScriptNormalization` | The source object records the normalized view's result, a source-size policy exclusion, or denied admission. The view's matcher has its own receipt. |
 | `ZipDirectory` | The source package records the catalog outcome before member visits. An absent or partial catalog records `Incomplete`. Reaching `MaxFiles` also records `Incomplete`, even on the final declared record. A metadata finding can stop cataloging. |
-| `ZipMembers` | The ZIP extraction handler returns. |
+| `ZipMembers` | The primary visit pass completes one visit for every retained record in a validated, uncapped ZIP catalog. An incomplete visit pass or a local-header retry leaves the catalog unreconciled. |
 | `ZipMember` | The parent package records member admission, a confirmed short result, a finding, or incomplete processing. An admitted child has its own receipt. |
 | `OleInventory`, `OleOfficeKind` | Compound storage inventory and stream classification calls return. |
 | `OleStream`, `OleNativePayload` | Raw stream and native payload scan calls return. |
@@ -252,6 +252,7 @@ The ordinary raw scan follows the before-raw handlers.
 | --- | --- | --- |
 | Package type recognition. `cli_determine_fmap_type` and `cli_magic_scan`. | [`office::classify`](../src/objects/office.rs) and [file magic](../src/objects/file_magic.rs) distinguish Word, Excel, and PowerPoint packages. [Office package tests](../tests/object_office_packages.rs) exercise ordinary package types. | Qualify package classification and context. Do not treat a recognized package type as proof its members were visited. |
 | Optional OOXML semantic metadata collection. `cli_process_ooxml` under `SCAN_COLLECT_METADATA`, an active metadata property context, XML document options, and module policy. | Barnacle has Office classification and signature-oriented container metadata handling. A general reference-equivalent OOXML metadata collection stage is not qualified. | Establish whether collection is active in the approved profile. Qualify applicable metadata and errors, or prove a policy exclusion. |
+| ZIP header signature matching. `cli_unzip` calls `cli_matchmeta` with directory and local header fields. [Stock matcher](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher.c#L1351-L1395) | Barnacle [loads ZIP and RAR container rules](../src/container_metadata.rs) and [evaluates ZIP metadata on ZIP-classified objects](../src/objects.rs). [Container metadata tests](../tests/container_metadata_profile.rs) cover selected ordinary ZIP cases. | Verify which container rules apply to OOXML objects. Compare metadata and extraction findings in the same scan. |
 | ZIP member enumeration and extraction. `cli_unzip` before raw matching. | The [ZIP handler](../src/objects/archive/zip.rs) records directory cataloging and per-member admission. [Ordinary archive and document controls](object-handling.md#reference-handlers) cover extraction and selected limits. | Reconcile every cataloged member with its eligibility and decode outcome. Qualify encryption, optional raw ZIP recognition, and remaining methods and limit cases. |
 | Recursive processing of package XML, media, embedded documents, and attachments. Stock dispatches each extracted object through the common scanner. | [XML](../src/objects/xml.rs), [text](../src/objects/text.rs), [OLE](../src/objects/ole.rs), [PDF](../src/objects/pdf.rs), and the [common traversal](../src/objects.rs). Public POI controls cover ordinary package content. | Qualify all required nested stages and normalization. Include supported embedded content and match-only views. A macro-free fixture does not qualify macro-enabled content. |
 | Raw package and nested signature evaluation, then finalization. `scanraw` and `cli_magic_scan`. | [Daemon matcher and publication policy](../src/daemon/engine.rs). [Document local hash controls](../tests/coverage_gate_documents.rs) verify outer rule publication on three ordinary OOXML formats. | Qualify applicable families and exact ordering of parent, child, and deferred findings. Keep ordinary misses incomplete until all required stages have known completion. |
@@ -263,8 +264,8 @@ The corpus therefore does not prove complete package traversal.
 The ZIP directory receipt records cataloging before extraction.
 It can reject a capped catalog even when the member handler returns normally.
 The [signed receipt check](../src/daemon/engine/tests/feed_differential/documents.rs) covers DOCX, PPTX, and XLSX across both pinned feeds.
-All 18 scans recorded the expected root disposition.
-The default catalog returned, `MaxFiles 1` recorded incomplete, and `ScanArchive no` produced no directory receipt.
+It checks the directory and member pass together in all 18 scans.
+Both stages returned by default, recorded incomplete at `MaxFiles 1`, and recorded no observation with `ScanArchive no`.
 Barnacle returned `INCOMPLETE` for these scans with only signed rules.
 The [paired stage matrix](../tests/coverage_gate_document_stages.rs) also checks the file cap with a benign child rule loaded.
 Stock reported `Heuristics.Limits.Exceeded.MaxFiles` and Barnacle returned `INCOMPLETE` in all six capped pairs.
@@ -272,11 +273,15 @@ Stock reported `Heuristics.Limits.Exceeded.MaxFiles` and Barnacle returned `INCO
 A returning member needs an admitted child and observed output with the declared length.
 For compressed members, the bounded decoder reader must reach its end.
 Admission of a clipped prefix records incomplete even if traversal reports no limit.
-CRC and compressed stream integrity require separate qualification.
+Header CRC matching and compressed stream integrity require separate qualification.
+The catalog reconciliation counts retained records before the existing duplicate removal step.
+A deduplicated catalog needs separate evidence before it can qualify.
+Nested ZIP objects reconcile their own catalogs.
+The parent counts one visit for the enclosing member.
 The [ZIP member matrix](../tests/coverage_gate_zip_members.rs) compares ordinary stored and deflated members on both pinned feeds.
-It covers a member finding before an envelope finding, unrelated and tiny members, and exact and one-byte-short scan budgets.
-All 20 comparisons passed with eight exact findings and 12 expected incomplete replies.
-The [native checks](../src/objects/tests.rs) compare member receipts with child admission counts.
+It covers member order, a member finding before an envelope finding, unrelated and tiny members, and exact and one-byte-short scan budgets.
+All 28 comparisons passed with 16 exact findings and 12 expected incomplete replies.
+The [native checks](../src/objects/tests.rs) compare member receipts with child admission counts and verify catalog reconciliation for nested ZIPs.
 They also check the deflated prefix at `MaxFileSize` 8192 and 8193.
 
 ```sh
@@ -284,7 +289,7 @@ cargo test --release --locked --features qualification --bin barnacle \
   signed_ooxml_zip_directory_receipts_follow_profile -- --ignored --nocapture
 cargo test --release --locked --features qualification --test coverage_gate_zip_members \
   -- --ignored --nocapture --test-threads=1
-cargo test --locked --lib zip_member_receipt
+cargo test --locked --lib zip_member
 ```
 
 ## Legacy Office

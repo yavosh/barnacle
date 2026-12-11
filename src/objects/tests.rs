@@ -284,6 +284,123 @@ fn zip_member_receipt_records_clipped_deflated_prefix() -> io::Result<()> {
 }
 
 #[test]
+fn zip_members_receipt_reconciles_direct_visits() -> io::Result<()> {
+    let first: &[u8] = b"stationery delivery confirmed on Friday";
+    let second: &[u8] = b"the office opens at nine every Monday";
+    let members = [("delivery.txt", first), ("schedule.txt", second)];
+    let scope = StageScope::Object("CL_TYPE_ZIP");
+    for deflate in [false, true] {
+        let archive = zip::zip(&members, deflate, false, false)?;
+        let budget = (archive.len() + first.len() + second.len()) as u64;
+        for (find_first, short, outcome, expected_children) in [
+            (false, false, StageOutcome::Returned, 2),
+            (true, false, StageOutcome::Incomplete, 1),
+            (false, true, StageOutcome::Incomplete, 1),
+        ] {
+            let context = format!("deflate={deflate}, find_first={find_first}, short={short}");
+            let options = Options {
+                max_scan_size: budget - u64::from(short),
+                alert_exceeds_max: true,
+                scan_html: false,
+                ..Options::default()
+            };
+            let mut children = 0;
+            let evidence = observe(&archive, &options, |object| {
+                if !object.parents.is_empty() {
+                    assert_eq!(object.bytes, members[children].1, "{context}");
+                    children += 1;
+                    if find_first {
+                        return Verdict::Found("Local.Zip.Delivery".into());
+                    }
+                }
+                Verdict::Miss
+            })?;
+            let verdict = if find_first {
+                Verdict::Found("Local.Zip.Delivery".into())
+            } else if short {
+                Verdict::Found(Limit::MaxScanSize.signature())
+            } else {
+                Verdict::Miss
+            };
+            assert_eq!(evidence.verdict, verdict, "{context}");
+            assert_eq!(evidence.limit_reached, short, "{context}");
+            assert_eq!(children, expected_children, "{context}");
+            assert!(evidence.stage_evidence.receipts_accounted(), "{context}");
+            let root = evidence
+                .stage_evidence
+                .receipts()
+                .find(|receipt| receipt.pattern.root)
+                .unwrap();
+            for (stage, expected) in [
+                (ReceiptStage::ZipDirectory, StageOutcome::Returned),
+                (ReceiptStage::ZipMembers, outcome),
+            ] {
+                let observations: Vec<_> = root
+                    .pattern
+                    .observations
+                    .iter()
+                    .filter(|entry| entry.stage == stage)
+                    .map(|entry| (entry.scope, entry.outcome, entry.count))
+                    .collect();
+                assert_eq!(observations, [(scope, expected, 1)], "{context} {stage:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn zip_members_receipts_separate_nested_archives() -> io::Result<()> {
+    let inner = zip::zip(
+        &[
+            ("delivery.txt", b"stationery delivery confirmed on Friday"),
+            ("schedule.txt", b"the office opens at nine every Monday"),
+        ],
+        true,
+        false,
+        false,
+    )?;
+    let outer = zip::zip(&[("office.zip", &inner)], true, false, false)?;
+    let options = Options {
+        scan_html: false,
+        ..Options::default()
+    };
+    let result = observe(&outer, &options, |_| Verdict::Miss)?;
+    assert_eq!(result.verdict, Verdict::Miss);
+    assert!(!result.limit_reached);
+    let evidence = &result.stage_evidence;
+    assert!(evidence.receipts_accounted());
+    let scope = StageScope::Object("CL_TYPE_ZIP");
+    assert_eq!(
+        evidence.count(scope, Stage::ZipMembers, StageOutcome::Returned),
+        2
+    );
+    for (root, direct_members) in [(true, 1), (false, 2)] {
+        let mut receipts = evidence.receipts().filter(|receipt| {
+            receipt.pattern.initial_type == "CL_TYPE_ZIP" && receipt.pattern.root == root
+        });
+        let receipt = receipts.next().expect("ZIP receipt");
+        assert!(receipts.next().is_none());
+        assert_eq!(receipt.count, 1);
+        for (stage, count) in [
+            (ReceiptStage::ZipDirectory, 1),
+            (ReceiptStage::ZipMembers, 1),
+            (ReceiptStage::ZipMember, direct_members),
+        ] {
+            let observations: Vec<_> = receipt
+                .pattern
+                .observations
+                .iter()
+                .filter(|entry| entry.stage == stage)
+                .map(|entry| (entry.scope, entry.outcome, entry.count))
+                .collect();
+            assert_eq!(observations, [(scope, StageOutcome::Returned, count)]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn traversal_evidence_includes_normalized_text_views() -> io::Result<()> {
     let mut bytes = vec![0xff, 0xfe];
     for point in "office stationery receipt".encode_utf16() {

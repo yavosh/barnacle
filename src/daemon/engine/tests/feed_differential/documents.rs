@@ -317,7 +317,7 @@ fn signed_ooxml_zip_directory_receipts_follow_profile() -> io::Result<()> {
         f.config.disable_cache = true;
         f.config.objects.alert_exceeds_max = true;
         let default_max_files = f.config.objects.max_files;
-        for (scan_archive, max_files, directory_outcome) in [
+        for (scan_archive, max_files, zip_outcome) in [
             (true, default_max_files, Some(StageOutcome::Returned)),
             (true, 1, Some(StageOutcome::Incomplete)),
             (false, default_max_files, None),
@@ -346,21 +346,22 @@ fn signed_ooxml_zip_directory_receipts_follow_profile() -> io::Result<()> {
                         assert!(roots.next().is_none(), "{context}");
                         assert_eq!(root.count, 1, "{context}");
                         assert_eq!(root.pattern.initial_type, file_type, "{context}");
-                        let directory = root
-                            .pattern
-                            .observations
-                            .iter()
-                            .filter(|entry| entry.stage == ReceiptStage::ZipDirectory)
-                            .map(|entry| (entry.scope, entry.outcome, entry.count))
-                            .collect::<Vec<_>>();
-                        let expected = directory_outcome.map(|outcome| (scope, outcome, 1));
-                        assert_eq!(directory, expected.as_slice(), "{context}");
-                        if let Some(outcome) = directory_outcome {
-                            assert_eq!(
-                                evidence.count(scope, Stage::ZipDirectory, outcome),
-                                1,
-                                "{context}"
-                            );
+                        for (stage, receipt_stage) in [
+                            (Stage::ZipDirectory, ReceiptStage::ZipDirectory),
+                            (Stage::ZipMembers, ReceiptStage::ZipMembers),
+                        ] {
+                            let observations: Vec<_> = root
+                                .pattern
+                                .observations
+                                .iter()
+                                .filter(|entry| entry.stage == receipt_stage)
+                                .map(|entry| (entry.scope, entry.outcome, entry.count))
+                                .collect();
+                            let expected = zip_outcome.map(|outcome| (scope, outcome, 1));
+                            assert_eq!(observations, expected.as_slice(), "{context} {stage:?}");
+                            if let Some(outcome) = zip_outcome {
+                                assert_eq!(evidence.count(scope, stage, outcome), 1, "{context}");
+                            }
                         }
                         let verdict = if capped {
                             Verdict::Found(Limit::MaxFiles.signature())
@@ -374,7 +375,7 @@ fn signed_ooxml_zip_directory_receipts_follow_profile() -> io::Result<()> {
                 )?;
                 assert!(observed, "{context}");
                 assert_eq!(reported(Ok(result)), Outcome::Incomplete, "{context}");
-                println!("{context}, ZIP directory outcome={directory_outcome:?}");
+                println!("{context}, ZIP directory and members outcomes={zip_outcome:?}");
             }
         }
     }
