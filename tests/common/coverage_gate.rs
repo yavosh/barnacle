@@ -1,6 +1,6 @@
 //! Run paired daemon scans against two pinned, private database generations.
 #[path = "../../examples/compat_oracle/daemon.rs"]
-mod daemon;
+pub(super) mod daemon;
 
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};

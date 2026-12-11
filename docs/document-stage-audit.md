@@ -215,6 +215,8 @@ The ledger also observes these native document calls.
 | `PdfInventory` | The PDF parser returns its inventory or reports incomplete processing. |
 | `PdfSecurity` | The document security handler returns an access outcome. |
 | `PdfStream` | The recovered stream enters child scanning, produces a stop, is too short to scan, or is denied admission. |
+| `PdfPackedDirectory` | An inspected carrier needs the declared member count, distinct member IDs within the carrier, nonempty bodies, and a consumed numeric index. An uninspected carrier records `Incomplete` on normal return. |
+| `PdfPackedMembers` | The deferred member pass records its outcome. A denied member or page-text view records `Incomplete`, even if the pass can continue. |
 | `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |
 | `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. |
 | `ScriptNormalization` | The source object records the normalized view's result, a source-size policy exclusion, or denied admission. The view's matcher has its own receipt. |
@@ -253,6 +255,22 @@ An embedded PDF can also enter the PDF handler through raw recognition.
 
 The PDF implementation has substantial ordinary extraction and hook evidence.
 It does not establish complete applicable stage coverage for all PDFs.
+
+Stock ClamAV discovers packed members from decoded object streams and adds them to its PDF object list.
+Barnacle records directory enumeration and deferred member scanning on the enclosing PDF receipt. [Stock object-stream enumeration](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L371-L453)
+An early physical finding can stop before deferred members run.
+The local controls cover stored and decoded carriers, mixed directory outcomes, and file-count denials before and after the deferred member dump.
+The [paired controls](../tests/object_pdf_streams.rs) compare ordinary packed pages and an earlier cross-reference finding on both pinned feeds.
+All 14 comparisons produced the expected replies, with eight exact findings and six incomplete replies.
+
+```sh
+cargo test --locked --test object_pdf_streams packed_receipts_account_for_directories_and_deferred_members
+cargo test --release --locked --test object_pdf_streams \
+  signed_packed_directory_and_deferred_member_match_stock -- --ignored --nocapture
+```
+
+Cross-carrier identity, cross-reference handling, and remaining decoder paths still need evidence.
+The raw logs are under `revision-pdf-packed-receipts/` in the ignored qualification artifact directory.
 
 ## Modern Office
 

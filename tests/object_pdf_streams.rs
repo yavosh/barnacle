@@ -1,10 +1,11 @@
 //! PDF 1.5 object-stream comparisons with the pinned Debian clamd.
-#[path = "../examples/compat_oracle/daemon.rs"]
-mod daemon;
+#[path = "common/coverage_gate.rs"]
+mod coverage_gate;
 #[path = "common/pdf_text.rs"]
 mod pdf_text;
 #[path = "common/zip.rs"]
 mod zip;
+use coverage_gate::daemon;
 use flate2::{Compression, write::ZlibEncoder};
 use md5::{Digest, Md5};
 use std::{
@@ -912,6 +913,279 @@ fn stock_objstm() -> io::Result<()> {
         .output()?;
     assert_eq!(pin.stdout, b"1.4.3+dfsg-1");
     compare(true)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_packed_directory_and_deferred_member_match_stock() -> io::Result<()> {
+    use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
+    use std::os::unix::fs::PermissionsExt;
+
+    const PAGE_FINDING: &str = "stream: PdfStreams.DeferredPage.UNOFFICIAL FOUND\0";
+    const XREF_FINDING: &str = "stream: PdfStreams.PhysicalXref.UNOFFICIAL FOUND\0";
+    const FILE_LIMIT: &str = "stream: Heuristics.Limits.Exceeded.MaxFiles FOUND\0";
+
+    let compact = sample(true, true, "[]", [8, 6, 7])?;
+    let spaced = sample(false, true, "[]", [8, 6, 7])?;
+    let stored = sample(true, false, "[]", [8, 6, 7])?;
+    let resolved = sample(true, true, "6 0 R", [8, 6, 7])?;
+    let page_rule = hash(&compact.page_dict, "DeferredPage");
+    let competing_rules = page_rule.clone() + &hash(&compact.xref, "PhysicalXref");
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let profiles = [
+        (
+            "deferred page",
+            &page_rule,
+            "ScanHTML no\n",
+            &[
+                ("compact Flate", &compact.file, PAGE_FINDING, PAGE_FINDING),
+                ("compact stored", &stored.file, PAGE_FINDING, PAGE_FINDING),
+                ("spaced", &spaced.file, MISS, INCOMPLETE),
+                ("resolved page", &resolved.file, MISS, INCOMPLETE),
+            ][..],
+        ),
+        (
+            "competing physical xref",
+            &competing_rules,
+            "ScanHTML no\n",
+            &[("compact Flate", &compact.file, XREF_FINDING, XREF_FINDING)],
+        ),
+        (
+            "exact deferred file count",
+            &page_rule,
+            "ScanHTML no\nMaxFiles 6\nAlertExceedsMax yes\n",
+            &[("compact Flate", &compact.file, PAGE_FINDING, PAGE_FINDING)],
+        ),
+        (
+            "one fewer file slot",
+            &page_rule,
+            "ScanHTML no\nMaxFiles 5\nAlertExceedsMax yes\n",
+            &[("compact Flate", &compact.file, FILE_LIMIT, INCOMPLETE)],
+        ),
+    ];
+    let mut pairs = 0;
+    for (generation, db, version) in verified_generations(root.path())? {
+        for (profile, rules, options, cases) in profiles {
+            let context = format!("{generation} {profile}");
+            fs::write(db.join("packed-page.hdb"), rules)?;
+            let inputs: Vec<_> = cases
+                .iter()
+                .map(|(_, file, _, _)| file.as_slice())
+                .collect();
+            let results = paired_scan(root.path(), &db, version, &context, options, &inputs)?;
+            assert_eq!(results.len(), cases.len());
+            for ((label, _, stock_expected, candidate_expected), (stock, candidate)) in
+                cases.iter().zip(results)
+            {
+                pairs += 1;
+                eprintln!("{context} {label}: stock {stock:?}, candidate {candidate:?}");
+                assert_eq!(stock, *stock_expected, "{context} {label}");
+                assert_eq!(candidate, *candidate_expected, "{context} {label}");
+            }
+        }
+    }
+    assert_eq!(pairs, 14);
+    eprintln!("Packed PDF matrix: {pairs} paired observations");
+    Ok(())
+}
+
+#[test]
+fn packed_receipts_account_for_directories_and_deferred_members() -> io::Result<()> {
+    use barnacle::objects::{
+        Options, ReceiptStage, ScanRules, StageOutcome, StageScope, Verdict,
+        scan_with_file_magic_result,
+    };
+
+    let compact = sample(true, true, "[]", [8, 6, 7])?;
+    let spaced = sample(false, true, "[]", [8, 6, 7])?;
+    let stored = sample(true, false, "[]", [8, 6, 7])?;
+    let multiple = two_carriers(true, None)?;
+    let mut mixed = multiple.clone();
+    let compact_type = b"/Type/ObjStm ";
+    let type_start = mixed
+        .windows(compact_type.len())
+        .position(|w| w == compact_type)
+        .unwrap();
+    // Both spellings preserve valid dictionary syntax and keep xref offsets fixed.
+    mixed[type_start..type_start + compact_type.len()].copy_from_slice(b"/Type /ObjStm");
+    let text_page = pack(
+        true,
+        true,
+        [8, 6, 7],
+        false,
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>\n",
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>\n",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents []\n/ReceiptNotes\n[(Monthly Receipt)]\n>>\n",
+            b"<< /Type /Filespec /F (notes.txt) /EF << /F 7 0 R >> >>\n",
+            b"<< /Title (Monthly report) >>\n",
+        ],
+        [1, 2, 3, 4, 5],
+    )?;
+    let scratch = tempfile::tempdir()?;
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    let cases = [
+        (
+            "complete",
+            &compact.file,
+            0,
+            None,
+            &[(StageOutcome::Returned, 1)][..],
+            Some(StageOutcome::Returned),
+        ),
+        (
+            "deferred hit",
+            &compact.file,
+            6,
+            Some(compact.page_dict.as_slice()),
+            &[(StageOutcome::Returned, 1)],
+            Some(StageOutcome::Stopped),
+        ),
+        (
+            "stored carrier",
+            &stored.file,
+            0,
+            None,
+            &[(StageOutcome::Returned, 1)],
+            Some(StageOutcome::Returned),
+        ),
+        (
+            "deferred denied",
+            &compact.file,
+            5,
+            None,
+            &[(StageOutcome::Returned, 1)],
+            Some(StageOutcome::Incomplete),
+        ),
+        (
+            "early physical hit",
+            &compact.file,
+            0,
+            Some(compact.xref.as_slice()),
+            &[(StageOutcome::Returned, 1)],
+            None,
+        ),
+        (
+            "without directory inspection",
+            &spaced.file,
+            0,
+            None,
+            &[(StageOutcome::Incomplete, 1)],
+            None,
+        ),
+        (
+            "multiple carriers",
+            &multiple,
+            0,
+            None,
+            &[(StageOutcome::Returned, 2)],
+            Some(StageOutcome::Returned),
+        ),
+        (
+            "mixed carriers",
+            &mixed,
+            0,
+            None,
+            &[(StageOutcome::Returned, 1), (StageOutcome::Incomplete, 1)],
+            Some(StageOutcome::Returned),
+        ),
+        (
+            "deferred text admitted",
+            &text_page.file,
+            7,
+            Some(b"monthly receipt".as_slice()),
+            &[(StageOutcome::Returned, 1)],
+            Some(StageOutcome::Stopped),
+        ),
+        (
+            "deferred text denied",
+            &text_page.file,
+            6,
+            None,
+            &[(StageOutcome::Returned, 1)],
+            Some(StageOutcome::Incomplete),
+        ),
+    ];
+    for (profile, file, max_files, rule, directory, deferred) in cases {
+        let options = Options {
+            max_files,
+            scan_html: false,
+            ..Options::default()
+        };
+        let result = scan_with_file_magic_result(
+            file,
+            &options,
+            scratch.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: None,
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |object, _| {
+                Ok(if rule == Some(object.bytes) {
+                    Verdict::Found("Packed.Control".into())
+                } else {
+                    Verdict::Miss
+                })
+            },
+            || Ok(()),
+        )?;
+        assert_eq!(
+            result.verdict,
+            rule.map_or(Verdict::Miss, |_| Verdict::Found("Packed.Control".into())),
+            "{profile}"
+        );
+        assert_eq!(
+            result.limit_reached,
+            matches!(profile, "deferred denied" | "deferred text denied"),
+            "{profile}"
+        );
+        assert!(result.stage_evidence.receipts_accounted(), "{profile}");
+        let root = result
+            .stage_evidence
+            .receipts()
+            .find(|r| r.pattern.root)
+            .unwrap();
+        let receipts = |stage| {
+            root.pattern
+                .observations
+                .iter()
+                .filter(|entry| entry.scope == scope && entry.stage == stage)
+                .map(|entry| (entry.outcome, entry.count))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            receipts(ReceiptStage::PdfPackedDirectory),
+            directory,
+            "{profile}"
+        );
+        assert_eq!(
+            receipts(ReceiptStage::PdfPackedMembers),
+            deferred.map(|outcome| (outcome, 1)).as_slice(),
+            "{profile}"
+        );
+        if profile == "deferred text denied" {
+            assert_eq!(
+                receipts(ReceiptStage::PdfText),
+                [(StageOutcome::Incomplete, 1)]
+            );
+            assert_eq!(
+                receipts(ReceiptStage::PdfStream),
+                [(StageOutcome::Returned, 5)]
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]

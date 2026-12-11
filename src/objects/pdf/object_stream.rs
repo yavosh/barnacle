@@ -1,7 +1,7 @@
 //! PDF 1.5 compressed indirect objects. Their offsets are relative to /First.
 use super::{
-    ChildSink, Handling, Id, MAX_OBJECTS, ObjectBytes, Snapshot, Tokens, destination, number,
-    scan_page_text, white,
+    ChildSink, Handling, Id, MAX_OBJECTS, ObjectBytes, Snapshot, Stage, StageOutcome, Tokens,
+    destination, number, scan_page_text, white,
 };
 use aho_corasick::AhoCorasick;
 use std::{
@@ -262,17 +262,20 @@ impl Packed {
             if let Some(hooks) = hooks {
                 hooks.unknown_objects();
             }
+            sink.record_native_stage(Stage::PdfPackedDirectory, StageOutcome::Incomplete);
             return Ok(false);
         };
         // Packed starts refer to the decoded carrier. Verify its simple numeric
         // directory before exposing these offsets to the bytecode API.
-        if let Some(hooks) = hooks.as_deref_mut() {
-            for chunk in index.chunks(super::TOKEN_BLOCK) {
-                sink.check()?;
-                if !chunk.iter().all(|b| b.is_ascii_digit() || white(*b)) {
+        let mut numeric_index = true;
+        for chunk in index.chunks(super::TOKEN_BLOCK) {
+            sink.check()?;
+            if !chunk.iter().all(|b| b.is_ascii_digit() || white(*b)) {
+                numeric_index = false;
+                if let Some(hooks) = hooks.as_deref_mut() {
                     hooks.unknown_objects();
-                    break;
                 }
+                break;
             }
         }
         let initial_count = self.count;
@@ -288,6 +291,8 @@ impl Packed {
                             && data.len() - open.size <= Snapshot::MEMORY_LIMIT
                     })));
         let mut entries = directory.entries(index, body);
+        let mut member_ids = HashSet::new();
+        let mut valid_members = true;
         while let Some(Entry {
             ordinal: n,
             id,
@@ -300,6 +305,7 @@ impl Packed {
                 self.defer(&[], Deferred::Unsupported, None, sink)?;
                 break;
             }
+            valid_members &= !bytes.is_empty() && member_ids.insert(id);
             if let Some(hooks) = hooks.as_deref_mut() {
                 hooks.add_object((id, 0), directory.first + start);
             }
@@ -394,11 +400,28 @@ impl Packed {
                 self.defer(bytes, kind, source_offset, sink)?;
             }
         }
-        if self.count - initial_count != directory.members
-            && let Some(hooks) = hooks
-        {
+        let count_matches = self.count - initial_count == directory.members;
+        if !count_matches && let Some(hooks) = hooks {
             hooks.unknown_objects();
         }
+        let mut complete = count_matches && numeric_index && valid_members;
+        if complete {
+            for chunk in index[entries.index.pos..].chunks(super::TOKEN_BLOCK) {
+                sink.check()?;
+                if !chunk.iter().copied().all(white) {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        sink.record_native_stage(
+            Stage::PdfPackedDirectory,
+            if complete {
+                StageOutcome::Returned
+            } else {
+                StageOutcome::Incomplete
+            },
+        );
         Ok(retain)
     }
 
@@ -444,8 +467,10 @@ impl Packed {
         sink: &mut dyn ChildSink,
     ) -> io::Result<Handling> {
         if self.deferred.is_empty() {
+            sink.record_native_stage(Stage::PdfPackedMembers, StageOutcome::Returned);
             return Ok(Handling::Complete);
         }
+        let mut incomplete = false;
         let visit = |data: &[u8]| {
             for item in self.deferred {
                 sink.check()?;
@@ -456,23 +481,39 @@ impl Packed {
                 }
                 let Some(start) = item.offset else {
                     if sink.skip_declared_size(item.size as u64) {
+                        incomplete = true;
                         continue;
                     }
                     return Ok(Handling::Incomplete);
                 };
                 let bytes = &data[start..start + item.size];
-                if super::visit_dump(bytes, hooks, sink)? {
+                let dump = super::visit_dump(bytes, hooks, sink)?;
+                if dump == Handling::Stopped {
                     return Ok(Handling::Stopped);
                 }
-                if !matches!(item.kind, Deferred::Raw) && scan_page_text(bytes, sink)? {
-                    return Ok(Handling::Stopped);
+                incomplete |= dump == Handling::Incomplete;
+                if !matches!(item.kind, Deferred::Raw) {
+                    let text = scan_page_text(bytes, sink)?;
+                    if text == Handling::Stopped {
+                        return Ok(Handling::Stopped);
+                    }
+                    incomplete |= text == Handling::Incomplete;
                 }
             }
             Ok(Handling::Complete)
         };
-        match retained {
+        let handling = match retained {
             Some(bytes) => visit(bytes),
             None => self.file.with_bytes(visit),
-        }
+        }?;
+        sink.record_native_handling(
+            Stage::PdfPackedMembers,
+            if incomplete {
+                Handling::Incomplete
+            } else {
+                handling
+            },
+        );
+        Ok(handling)
     }
 }

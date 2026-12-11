@@ -255,6 +255,7 @@ impl<'a> Object<'a> {
 struct Pdf<'a> {
     objects: Vec<Object<'a>>,
     count: usize,
+    packed_carriers: usize,
     obfuscated_name: bool,
     lengths: HashMap<Id, usize>,
     contents: HashSet<Id>,
@@ -541,6 +542,7 @@ fn parse<'a>(
     let mut pdf = Pdf {
         objects: Vec::new(),
         count: 0,
+        packed_carriers: 0,
         obfuscated_name: false,
         lengths: HashMap::new(),
         contents: HashSet::new(),
@@ -788,6 +790,7 @@ fn parse<'a>(
             encrypted = true;
             ambiguous |= trailer.replace(obj.start).is_some();
         }
+        pdf.packed_carriers += usize::from(obj.object_stream || obj.directory.is_some());
         if obj.encoded.is_some() || obj.unsupported || has_opening {
             pdf.objects.push(obj);
         }
@@ -902,6 +905,7 @@ pub(super) fn extract(
         .filter(|obj| obj.directory.is_some())
         .take(2)
         .count();
+    let mut uninspected_carriers = pdf.packed_carriers;
     let mut retained = None;
     let locked = pdf.locked;
     let mut packed = (directories != 0).then(|| {
@@ -939,7 +943,7 @@ pub(super) fn extract(
                 sink.record_native_stage(Stage::PdfStream, StageOutcome::Incomplete);
                 continue;
             }
-            if visit_dump(bytes, hooks.as_ref(), sink)? {
+            if visit_dump(bytes, hooks.as_ref(), sink)? == Handling::Stopped {
                 return Ok(Handling::Stopped);
             }
             continue;
@@ -1211,6 +1215,7 @@ pub(super) fn extract(
                     hooks.as_mut(),
                     sink,
                 )?;
+                uninspected_carriers -= 1;
                 (retain, sink.skip_declared_size(data.len() as u64))
             } else {
                 (false, false)
@@ -1223,6 +1228,10 @@ pub(super) fn extract(
         if retain {
             retained = Some(source);
         }
+    }
+    // A successful stream dump can still leave its packed directory unread.
+    for _ in 0..uninspected_carriers {
+        sink.record_native_stage(Stage::PdfPackedDirectory, StageOutcome::Incomplete);
     }
     if let Some(packed) = packed {
         if packed.obfuscated_name
@@ -1283,11 +1292,11 @@ fn visit_stream(
         record_unretained_stream(data.len() as u64, sink);
         return Ok(false);
     }
-    if visit_dump(data, hooks, sink)? {
+    if visit_dump(data, hooks, sink)? == Handling::Stopped {
         return Ok(true);
     }
     if content {
-        return scan_page_text(data, sink);
+        return Ok(scan_page_text(data, sink)? == Handling::Stopped);
     }
     Ok(false)
 }
@@ -1296,24 +1305,22 @@ fn visit_dump(
     data: &[u8],
     hooks: Option<&Hooks<'_>>,
     sink: &mut dyn ChildSink,
-) -> io::Result<bool> {
+) -> io::Result<Handling> {
     let denied = sink.child_limit().is_some() || data.len() as u64 > sink.remaining();
     let post = hooks.filter(|_| !denied && !data.is_empty());
     let stopped = sink.child_bytes(data, None)?;
-    sink.record_native_stage(
-        Stage::PdfStream,
-        if stopped {
-            StageOutcome::Stopped
-        } else if denied {
-            StageOutcome::Incomplete
-        } else if data.len() <= 5 {
-            StageOutcome::Unrecognized
-        } else {
-            StageOutcome::Returned
-        },
-    );
+    let handling = if stopped {
+        Handling::Stopped
+    } else if denied {
+        Handling::Incomplete
+    } else if data.len() <= 5 {
+        Handling::Unrecognized
+    } else {
+        Handling::Complete
+    };
+    sink.record_native_handling(Stage::PdfStream, handling);
     if stopped {
-        return Ok(true);
+        return Ok(Handling::Stopped);
     }
     if let Some(hooks) = post
         && matches!(
@@ -1321,14 +1328,14 @@ fn visit_dump(
             HookControl::Found
         )
     {
-        return Ok(true);
+        return Ok(Handling::Stopped);
     }
-    Ok(false)
+    Ok(handling)
 }
 
 // The normalized text cannot be longer than its source. When that bound fits,
 // an admitted child needs only one pass. Otherwise count before opening a spool.
-fn scan_page_text(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {
+fn scan_page_text(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     let remaining = sink.remaining();
     let denied = sink.child_limit().is_some();
     let may_exceed_size = data.len() as u64 > remaining;
@@ -1337,29 +1344,26 @@ fn scan_page_text(data: &[u8], sink: &mut dyn ChildSink) -> io::Result<bool> {
         let size = page_text(data, sink, None, stop_after)?;
         if size <= 5 {
             sink.record_native_stage(Stage::PdfText, StageOutcome::Unrecognized);
-            return Ok(false);
+            return Ok(Handling::Unrecognized);
         }
         if sink.skip_declared_size(size) || !sink.can_enter_child() {
             sink.record_native_stage(Stage::PdfText, StageOutcome::Incomplete);
-            return Ok(false);
+            return Ok(Handling::Incomplete);
         }
     }
     let mut snapshot = Snapshot::new(sink.temporary_directory());
     let size = page_text(data, sink, Some(&mut snapshot), u64::MAX)?;
     if size <= 5 {
         sink.record_native_stage(Stage::PdfText, StageOutcome::Unrecognized);
-        return Ok(false);
+        return Ok(Handling::Unrecognized);
     }
-    let stopped = sink.visit_snapshot(snapshot, None, None)?;
-    sink.record_native_handling(
-        Stage::PdfText,
-        if stopped {
-            Handling::Stopped
-        } else {
-            Handling::Complete
-        },
-    );
-    Ok(stopped)
+    let handling = if sink.visit_snapshot(snapshot, None, None)? {
+        Handling::Stopped
+    } else {
+        Handling::Complete
+    };
+    sink.record_native_handling(Stage::PdfText, handling);
+    Ok(handling)
 }
 
 // The pinned contents pass reads parenthesized strings from arrays starting a line.
