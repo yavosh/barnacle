@@ -2234,16 +2234,21 @@ impl ChildSink for Traversal<'_> {
         if mapped {
             // Normalization can only contract the input. Stock checks the resulting
             // size before count and recursion, without charging a second file.
-            if source.len() as u64 > self.remaining() {
+            let size_limit = if source.len() as u64 > self.remaining() {
                 let size = text::NormalizedText::new(source).size(self.check)?;
-                if self.skip_declared_size(size) {
-                    self.record_native_stage(Stage::ScriptNormalization, StageOutcome::Incomplete);
-                    return Ok(false);
-                }
-            }
-            if !self.can_enter_child() {
+                self.size_limit(size)
+            } else {
+                None
+            };
+            if let Some(limit) = size_limit.or_else(|| self.child_limit()) {
+                let first = self.first_limit.is_none();
+                self.record_limit(limit);
                 self.record_native_stage(Stage::ScriptNormalization, StageOutcome::Incomplete);
-                return Ok(false);
+                // A first limit alert stops the enclosing scan in precedence mode.
+                return Ok(first
+                    && self.options.alert_exceeds_max
+                    && self.options.heuristic_scan_precedence
+                    && self.report_heuristic(&limit.signature()));
             }
         }
         let view =

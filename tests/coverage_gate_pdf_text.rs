@@ -31,6 +31,7 @@ fn verified_archive_pdf_page_text_matches_stock() -> io::Result<()> {
     let page = flate_page(ORDINARY_PAGE_CONTENT)?;
     let text_rule = rule(ORDINARY_PAGE_TEXT, "Text")?;
     let competing_rules = text_rule.clone() + &rule(ORDINARY_PAGE_CONTENT, "Stream")?;
+    let stream_budget = page.len() + ORDINARY_PAGE_CONTENT.len();
     let boundary = page.len() + ORDINARY_PAGE_CONTENT.len() + ORDINARY_PAGE_TEXT.len();
     let exact = format!("MaxScanSize {boundary}\nAlertExceedsMax yes\n");
     let short = format!("MaxScanSize {}\nAlertExceedsMax yes\n", boundary - 1);
@@ -109,6 +110,18 @@ fn verified_archive_pdf_page_text_matches_stock() -> io::Result<()> {
             "ScanPDF no\n",
             &[("ordinary page", &page, MISS, INCOMPLETE)],
         )?;
+        compare(
+            "decoded-stream-budget-exact",
+            &competing_rules,
+            &format!("MaxScanSize {stream_budget}\nAlertExceedsMax yes\n"),
+            &[("ordinary page", &page, STREAM, STREAM)],
+        )?;
+        compare(
+            "decoded-stream-budget-short",
+            &competing_rules,
+            &format!("MaxScanSize {}\nAlertExceedsMax yes\n", stream_budget - 1),
+            &[("ordinary page", &page, SCAN_SIZE, INCOMPLETE)],
+        )?;
         // The local page-text reference charges the root, decoded stream, and normalized text.
         // The full-feed measurements must demonstrate that the same boundary applies here.
         compare(
@@ -123,6 +136,18 @@ fn verified_archive_pdf_page_text_matches_stock() -> io::Result<()> {
             &short,
             &[("ordinary page", &page, SCAN_SIZE, INCOMPLETE)],
         )?;
+        compare(
+            "normalized-budget-heuristic-precedence",
+            &text_rule,
+            &format!("{exact}HeuristicScanPrecedence yes\n"),
+            &[("ordinary page", &page, SCAN_SIZE, INCOMPLETE)],
+        )?;
+        compare(
+            "normalized-budget-html-disabled",
+            &text_rule,
+            &format!("{exact}ScanHTML no\n"),
+            &[("ordinary page", &page, TEXT, TEXT)],
+        )?;
     }
     eprintln!(
         "PDF text matrix: {pairs} paired observations, {exact_findings} exact findings, {incomplete} incomplete results, {} stock applicability gaps, {} reply mismatches",
@@ -133,6 +158,6 @@ fn verified_archive_pdf_page_text_matches_stock() -> io::Result<()> {
         gaps.is_empty() && mismatches.is_empty(),
         "Stock applicability gaps: {gaps:?}, reply mismatches: {mismatches:?}"
     );
-    assert_eq!((pairs, exact_findings, incomplete), (16, 8, 8));
+    assert_eq!((pairs, exact_findings, incomplete), (24, 12, 12));
     Ok(())
 }

@@ -105,14 +105,20 @@ The ignored qualification artifact directory contains the raw logs under `revisi
 ### Page-text and OLE payload controls
 
 The PDF page contains ordinary text in a Flate-compressed stream.
-The [PDF matrix](../tests/coverage_gate_pdf_text.rs) compares decoded and normalized text rules, parser disablement, and scan-size boundaries.
-The 16 comparisons produce eight exact findings and eight incomplete replies.
+The [PDF matrix](../tests/coverage_gate_pdf_text.rs) compares decoded and normalized text rules, parser options, and scan-size boundaries.
+The 24 comparisons produce 12 exact findings and 12 incomplete replies.
 The decoded stream finding wins when both rules match.
-At the exact byte budget, stock reports the normalized-text finding and Barnacle returns incomplete in both generations.
-The internal verdict contains the expected text finding, and the traversal records a scan limit.
+One byte below the decoded stream budget, stock reports the size-limit alert and Barnacle returns incomplete.
+At the exact page-text budget, stock rejects the decoded stream's mapped script view and then reports the page-text finding.
+With `HeuristicScanPrecedence yes`, the same rejection stops traversal before the page-text child.
+Stock reports the size-limit alert in that profile. [Stock limit and precedence handling](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/others.c#L1325-L1360)
+Barnacle follows the same internal order on both feeds and returns incomplete for both limit-affected profiles.
 The one-byte-short control raises the stock size-limit alert and returns incomplete in Barnacle.
-The [signed receipt test](../src/daemon/engine/tests/feed_differential/documents.rs) checks those two cases and an exact-budget diagnostic with HTML processing disabled.
+The [signed receipt test](../src/daemon/engine/tests/feed_differential/documents.rs) checks these outcomes and an exact-budget diagnostic with HTML processing disabled.
 In that diagnostic profile, Barnacle publishes the text finding without a limit in either generation.
+The [local receipt controls](../src/objects/tests.rs) check both Flate and unfiltered streams.
+They verify that denied streams leave an incomplete parent receipt and no classified child receipt.
+Combined limits and the remaining PDF decoder outcomes still need paired controls.
 
 The [OLE matrix](../tests/coverage_gate_ole_payloads.rs) compares passive text extracted from Package and PowerPoint objects.
 The 26 comparisons produce 16 exact findings and ten incomplete replies.
@@ -130,8 +136,10 @@ cargo test --release --locked --features qualification --bin barnacle \
   signed_pdf_text_budget_receipts -- --ignored --nocapture
 ```
 
-The safe serial suite passed 457 tests, and the expanded preflight report matched the prior baseline.
+The original PDF page-text and OLE payload revision passed 457 regression tests and reproduced the prior preflight report.
 The raw logs are under `revision-page-text-and-payloads/` in the ignored qualification artifact directory.
+The PDF stream admission and precedence revision passed 477 regression tests, with 205 ignored.
+The expanded PDF stream and precedence observations are under `revision-pdf-stream-precedence/`.
 
 ### Script normalization
 
@@ -206,7 +214,7 @@ The ledger also observes these native document calls.
 | --- | --- |
 | `PdfInventory` | The PDF parser returns its inventory or reports incomplete processing. |
 | `PdfSecurity` | The document security handler returns an access outcome. |
-| `PdfStream` | A call to scan recovered stream content returns. |
+| `PdfStream` | The recovered stream enters child scanning, produces a stop, is too short to scan, or is denied admission. |
 | `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |
 | `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. |
 | `ScriptNormalization` | The source object records the normalized view's result, a source-size policy exclusion, or denied admission. The view's matcher has its own receipt. |
@@ -239,7 +247,7 @@ An embedded PDF can also enter the PDF handler through raw recognition.
 | --- | --- | --- |
 | PDF identification and parser dispatch. `cli_magic_scan`, `scanraw`, and `cli_scanpdf`. | [Classifier](../src/objects/classify.rs), [type recognition](../src/objects/file_magic.rs), and [`pdf::extract`](../src/objects/pdf.rs). Ordinary qpdf files cover root dispatch. | Qualify both root and nested PDF dispatch under the applicable options. Check that parser entry or a verified exclusion is recorded. |
 | PDF object inventory, document security, and stream extraction. `cli_pdf` in the [pinned PDF parser](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c). | [PDF parser](../src/objects/pdf.rs), [object streams](../src/objects/pdf/object_stream.rs), and [security handling](../src/objects/pdf/security.rs). [PDF comparisons](../tests/object_pdf.rs), [stream comparisons](../tests/object_pdf_streams.rs), and [security comparisons](../tests/object_pdf_security.rs) cover selected layouts. | Establish coverage for every supported object and security mode in the approved scope. Record unsupported content and incomplete extraction. A locked document does not prove content was visited. |
-| Stream decoding, normalized content, and extracted document children. `cli_pdf` and nested scan dispatch. | [Filter implementation](../src/objects/pdf/filters.rs), [PDF child and page-text handling](../src/objects/pdf.rs), and common traversal. [PDF extraction comparisons](object-handling.md#reference-handlers) exercise ordinary attachments and selected decoded data. | Demonstrate complete accounting for applicable objects, decoded streams, normalized views, and nested types. Qualify parser and scan limit outcomes. |
+| Stream decoding, normalized content, and extracted document children. `cli_pdf` and nested scan dispatch. | [Filter implementation](../src/objects/pdf/filters.rs), [PDF child and page-text handling](../src/objects/pdf.rs), and common traversal. Ordinary page stream controls cover admission, matching, short streams, and byte, file-count, and recursion limits. | Reconcile the full PDF inventory with stream and child receipts. Qualify filter stages and their limit and error outcomes. |
 | PDF bytecode phases and heuristic evaluation. `cli_pdf` invokes eligible hooks. | [PDF hook state](../src/objects/pdf/hooks.rs), [bytecode runtime](../src/bytecode.rs), and [phase comparisons](bytecode.md#standard-qpdf-document-qualification). The qpdf corpus observes two distinct PDF modules. | Validate scope of applicable hooks, metadata, and completion status. The observed modules and phases do not qualify all detection branches. |
 | PDF findings and finalization. `cli_magic_scan` resolves the raw and parser results. | [Traversal finalization](../src/objects.rs) retains findings, known omissions, and ambiguous outcomes. [Document tests](../tests/coverage_gate_documents.rs) keep ordinary misses incomplete. | Compare benign positive and negative content controls, option variations, competing findings, and parser errors. Do not qualify a root solely because its outer hash misses. |
 

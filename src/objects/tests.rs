@@ -1181,6 +1181,194 @@ fn pdf_security_receipts_distinguish_open_and_locked_documents() -> io::Result<(
 }
 
 #[test]
+fn pdf_stream_receipts_track_decoded_child_admission() -> io::Result<()> {
+    let content = pdf_page::ORDINARY_PAGE_CONTENT;
+    let page = pdf_page::flate_page(content)?;
+    let tiny = pdf_page::flate_page(b"q Q\n")?;
+    let limited = Options {
+        max_scan_size: (page.len() + content.len() - 1) as u64,
+        ..Options::default()
+    };
+    let max_files = Options {
+        max_files: 1,
+        ..Options::default()
+    };
+    let max_recursion = Options {
+        max_recursion: 1,
+        ..Options::default()
+    };
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    for (profile, bytes, options, expected, stop) in [
+        (
+            "admitted",
+            &page,
+            Options::default(),
+            StageOutcome::Returned,
+            false,
+        ),
+        (
+            "match",
+            &page,
+            Options::default(),
+            StageOutcome::Stopped,
+            true,
+        ),
+        ("size", &page, limited, StageOutcome::Incomplete, false),
+        ("files", &page, max_files, StageOutcome::Incomplete, false),
+        (
+            "recursion",
+            &page,
+            max_recursion.clone(),
+            StageOutcome::Incomplete,
+            false,
+        ),
+        (
+            "tiny",
+            &tiny,
+            Options::default(),
+            StageOutcome::Unrecognized,
+            false,
+        ),
+        (
+            "tiny at recursion cap",
+            &tiny,
+            max_recursion,
+            StageOutcome::Unrecognized,
+            false,
+        ),
+    ] {
+        let mut matched = false;
+        let evidence = observe(bytes, &options, |object| {
+            if object.bytes == content {
+                matched = true;
+                if stop {
+                    return Verdict::Found("Page.Stream".to_owned());
+                }
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(
+            matched,
+            matches!(expected, StageOutcome::Returned | StageOutcome::Stopped),
+            "{profile}"
+        );
+        assert_eq!(
+            evidence.limit_reached,
+            expected == StageOutcome::Incomplete,
+            "{profile}"
+        );
+        assert!(evidence.stage_evidence.receipts_accounted(), "{profile}");
+        let root = evidence
+            .stage_evidence
+            .receipts()
+            .find(|r| r.pattern.root)
+            .unwrap();
+        let stream_outcome = root
+            .pattern
+            .observations
+            .iter()
+            .filter(|entry| entry.scope == scope && entry.stage == ReceiptStage::PdfStream)
+            .map(|entry| (entry.outcome, entry.count))
+            .collect::<Vec<_>>();
+        assert_eq!(stream_outcome, [(expected, 1)], "{profile}");
+    }
+    Ok(())
+}
+
+#[test]
+fn pdf_stream_receipts_track_unfiltered_child_budget() -> io::Result<()> {
+    let content = b"q\n1 0 0 1 0 0 cm\nQ";
+    let page = pdf_page::page(content, None)?;
+    // The unfiltered dump includes the line break before `endstream`.
+    let dumped = b"q\n1 0 0 1 0 0 cm\nQ\n";
+    let budget = (page.len() + dumped.len()) as u64;
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    for (max_scan_size, expected) in [
+        (budget, StageOutcome::Stopped),
+        (budget - 1, StageOutcome::Incomplete),
+    ] {
+        let options = Options {
+            max_scan_size,
+            ..Options::default()
+        };
+        let mut visited = false;
+        let result = observe(&page, &options, |object| {
+            if object.bytes == dumped {
+                visited = true;
+                return Verdict::Found("Plain.Stream".to_owned());
+            }
+            Verdict::Miss
+        })?;
+        let denied = max_scan_size < budget;
+        assert_eq!(visited, !denied, "{:?}", result.stage_evidence);
+        assert_eq!(result.limit_reached, denied);
+        assert!(result.stage_evidence.receipts_accounted());
+        let root = result
+            .stage_evidence
+            .receipts()
+            .find(|receipt| receipt.pattern.root)
+            .unwrap();
+        let streams = root
+            .pattern
+            .observations
+            .iter()
+            .filter(|entry| entry.scope == scope && entry.stage == ReceiptStage::PdfStream)
+            .map(|entry| (entry.outcome, entry.count))
+            .collect::<Vec<_>>();
+        assert_eq!(streams, [(expected, 1)]);
+        assert_eq!(
+            result
+                .stage_evidence
+                .receipts()
+                .filter(|receipt| !receipt.pattern.root)
+                .map(|receipt| receipt.count)
+                .sum::<u64>(),
+            u64::from(!denied)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mapped_script_limit_precedence_controls_pdf_text() -> io::Result<()> {
+    let content = pdf_page::ORDINARY_PAGE_CONTENT;
+    let normalized = pdf_page::ORDINARY_PAGE_TEXT;
+    let page = pdf_page::flate_page(content)?;
+    let budget = (page.len() + content.len() + normalized.len()) as u64;
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    for (precedence, alert, expected, page_text_visits) in [
+        (false, true, "Page.Text", 1),
+        (true, false, "Page.Text", 1),
+        (true, true, "Heuristics.Limits.Exceeded.MaxScanSize", 0),
+    ] {
+        let options = Options {
+            map_normalized_script: true,
+            max_scan_size: budget,
+            heuristic_scan_precedence: precedence,
+            alert_exceeds_max: alert,
+            ..Options::default()
+        };
+        let result = observe(&page, &options, |object| {
+            if object.bytes == normalized {
+                Verdict::Found("Page.Text".to_owned())
+            } else {
+                Verdict::Miss
+            }
+        })?;
+        assert!(result.limit_reached);
+        assert!(result.stage_evidence.receipts_accounted());
+        assert_eq!(result.verdict, Verdict::Found(expected.to_owned()));
+        assert_eq!(
+            result
+                .stage_evidence
+                .count(scope, Stage::PdfText, StageOutcome::Stopped),
+            page_text_visits
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn pdf_text_receipts_track_normalized_child_admission() -> io::Result<()> {
     let content = pdf_page::ORDINARY_PAGE_CONTENT;
     let normalized = pdf_page::ORDINARY_PAGE_TEXT;

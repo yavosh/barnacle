@@ -1,4 +1,4 @@
-//! Build a one-page PDF with an ordinary Flate-compressed text stream.
+//! Build a one-page PDF with an ordinary content stream.
 use flate2::{Compression, write::ZlibEncoder};
 use std::io::{self, Write};
 
@@ -11,12 +11,16 @@ pub fn flate_page(content: &[u8]) -> io::Result<Vec<u8>> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(content)?;
     let compressed = encoder.finish()?;
-    let mut stream = format!(
-        "<< /Length {} /Filter /FlateDecode >>\nstream\n",
-        compressed.len()
-    )
-    .into_bytes();
-    stream.extend_from_slice(&compressed);
+    page(&compressed, Some("FlateDecode"))
+}
+
+pub fn page(content: &[u8], filter: Option<&str>) -> io::Result<Vec<u8>> {
+    let mut stream = format!("<< /Length {}", content.len()).into_bytes();
+    if let Some(filter) = filter {
+        write!(stream, " /Filter /{filter}")?;
+    }
+    stream.extend_from_slice(b" >>\nstream\n");
+    stream.extend_from_slice(content);
     stream.extend_from_slice(b"\nendstream");
     let objects: &[&[u8]] = &[
         b"<< /Type /Catalog /Pages 2 0 R >>",

@@ -217,13 +217,15 @@ fn signed_pdf_text_budget_receipts() -> io::Result<()> {
             rule(pdf_page::ORDINARY_PAGE_TEXT, "CoverageGate.PdfPage.Text"),
         );
         let scope = StageScope::Object("CL_TYPE_PDF");
-        for (max_scan_size, scan_html, text_outcome) in [
-            (budget, true, StageOutcome::Stopped),
-            (budget - 1, true, StageOutcome::Incomplete),
-            (budget, false, StageOutcome::Stopped),
+        for (max_scan_size, scan_html, precedence, text_outcome) in [
+            (budget, true, false, Some(StageOutcome::Stopped)),
+            (budget - 1, true, false, Some(StageOutcome::Incomplete)),
+            (budget, false, false, Some(StageOutcome::Stopped)),
+            (budget, true, true, None),
         ] {
             f.config.objects.max_scan_size = max_scan_size;
             f.config.objects.scan_html = scan_html;
+            f.config.objects.heuristic_scan_precedence = precedence;
             let db = Generation::load(&f.config)?;
             assert!(db.objects.map_normalized_script, "{version:?}");
             let mut observed = false;
@@ -238,12 +240,17 @@ fn signed_pdf_text_budget_receipts() -> io::Result<()> {
                         "{version:?} {max_scan_size}"
                     );
                     assert!(!result.skipped_object && !result.handler_omission);
-                    assert_eq!(
-                        result
-                            .stage_evidence
-                            .count(scope, Stage::PdfText, text_outcome),
-                        1
-                    );
+                    for outcome in [
+                        StageOutcome::Stopped,
+                        StageOutcome::Incomplete,
+                        StageOutcome::Returned,
+                        StageOutcome::Unrecognized,
+                    ] {
+                        assert_eq!(
+                            result.stage_evidence.count(scope, Stage::PdfText, outcome),
+                            u64::from(text_outcome == Some(outcome))
+                        );
+                    }
                     let script_limits: u64 = result
                         .stage_evidence
                         .receipts()
@@ -272,7 +279,9 @@ fn signed_pdf_text_budget_receipts() -> io::Result<()> {
                         u64::from(scan_html),
                         "{version:?} {max_scan_size}"
                     );
-                    let expected = if max_scan_size == budget {
+                    let expected = if precedence {
+                        Verdict::Found(Limit::MaxScanSize.signature())
+                    } else if max_scan_size == budget {
                         Verdict::Found(TEXT.to_owned())
                     } else {
                         Verdict::Incomplete

@@ -936,6 +936,7 @@ pub(super) fn extract(
             if sink.child_limit() != Some(Limit::MaxFiles)
                 && sink.skip_declared_size(bytes.len() as u64)
             {
+                sink.record_native_stage(Stage::PdfStream, StageOutcome::Incomplete);
                 continue;
             }
             if visit_dump(bytes, hooks.as_ref(), sink)? {
@@ -1067,9 +1068,10 @@ pub(super) fn extract(
                             retain = filters::Retain::Keep;
                             continue;
                         }
-                        Output::Counted(size) => record_child_limit(size, sink),
+                        Output::Counted(size) => record_unretained_stream(size, sink),
                         Output::TooLarge(size) => {
                             sink.skip_declared_size(size);
+                            sink.record_native_stage(Stage::PdfStream, StageOutcome::Incomplete);
                         }
                         Output::StageLimit(index, required) => {
                             sink.skip_declared_size(required);
@@ -1158,7 +1160,7 @@ pub(super) fn extract(
             };
             match result? {
                 Output::Counted(size) => {
-                    record_child_limit(size, sink);
+                    record_unretained_stream(size, sink);
                     continue 'objects;
                 }
                 Output::Malformed | Output::StageLimit(_, _) => return Ok(Handling::Incomplete),
@@ -1171,6 +1173,7 @@ pub(super) fn extract(
                 }
                 Output::TooLarge(required) => {
                     sink.skip_declared_size(required);
+                    sink.record_native_stage(Stage::PdfStream, StageOutcome::Incomplete);
                     if obj.object_stream && filter == Filter::Flate && first_stage {
                         directory = None;
                         break;
@@ -1212,7 +1215,9 @@ pub(super) fn extract(
             } else {
                 (false, false)
             };
-        if !skipped && visit_stream(data, content, hooks.as_ref(), sink)? {
+        if skipped {
+            sink.record_native_stage(Stage::PdfStream, StageOutcome::Incomplete);
+        } else if visit_stream(data, content, hooks.as_ref(), sink)? {
             return Ok(Handling::Stopped);
         }
         if retain {
@@ -1252,15 +1257,20 @@ fn physical_stream(
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
     if sink.skip_declared_size(data.len() as u64) {
+        sink.record_native_stage(Stage::PdfStream, StageOutcome::Incomplete);
         return Ok(false);
     }
     visit_stream(data, content, hooks, sink)
 }
 
-fn record_child_limit(size: u64, sink: &mut dyn ChildSink) {
-    if size > 5 || sink.child_limit() == Some(Limit::MaxFiles) {
+fn record_unretained_stream(size: u64, sink: &mut dyn ChildSink) {
+    let outcome = if size > 5 || sink.child_limit() == Some(Limit::MaxFiles) {
         sink.can_enter_child();
-    }
+        StageOutcome::Incomplete
+    } else {
+        StageOutcome::Unrecognized
+    };
+    sink.record_native_stage(Stage::PdfStream, outcome);
 }
 
 fn visit_stream(
@@ -1270,7 +1280,7 @@ fn visit_stream(
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
     if sink.child_limit().is_some() {
-        record_child_limit(data.len() as u64, sink);
+        record_unretained_stream(data.len() as u64, sink);
         return Ok(false);
     }
     if visit_dump(data, hooks, sink)? {
@@ -1287,14 +1297,17 @@ fn visit_dump(
     hooks: Option<&Hooks<'_>>,
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
-    let post = hooks.filter(|_| {
-        sink.child_limit().is_none() && !data.is_empty() && (data.len() as u64) <= sink.remaining()
-    });
+    let denied = sink.child_limit().is_some() || data.len() as u64 > sink.remaining();
+    let post = hooks.filter(|_| !denied && !data.is_empty());
     let stopped = sink.child_bytes(data, None)?;
     sink.record_native_stage(
         Stage::PdfStream,
         if stopped {
             StageOutcome::Stopped
+        } else if denied {
+            StageOutcome::Incomplete
+        } else if data.len() <= 5 {
+            StageOutcome::Unrecognized
         } else {
             StageOutcome::Returned
         },
