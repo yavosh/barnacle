@@ -213,6 +213,7 @@ The ledger also observes these native document calls.
 | `ZipDirectory` | The source package records the catalog outcome before member visits. An absent or partial catalog records `Incomplete`. Reaching `MaxFiles` also records `Incomplete`, even on the final declared record. A metadata finding can stop cataloging. |
 | `ZipMembers` | The primary visit pass completes one visit for every retained record in a validated, uncapped ZIP catalog. An incomplete visit pass or a local-header retry leaves the catalog unreconciled. |
 | `ZipMetadata` | For each applicable header, the parent records completed rule checks, an immediate finding, or an allowlist exclusion. |
+| `ZipCandidate` | The source records whether an observed ZIP candidate can proceed to dispatch. A cap that omits an eligible candidate records `Incomplete`. |
 | `ZipEmbedded` | The source object records the embedded ZIP dispatch outcome. A denied view records `Incomplete`, and a disabled ZIP module records `Unrecognized`. |
 | `ZipLocalHeader` | The embedded ZIP object records its local header check. `Returned` means the header produced a member to visit. A header the local reader cannot account for records `Incomplete`. |
 | `ZipMember` | The parent package records member admission, a confirmed short result, a finding, or incomplete processing. An admitted child has its own receipt. |
@@ -301,15 +302,21 @@ In a local-rule daemon comparison, both engines found the generic ZIP rule in al
 The envelope rule won when both the plain ZIP rule and the envelope rule were loaded.
 Stock raw type recognition can enter ZIP context and scan a local member. [Stock raw dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L3317-L3335)
 Barnacle records the source dispatch and the embedded local-header check on separate objects. [Source dispatch](../src/objects.rs) · [Local header check](../src/objects/archive/zip.rs)
-Raw recognition eligibility and local headers that use data descriptors need separate evidence.
+Stock applies a file limit when collecting raw ZIP matches, separately from the child scan limits. [Stock type matcher](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher-ac.c#L1517-L1545)
+Barnacle records observed candidate selection for both built-in and configured ZIP recognition.
+Raw hits omitted before candidate selection and local headers that use data descriptors still need separate evidence.
 
 The [pinned Office header matrix](../tests/coverage_gate_office_headers.rs) checks the exact types and the later generic ZIP pass on both signed feeds.
 It compares rule order, member and envelope hashes, missing headers, a disabled archive parser, and `MaxFiles 1`.
 All 44 comparisons passed with 26 exact findings and 18 expected incomplete replies.
 The native DOCX checks verify header attribution and distinguish disabled or denied dispatches from entered embedded objects.
+The [native queue check](../src/objects/tests.rs) verifies cap omissions for built-in and configured ZIP matches.
+The source records incomplete candidate evidence even when traversal reports no limit.
+The [file-type comparisons](../tests/file_magic_profile/patterns.rs) cover stock queue ordering and duplicate matches.
 
 ```sh
 cargo test --locked --lib ooxml_
+cargo test --locked --lib zip_candidate_receipts
 cargo test --release --locked --features qualification --test coverage_gate_office_headers \
   -- --ignored --nocapture --test-threads=1
 ```

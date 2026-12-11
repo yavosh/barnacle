@@ -1555,7 +1555,15 @@ impl Traversal<'_> {
                 status
             } else if let Some(hit) = hits.next() {
                 self.check()?;
-                if !embedded::can_queue(hit.name, count, self.options.max_files) {
+                let queued = embedded::can_queue(hit.name, count, self.options.max_files);
+                if hit.name == "CL_TYPE_ZIPSFX" {
+                    let eligible = self.options.scan_archive
+                        && self.options.scan_zip
+                        && (1..=bytes.len()).contains(&hit.offset)
+                        && file_type.name != "CL_TYPE_ZIP";
+                    embedded::record_zip_candidate(self, eligible, queued);
+                }
+                if !queued {
                     continue;
                 }
                 count += 1;

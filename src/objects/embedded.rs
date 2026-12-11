@@ -1,5 +1,6 @@
 use super::{
-    ChildSink, Handling, Options, archive, autoit, file_magic::RawTypes, installer, iso, xdp,
+    ChildSink, Handling, Options, Stage, StageOutcome, archive, autoit, file_magic::RawTypes,
+    installer, iso, xdp,
 };
 use crate::body::ObjectContext;
 use aho_corasick::AhoCorasick;
@@ -92,6 +93,15 @@ pub(super) fn can_queue(kind: &str, count: usize, max_files: usize) -> bool {
     }
 }
 
+pub(super) fn record_zip_candidate(sink: &mut dyn ChildSink, eligible: bool, queued: bool) {
+    let outcome = match (eligible, queued) {
+        (false, _) => StageOutcome::Unrecognized,
+        (true, true) => StageOutcome::Returned,
+        (true, false) => StageOutcome::Incomplete,
+    };
+    sink.record_native_stage(Stage::ZipCandidate, outcome);
+}
+
 pub(super) fn extract(
     bytes: &[u8],
     carrier: &str,
@@ -148,6 +158,12 @@ pub(super) fn extract(
                 }
                 continue;
             }
+            let queued = can_queue(kind, *count, max_files);
+            if kind == "CL_TYPE_ZIP" {
+                let eligible =
+                    options.scan_archive && options.scan_zip && at != 0 && kind != carrier;
+                record_zip_candidate(sink, eligible, queued);
+            }
             if !options.scan_archive && kind != "CL_TYPE_MSEXE" {
                 continue;
             }
@@ -180,7 +196,7 @@ pub(super) fn extract(
             }
             // Both counters include offset zero and same-type markers, which stock
             // records before deciding whether this carrier permits extraction.
-            if !can_queue(kind, *count, max_files) {
+            if !queued {
                 continue;
             }
             *count += 1;

@@ -10,13 +10,14 @@ fn observe(
     options: &Options,
     matcher: impl FnMut(Object<'_>) -> Verdict,
 ) -> io::Result<TraversalResult> {
-    observe_with_metadata(bytes, options, None, matcher)
+    observe_with_matchers(bytes, options, None, None, matcher)
 }
 
-fn observe_with_metadata(
+fn observe_with_matchers(
     bytes: &[u8],
     options: &Options,
     metadata: Option<&crate::ContainerMetadata>,
+    file_magic: Option<&FileMagic>,
     mut matcher: impl FnMut(Object<'_>) -> Verdict,
 ) -> io::Result<TraversalResult> {
     let directory = tempfile::tempdir()?;
@@ -36,7 +37,7 @@ fn observe_with_metadata(
             allowlist: None,
             root_hashes: None,
         },
-        None,
+        file_magic,
         |object, _| Ok(matcher(object)),
         || Ok(()),
     )
@@ -450,7 +451,8 @@ fn ooxml_header_receipts_follow_exact_type_and_archive_option() -> io::Result<()
             scan_html: false,
             ..Options::default()
         };
-        let result = observe_with_metadata(document, &options, Some(&metadata), |_| Verdict::Miss)?;
+        let result =
+            observe_with_matchers(document, &options, Some(&metadata), None, |_| Verdict::Miss)?;
         let verdict = if scan_archive && rule_type == word && pattern == core {
             Verdict::Found("Metadata.Word.UNOFFICIAL".into())
         } else {
@@ -506,6 +508,7 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
             default.clone(),
             Verdict::Found("Metadata.GenericZip.UNOFFICIAL".into()),
             &[(StageOutcome::Returned, 8), (StageOutcome::Stopped, 1)][..],
+            &[(StageOutcome::Returned, 9), (StageOutcome::Unrecognized, 1)][..],
         ),
         (
             "missing member name",
@@ -513,6 +516,10 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
             default.clone(),
             Verdict::Miss,
             &[(StageOutcome::Returned, 16)],
+            &[
+                (StageOutcome::Returned, 16),
+                (StageOutcome::Unrecognized, 1),
+            ],
         ),
         (
             "archive parser disabled",
@@ -522,6 +529,7 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
                 ..default.clone()
             },
             Verdict::Miss,
+            &[],
             &[],
         ),
         (
@@ -533,6 +541,7 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
             },
             Verdict::Miss,
             &[(StageOutcome::Unrecognized, 16)],
+            &[(StageOutcome::Unrecognized, 17)],
         ),
         (
             "file cap denies the first embedded view",
@@ -543,6 +552,11 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
             },
             Verdict::Found(Limit::MaxFiles.signature()),
             &[(StageOutcome::Incomplete, 1)],
+            &[
+                (StageOutcome::Returned, 1),
+                (StageOutcome::Unrecognized, 1),
+                (StageOutcome::Incomplete, 15),
+            ],
         ),
     ];
     let temp = tempfile::tempdir()?;
@@ -556,7 +570,7 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
             .map(|entry| (entry.scope, entry.outcome, entry.count))
             .collect()
     };
-    for (label, pattern, options, verdict, source_counts) in cases {
+    for (label, pattern, options, verdict, source_counts, candidate_counts) in cases {
         std::fs::write(
             &path,
             format!("Metadata.GenericZip:CL_TYPE_ZIP:*:{pattern}:*:*:0:*:*:*\n"),
@@ -566,7 +580,8 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
             crate::PINNED_FLEVEL,
             &crate::IgnoreSet::default(),
         )?;
-        let result = observe_with_metadata(document, &options, Some(&metadata), |_| Verdict::Miss)?;
+        let result =
+            observe_with_matchers(document, &options, Some(&metadata), None, |_| Verdict::Miss)?;
         assert_eq!(result.verdict, verdict, "{label}");
         assert_eq!(result.limit_reached, options.max_files == 1, "{label}");
         let evidence = &result.stage_evidence;
@@ -576,6 +591,15 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
             .find(|receipt| receipt.pattern.root)
             .unwrap();
         assert_eq!(root.pattern.initial_type, "CL_TYPE_OOXML_WORD", "{label}");
+        let candidates: Vec<_> = candidate_counts
+            .iter()
+            .map(|&(outcome, count)| (word, outcome, count))
+            .collect();
+        assert_eq!(
+            observations(root, ReceiptStage::ZipCandidate),
+            candidates,
+            "{label}"
+        );
         let source: Vec<_> = source_counts
             .iter()
             .map(|&(outcome, count)| (word, outcome, count))
@@ -601,6 +625,10 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
         }) {
             embedded_count += receipt.count;
             assert!(!receipt.pattern.root, "{label}");
+            assert!(
+                observations(receipt, ReceiptStage::ZipCandidate).is_empty(),
+                "{label}"
+            );
             assert!(
                 observations(receipt, ReceiptStage::ZipEmbedded).is_empty(),
                 "{label}"
@@ -629,6 +657,7 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
             "{label}"
         );
         for (stage, expected) in [
+            (Stage::ZipCandidate, &candidates),
             (Stage::ZipEmbedded, &source),
             (Stage::ZipLocalHeader, &parsed),
             (Stage::ZipMetadata, &parsed),
@@ -640,6 +669,122 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
                 .collect();
             assert_eq!(&actual, expected, "{label}: {stage:?}");
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn zip_candidate_receipts_distinguish_configured_hits_and_queue_rejection() -> io::Result<()> {
+    let archive = zip::zip(&[("note.txt", b"notes")], false, false, false)?;
+    let mut carrier = b"Office report with ZIP appendices\n".to_vec();
+    carrier.resize(2048, b' ');
+    let last = carrier.len() + 3 * archive.len();
+    for _ in 0..4 {
+        carrier.extend_from_slice(&archive);
+    }
+    let root = tempfile::tempdir()?;
+    let types = root.path().join("appendices.ftm");
+    std::fs::write(
+        &types,
+        format!("1:{last}:504b0304:Office appendix:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n"),
+    )?;
+    let file_magic = FileMagic::load(&[&types], crate::PINNED_FLEVEL)?;
+    let source_scope = StageScope::Object("CL_TYPE_TEXT_ASCII");
+    let zip_scope = StageScope::Object("CL_TYPE_ZIP");
+    let cases = [
+        (
+            "built-in cap",
+            None,
+            true,
+            2,
+            &[(StageOutcome::Returned, 3), (StageOutcome::Incomplete, 1)][..],
+        ),
+        (
+            "configured plus built-in",
+            Some(&file_magic),
+            true,
+            0,
+            &[(StageOutcome::Returned, 5)],
+        ),
+        (
+            "configured plus built-in cap",
+            Some(&file_magic),
+            true,
+            2,
+            &[(StageOutcome::Returned, 3), (StageOutcome::Incomplete, 2)],
+        ),
+        (
+            "built-in with archive parser disabled",
+            None,
+            false,
+            0,
+            &[(StageOutcome::Unrecognized, 4)],
+        ),
+        (
+            "configured with archive parser disabled",
+            Some(&file_magic),
+            false,
+            0,
+            &[(StageOutcome::Unrecognized, 5)],
+        ),
+    ];
+    for (label, file_magic, scan_archive, max_files, expected) in cases {
+        let options = Options {
+            scan_archive,
+            max_files,
+            scan_html: false,
+            alert_exceeds_max: true,
+            ..Options::default()
+        };
+        let result = observe_with_matchers(&carrier, &options, None, file_magic, |object| {
+            // Stored members of five bytes do not enter the ordinary child scan.
+            assert!(object.parents.is_empty(), "{label}");
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Miss, "{label}");
+        assert!(result.finished, "{label}");
+        assert!(!result.limit_reached, "{label}");
+        assert!(!result.skipped_object, "{label}");
+        assert!(!result.handler_omission, "{label}");
+        let evidence = &result.stage_evidence;
+        assert!(evidence.receipts_accounted(), "{label}");
+        let root = evidence
+            .receipts()
+            .find(|receipt| receipt.pattern.root)
+            .unwrap();
+        assert_eq!(root.pattern.initial_type, "CL_TYPE_TEXT_ASCII", "{label}");
+        let candidates: Vec<_> = root
+            .pattern
+            .observations
+            .iter()
+            .filter(|entry| entry.stage == ReceiptStage::ZipCandidate)
+            .map(|entry| (entry.scope, entry.outcome, entry.count))
+            .collect();
+        let wanted: Vec<_> = expected
+            .iter()
+            .map(|&(outcome, count)| (source_scope, outcome, count))
+            .collect();
+        assert_eq!(candidates, wanted, "{label}");
+        let aggregate: Vec<_> = evidence
+            .entries()
+            .filter(|entry| entry.stage == Stage::ZipCandidate)
+            .map(|entry| (entry.scope, entry.outcome, entry.count))
+            .collect();
+        assert_eq!(aggregate, wanted, "{label}");
+        let admitted = expected
+            .iter()
+            .find(|&&(outcome, _)| outcome == StageOutcome::Returned)
+            .map_or(0, |&(_, count)| count);
+        assert_eq!(
+            evidence.count(source_scope, Stage::ZipEmbedded, StageOutcome::Returned),
+            admitted,
+            "{label}"
+        );
+        assert_eq!(
+            evidence.count(zip_scope, Stage::ZipLocalHeader, StageOutcome::Returned),
+            admitted,
+            "{label}"
+        );
     }
     Ok(())
 }
