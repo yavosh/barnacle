@@ -8,6 +8,15 @@ mod zip;
 fn observe(
     bytes: &[u8],
     options: &Options,
+    matcher: impl FnMut(Object<'_>) -> Verdict,
+) -> io::Result<TraversalResult> {
+    observe_with_metadata(bytes, options, None, matcher)
+}
+
+fn observe_with_metadata(
+    bytes: &[u8],
+    options: &Options,
+    metadata: Option<&crate::ContainerMetadata>,
     mut matcher: impl FnMut(Object<'_>) -> Verdict,
 ) -> io::Result<TraversalResult> {
     let directory = tempfile::tempdir()?;
@@ -22,7 +31,7 @@ fn observe(
             section_hashes: None,
             import_hashes: None,
             certificates: None,
-            metadata: None,
+            metadata,
             phishing: None,
             allowlist: None,
             root_hashes: None,
@@ -395,6 +404,84 @@ fn zip_members_receipts_separate_nested_archives() -> io::Result<()> {
                 .map(|entry| (entry.scope, entry.outcome, entry.count))
                 .collect();
             assert_eq!(observations, [(scope, StageOutcome::Returned, count)]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ooxml_header_receipts_follow_exact_type_and_archive_option() -> io::Result<()> {
+    let document = include_bytes!("../../tests/fixtures/ooxml/report.docx");
+    let word = "CL_TYPE_OOXML_WORD";
+    let core = "^docProps/core[.]xml$";
+    let scope = StageScope::Object(word);
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("headers.cdb");
+    // The tenth of 17 entries is docProps/core.xml. Each entry has both headers.
+    let cases = [
+        (
+            word,
+            core,
+            true,
+            &[(StageOutcome::Returned, 18), (StageOutcome::Stopped, 1)][..],
+        ),
+        (
+            word,
+            "^docProps/absent[.]xml$",
+            true,
+            &[(StageOutcome::Returned, 34)],
+        ),
+        ("CL_TYPE_OOXML_XL", core, true, &[]),
+        (word, core, false, &[]),
+    ];
+    for (rule_type, pattern, scan_archive, expected) in cases {
+        let context = format!("{rule_type} {pattern}, ScanArchive={scan_archive}");
+        std::fs::write(
+            &path,
+            format!("Metadata.Word:{rule_type}:*:{pattern}:*:*:0:*:*:*\n"),
+        )?;
+        let metadata = crate::ContainerMetadata::load(
+            &[(path.as_path(), false)],
+            crate::PINNED_FLEVEL,
+            &crate::IgnoreSet::default(),
+        )?;
+        let options = Options {
+            scan_archive,
+            scan_html: false,
+            ..Options::default()
+        };
+        let result = observe_with_metadata(document, &options, Some(&metadata), |_| Verdict::Miss)?;
+        let verdict = if scan_archive && rule_type == word && pattern == core {
+            Verdict::Found("Metadata.Word.UNOFFICIAL".into())
+        } else {
+            Verdict::Miss
+        };
+        assert_eq!(result.verdict, verdict, "{context}");
+        assert!(!result.limit_reached, "{context}");
+        let evidence = &result.stage_evidence;
+        assert!(evidence.receipts_accounted(), "{context}");
+        let root = evidence
+            .receipts()
+            .find(|receipt| receipt.pattern.root)
+            .unwrap();
+        assert_eq!(root.pattern.initial_type, word, "{context}");
+        let observations: Vec<_> = root
+            .pattern
+            .observations
+            .iter()
+            .filter(|entry| entry.stage == ReceiptStage::ZipMetadata)
+            .map(|entry| {
+                assert_eq!(entry.scope, scope, "{context}");
+                (entry.outcome, entry.count)
+            })
+            .collect();
+        assert_eq!(observations, expected, "{context}");
+        for &(outcome, count) in expected {
+            assert_eq!(
+                evidence.count(scope, Stage::ZipMetadata, outcome),
+                count,
+                "{context}"
+            );
         }
     }
     Ok(())

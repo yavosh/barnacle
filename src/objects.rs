@@ -1738,38 +1738,43 @@ impl ChildSink for Traversal<'_> {
     }
 
     fn has_zip_metadata(&self) -> bool {
-        self.metadata.is_some_and(crate::ContainerMetadata::has_zip)
-            && self
-                .parents
+        self.metadata.is_some_and(|metadata| {
+            self.parents
                 .last()
-                .is_some_and(|parent| parent.file_type == "CL_TYPE_ZIP")
+                .is_some_and(|parent| metadata.has_zip(parent.file_type))
+        })
     }
 
     fn zip_metadata(&mut self, member: crate::container_metadata::Member<'_>) -> io::Result<bool> {
         if self.allowed {
+            self.record_native_stage(Stage::ZipMetadata, StageOutcome::Unrecognized);
             return Ok(false);
         }
         let metadata = self.metadata.expect("ZIP metadata is enabled");
-        let size = self.parents.last().expect("active ZIP map").size;
-        for (index, rule) in metadata.zip_rules().enumerate() {
+        let parent = self.parents.last().expect("active ZIP map");
+        let size = parent.size;
+        for (index, rule) in metadata.zip_rules(parent.file_type).enumerate() {
             if index % 32 == 0 {
                 (self.check)()?;
             }
             let Some(name) = rule.match_name(size, &member) else {
                 continue;
             };
-            if name.starts_with("PUA.")
+            let stopped = if name.starts_with("PUA.")
                 || name.starts_with("Heuristics.")
                 || name.starts_with("BC.Heuristics.")
             {
-                if self.report_heuristic(name) {
-                    return Ok(true);
-                }
+                self.report_heuristic(name)
             } else {
                 self.stopped = Some(Verdict::Found(name.to_owned()));
+                true
+            };
+            if stopped {
+                self.record_native_stage(Stage::ZipMetadata, StageOutcome::Stopped);
                 return Ok(true);
             }
         }
+        self.record_native_stage(Stage::ZipMetadata, StageOutcome::Returned);
         Ok(false)
     }
     fn pdf_hooks_enabled(&self) -> bool {
