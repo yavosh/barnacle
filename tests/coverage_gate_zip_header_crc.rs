@@ -56,6 +56,11 @@ fn metadata_inventory(path: &Path) -> io::Result<(usize, usize)> {
             "unexpected legacy metadata member in {}",
             path.display()
         );
+        assert!(
+            !extension.eq_ignore_ascii_case("pwdb"),
+            "unexpected password database member in {}",
+            path.display()
+        );
         if !extension.eq_ignore_ascii_case("cdb") {
             continue;
         }

@@ -107,9 +107,9 @@ impl<'a> Entry<'a> {
         if self.flags & 0x2000 != 0 {
             return Ok(Handling::Incomplete);
         }
-        // The active local matcher has no password database or encrypted-archive alert.
-        // Stock counts an encrypted directory entry but opens no child for it.
         if self.flags & 1 != 0 {
+            // Stock can decrypt a member with built-in password rules.
+            sink.record_handler_omission();
             return Ok(Handling::Complete);
         }
         if self.compressed.is_empty() {
@@ -696,6 +696,11 @@ fn stock_directory(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Option<
 }
 
 pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
+    // Stock bounds the suffix before reading its header or checking metadata.
+    if u32::try_from(bytes.len()).is_err() {
+        sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Incomplete);
+        return Ok(Handling::Complete);
+    }
     if sink.has_zip_metadata()
         && matches!(
             local_metadata(bytes, 0, None, sink)?,
@@ -705,9 +710,27 @@ pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::
         sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Stopped);
         return Ok(Handling::Stopped);
     }
-    if bytes.len() < 30 || u16_at(bytes, 6) & 8 != 0 {
-        // The embedded reader has no central directory for data-descriptor sizes.
+    let Some((head, rest)) = bytes.split_at_checked(30) else {
         sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Incomplete);
+        return Ok(Handling::Complete);
+    };
+    let flags = u16_at(head, 6);
+    if flags & 8 != 0 {
+        // ZIP APPNOTE 4.4.4 permits bits 1 and 2 as options for DEFLATE and Deflate64.
+        let method = u16_at(head, 8);
+        let compression_options = if matches!(method, 8 | 9) { 0x0006 } else { 0 };
+        let supported_flags = 8 | 0x0800 | compression_options; // Descriptor and UTF-8.
+        // Stock checks the local name and metadata, then skips a descriptor-only member.
+        let outcome = if flags & !supported_flags == 0
+            && !matches!(method, 91 | 99)
+            && head.starts_with(LOCAL)
+            && metadata_name(rest, u16_at(head, 26)).is_some()
+        {
+            StageOutcome::Unrecognized
+        } else {
+            StageOutcome::Incomplete
+        };
+        sink.record_native_stage(Stage::ZipLocalHeader, outcome);
         return Ok(Handling::Complete);
     }
     let Some(member) = Entry::parse(bytes, (0, 0)) else {

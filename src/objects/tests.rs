@@ -4,6 +4,8 @@ use super::*;
 mod pdf_page;
 #[path = "../../tests/common/zip.rs"]
 mod zip;
+#[path = "../../tests/common/zip_descriptors.rs"]
+mod zip_descriptors;
 
 fn observe(
     bytes: &[u8],
@@ -848,6 +850,187 @@ fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()>
                 .collect();
             assert_eq!(&actual, expected, "{label}: {stage:?}");
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn zip_member_records_encrypted_omission_before_later_child() -> io::Result<()> {
+    let archive = include_bytes!("../../tests/fixtures/zip/mixed-encryption.zip");
+    let later = "Local.Zip.Receipt";
+    let result = observe(archive, &Options::default(), |object| {
+        if object.bytes == b"Quarterly statement from accounting." {
+            return Verdict::Found(later.into());
+        }
+        Verdict::Miss
+    })?;
+    assert_eq!(result.verdict, Verdict::Found(later.into()));
+    assert!(result.handler_omission);
+    let evidence = &result.stage_evidence;
+    assert!(evidence.receipts_accounted());
+    let scope = StageScope::Object("CL_TYPE_ZIP");
+    assert_eq!(
+        evidence.count(scope, Stage::ZipMember, StageOutcome::Incomplete),
+        1
+    );
+    assert_eq!(
+        evidence.count(scope, Stage::ZipMember, StageOutcome::Stopped),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn raw_zip_descriptor_receipts_distinguish_metadata_and_admission() -> io::Result<()> {
+    use StageOutcome::{Returned, Stopped, Unrecognized};
+    use zip_descriptors::{NOTE, receipt_archive, streaming_word_package, with_attachment};
+
+    let raw = with_attachment(&receipt_archive(true)?);
+    let regular = with_attachment(&receipt_archive(false)?);
+    let word = streaming_word_package()?;
+    let temp = tempfile::tempdir()?;
+    let rules = temp.path().join("raw-zip.cdb");
+    let load_rule = |pattern: &str| {
+        std::fs::write(
+            &rules,
+            format!("Metadata.RawDescriptor:CL_TYPE_ZIP:*:{pattern}:0:0:0:0:*:*\n"),
+        )?;
+        crate::ContainerMetadata::load(
+            &[(rules.as_path(), false)],
+            crate::PINNED_FLEVEL,
+            &crate::IgnoreSet::default(),
+        )
+    };
+    let matching = load_rule("^receipt[.]txt$")?;
+    let missing = load_rule("^absent[.]txt$")?;
+    let options = Options {
+        scan_html: false,
+        alert_exceeds_max: true,
+        ..Options::default()
+    };
+    let limited = Options {
+        max_recursion: 1,
+        ..options.clone()
+    };
+    let scope = StageScope::Object("CL_TYPE_ZIP");
+    for (label, bytes, metadata, options, verdict, headers, metadata_outcome, note_children) in [
+        (
+            "raw without local rules",
+            &raw,
+            None,
+            &options,
+            Verdict::Miss,
+            Some((Unrecognized, 1)),
+            None,
+            0,
+        ),
+        (
+            "raw metadata miss",
+            &raw,
+            Some(&missing),
+            &options,
+            Verdict::Miss,
+            Some((Unrecognized, 1)),
+            Some(Returned),
+            0,
+        ),
+        (
+            "raw metadata hit",
+            &raw,
+            Some(&matching),
+            &options,
+            Verdict::Found("Metadata.RawDescriptor.UNOFFICIAL".into()),
+            Some((Stopped, 1)),
+            Some(Stopped),
+            0,
+        ),
+        (
+            "ordinary raw header",
+            &regular,
+            None,
+            &options,
+            Verdict::Miss,
+            Some((Returned, 1)),
+            None,
+            1,
+        ),
+        (
+            "streaming Word package",
+            &word,
+            None,
+            &options,
+            Verdict::Miss,
+            Some((Unrecognized, 2)),
+            None,
+            0,
+        ),
+        (
+            "recursion limit before local header",
+            &raw,
+            Some(&matching),
+            &limited,
+            Verdict::Found(Limit::MaxRecursion.signature()),
+            None,
+            None,
+            0,
+        ),
+    ] {
+        let mut observed_note = 0;
+        let result = observe_with_matchers(bytes, options, metadata, None, |object| {
+            if object.bytes == NOTE {
+                assert_eq!(object.parents.last().unwrap().file_type, "CL_TYPE_ZIP");
+                observed_note += 1;
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, verdict, "{label}");
+        assert_eq!(observed_note, note_children, "{label}");
+        let evidence = &result.stage_evidence;
+        assert!(evidence.receipts_accounted(), "{label}");
+        let embedded: Vec<_> = evidence
+            .receipts()
+            .filter(|receipt| {
+                receipt.pattern.kind == ReceiptKind::Embedded
+                    && receipt.pattern.initial_type == "CL_TYPE_ZIP"
+            })
+            .collect();
+        assert_eq!(
+            embedded.iter().map(|receipt| receipt.count).sum::<u64>(),
+            headers.map_or(0, |(_, count)| count),
+            "{label}"
+        );
+        for receipt in embedded {
+            let header = headers.unwrap().0;
+            for (stage, outcome) in [
+                (ReceiptStage::ZipLocalHeader, Some(header)),
+                (ReceiptStage::ZipLocalMetadata, metadata_outcome),
+                (
+                    ReceiptStage::ZipMember,
+                    (header == Returned).then_some(Returned),
+                ),
+            ] {
+                let observations: Vec<_> = receipt
+                    .pattern
+                    .observations
+                    .iter()
+                    .filter(|entry| entry.stage == stage)
+                    .copied()
+                    .collect();
+                let expected = outcome.map(|outcome| ReceiptObservation {
+                    scope,
+                    stage,
+                    outcome,
+                    count: 1,
+                });
+                assert_eq!(observations, expected.as_slice(), "{label}: {stage:?}");
+            }
+        }
+        let notes: Vec<_> = evidence
+            .entries()
+            .filter(|entry| entry.scope == scope && entry.stage == Stage::ZipLocalHeader)
+            .map(|entry| (entry.outcome, entry.count))
+            .collect();
+        assert_eq!(notes, headers.as_slice(), "{label}");
     }
     Ok(())
 }

@@ -164,3 +164,82 @@ fn verified_archive_zip_member_admission_matches_stock() -> io::Result<()> {
     assert_eq!(pairs, 60);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn verified_archive_encrypted_zip_omission_blocks_later_findings() -> io::Result<()> {
+    const ARCHIVE: &[u8] = include_bytes!("fixtures/zip/mixed-encryption.zip");
+    const PLAIN: &[u8] = b"Quarterly statement from accounting.";
+    const ENCRYPTED: &str = "stream: CoverageGate.ZipMember.EncryptedHeader.UNOFFICIAL FOUND\0";
+    const RECEIPT: &str = "stream: CoverageGate.ZipMember.Receipt.UNOFFICIAL FOUND\0";
+    const ENVELOPE: &str = "stream: CoverageGate.ZipMember.Envelope.UNOFFICIAL FOUND\0";
+    const HEADER_RULE: &str =
+        "CoverageGate.ZipMember.EncryptedHeader:CL_TYPE_ZIP:*:^packing-note[.]txt$:*:*:1:1:*:*\n";
+
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let child = rule(PLAIN, "Receipt")?;
+    let outer = rule(ARCHIVE, "Envelope")?;
+    let competing_hashes = child.clone() + &outer;
+    let mut pairs = 0;
+    for (generation, db, version) in verified_generations(root.path())? {
+        let hashes = db.join("zip-encryption.hdb");
+        let headers = db.join("zip-encryption.cdb");
+        for (label, rules, options, header, want_stock, want_candidate) in [
+            (
+                "later child",
+                competing_hashes.as_str(),
+                "",
+                false,
+                RECEIPT,
+                INCOMPLETE,
+            ),
+            (
+                "archive hash",
+                outer.as_str(),
+                "",
+                false,
+                ENVELOPE,
+                INCOMPLETE,
+            ),
+            (
+                "earlier encrypted metadata",
+                child.as_str(),
+                "",
+                true,
+                ENCRYPTED,
+                ENCRYPTED,
+            ),
+            (
+                "parser disabled",
+                competing_hashes.as_str(),
+                "ScanArchive no\n",
+                false,
+                ENVELOPE,
+                ENVELOPE,
+            ),
+        ] {
+            fs::write(&hashes, rules)?;
+            if header {
+                fs::write(&headers, HEADER_RULE)?;
+            }
+            let profile = format!("{generation} {label}");
+            let results = paired_scan(root.path(), &db, version, &profile, options, &[ARCHIVE])?;
+            assert_eq!(results.len(), 1);
+            let (stock, candidate) = &results[0];
+            eprintln!("{profile}: stock {stock:?}, candidate {candidate:?}");
+            assert_eq!(
+                (stock.as_str(), candidate.as_str()),
+                (want_stock, want_candidate),
+                "{profile}"
+            );
+            if header {
+                fs::remove_file(&headers)?;
+            }
+            pairs += 1;
+        }
+    }
+    assert_eq!(pairs, 8);
+    Ok(())
+}

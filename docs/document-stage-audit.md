@@ -227,7 +227,7 @@ The ledger also observes these native document calls.
 | `ZipCentralMetadata`, `ZipLocalMetadata` | Each central or local header records its rule evaluation on its active object. The ZIP metadata aggregate combines both stages. |
 | `ZipCandidate` | The source records whether an observed ZIP candidate can proceed to dispatch. A cap that omits an eligible candidate records `Incomplete`. |
 | `ZipEmbedded` | The source object records the embedded ZIP dispatch outcome. A denied view records `Incomplete`, and a disabled ZIP module records `Unrecognized`. |
-| `ZipLocalHeader` | The embedded ZIP object records its local header check. `Returned` means the header produced a member to visit. A header the local reader cannot account for records `Incomplete`. |
+| `ZipLocalHeader` | An embedded ZIP header records `Returned` when it produces a member to visit. A verified descriptor-only path records `Unrecognized`. Uncertain headers record `Incomplete`. |
 | `ZipMember` | The parent package records member admission, a confirmed short result, a finding, or incomplete processing. An admitted child has its own receipt. |
 | `OleInventory` | The compound directory walk finishes, or records incomplete for a failed or partial inventory. |
 | `OleVbaEligibility` | The compound records an exclusion only after the supported inventory shows no stream name that enables stock VBA dispatch. A candidate or uncertain inventory records `Incomplete`. |
@@ -395,7 +395,23 @@ Barnacle records observed candidate selection for both built-in and configured Z
 Raw hits omitted before selection still need separate evidence.
 Stock's `cli_unzip_single` passes no central header to the local parser.
 When the data descriptor flag is set, stock checks local metadata and returns without extracting a child.
-Barnacle currently records that local-header receipt as incomplete. A pinned comparison must verify the exclusion before it can qualify. [Stock ZIP handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [Barnacle local ZIP handler](../src/objects/archive/zip.rs)
+Barnacle records `Unrecognized` after the raw parser verifies the local magic, filename bounds, and supported plain flags.
+Stock and Barnacle check the 32-bit suffix bound before evaluating metadata.
+Oversized suffixes and uncertain descriptor headers keep incomplete evidence.
+This receipt covers the no-child decision. The descriptor payload and header checksums require separate evidence.
+[Stock ZIP handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c) · [Barnacle local ZIP handler](../src/objects/archive/zip.rs)
+
+The [descriptor matrix](../tests/coverage_gate_zip_descriptors.rs) passed all 18 comparisons on both pinned feeds.
+An ordinary ZIP directory extracted the descriptor member. The raw local path only checked its header.
+The raw metadata rule also won in a streaming Word package when earlier stages missed.
+The controls verify envelope precedence, recursion denial, and disabled archive parsing.
+Barnacle returned 12 exact findings and six expected incomplete replies.
+
+```sh
+cargo test --locked --lib raw_zip_descriptor_receipts_distinguish_metadata_and_admission
+cargo test --release --locked --features qualification --test coverage_gate_zip_descriptors \
+  -- --ignored --nocapture --test-threads=1
+```
 
 The [pinned Office header matrix](../tests/coverage_gate_office_headers.rs) checks the exact types and the later generic ZIP pass on both signed feeds.
 It compares rule order, member and envelope hashes, missing headers, a disabled archive parser, and `MaxFiles 1`.
@@ -454,6 +470,19 @@ Each archive-only profile contains 121 exact ZIP and 14 exact RAR CDB records be
 Both profiles contain zero wildcard CDB records and zero legacy metadata records.
 These archives have no container metadata rule for an active type outside ZIP and RAR.
 The pinned Debian build lacks the UnRAR handler. Exact ZIP rules can still apply on embedded ZIP objects.
+
+Neither archive-only profile contains a `.pwdb` member. The inventory checks names for this condition.
+Stock initializes its built-in password rules if it loaded no password table.
+The pinned configuration enables the archive password module. An encrypted ZIP entry can affect the first finding even in an archive-only profile.
+Barnacle records an omitted encrypted member before continuing traversal.
+For official generations, child and envelope findings reached after that omission return incomplete replies.
+Encrypted ZIP extraction and alert behavior still need qualification.
+[Pinned engine modules](compatibility/engine-modules.txt) · [Stock database loader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/readdb.c) · [Stock ZIP handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c)
+
+The [mixed ZIP matrix](../tests/coverage_gate_zip_members.rs) passed all eight comparisons on the two signed feeds.
+The earlier candidate published a child finding after skipping the protected entry.
+The updated candidate withheld the later child and envelope findings on both feeds.
+The header finding and the envelope finding with archive parsing disabled still matched stock.
 
 Barnacle rejects wildcard container rules during database loading.
 On a profile with such rules, a nested archive or mail object can reach one of the missing metadata evaluations.

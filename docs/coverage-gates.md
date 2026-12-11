@@ -18,7 +18,7 @@ It also records tiny, ignored, and trusted objects omitted by common visit paths
 The result records the first classified root type and each distinct encountered type.
 This includes reclassified objects and match-only views.
 Tracked native handler omissions have a separate flag.
-The flag currently covers an OLE stage skipped when the scan budget is exhausted.
+The flag covers an OLE pass skipped at the scan budget and encrypted ZIP members whose contents Barnacle skips.
 The `finished` flag means root traversal reached finalization without a pending or consumed stop verdict.
 A direct finding can stop traversal and still publish if no recorded omission or limit blocks publication.
 The daemon applies the archive publication policy to this evidence.
