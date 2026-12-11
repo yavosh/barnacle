@@ -40,6 +40,8 @@ The runner also checks the input hashes, configuration, version, signature names
 Use `check` for full equivalence.
 [Full daemon release preflight](../benchmarks/full-daemon-preflight.md)
 
+Use the [test corpus guide](test-corpora.md) to score both daemons against the Debian ClamAV fixtures.
+
 ## Observe the current offline matcher
 
 Build the pinned index using the [matcher guide](../whole-file-hashes.md). Set `index` to that immutable index path.
