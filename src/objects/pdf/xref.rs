@@ -43,18 +43,30 @@ pub(super) fn visible_security(data: &[u8], table: usize, (id, generation): Id) 
     false
 }
 
-// The physical search can supply the observed table for precedence checks.
-// Strict cross-reference coverage always uses the declared start and offsets.
+pub(super) enum Table {
+    // Strict cross-reference coverage uses the declared start and every offset.
+    Declared,
+    SameHeader(usize),
+    // Stock discovers objects sequentially. The independent physical inventory
+    // supplies their positions, but the declared table must still be exact.
+    PhysicalOrder(usize),
+}
+
 pub(super) fn verify_classic(
     data: &[u8],
     physical: &HashMap<Id, Option<usize>>,
-    observed: Option<usize>,
+    table: Table,
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
     let Some((declared, table_end)) = classic_table(data) else {
         return Ok(false);
     };
-    let start = observed.unwrap_or(declared);
+    let start = match table {
+        Table::Declared => declared,
+        Table::SameHeader(start) => start,
+        Table::PhysicalOrder(start) if start == declared => start,
+        Table::PhysicalOrder(_) => return Ok(false),
+    };
     if !matches!(data.get(start.saturating_sub(1)), Some(b'\r' | b'\n')) {
         return Ok(false);
     }
@@ -125,10 +137,12 @@ pub(super) fn verify_classic(
                 let Some(&Some(actual)) = physical.get(&(id, generation)) else {
                     return Ok(false);
                 };
-                if id == 0
-                    || offset != actual
-                        && (observed.is_none() || !same_header(data, offset, actual))
-                {
+                let agrees = match table {
+                    Table::Declared => offset == actual,
+                    Table::SameHeader(_) => offset == actual || same_header(data, offset, actual),
+                    Table::PhysicalOrder(_) => true,
+                };
+                if id == 0 || !agrees {
                     return Ok(false);
                 }
                 active += 1;

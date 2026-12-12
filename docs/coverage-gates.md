@@ -290,8 +290,12 @@ The previous local hash controls produced 12 exact findings and two incomplete r
 The updated gate withholds all 14 document findings.
 
 The [internal comparisons](../src/daemon/engine/tests/document_precedence.rs) use daily 28187 CVD and 28197 CLD.
-The internal verdict and any reported name matched stock in 182 paired cases across both generations.
+The internal verdict and any reported name matched stock in 198 paired cases across both generations.
 The cases cover 52 competing document rules, 24 Office header and disabled-parser checks, and six exact-budget checks.
+Sixteen comparisons cover classic PDFs with exact, zero and exchanged offsets and a mismatched generation.
+A stream rule won before page text. Page text won when tested alone.
+Local overlays kept all 16 public replies incomplete.
+The signed policy accepted 12 observed sequences and rejected all four with a generation mismatch.
 Another 22 comparisons cover the spaced and compact forms of a packed AES document.
 Both scanners selected the carrier, attachment and page operators in that order as earlier rules were removed.
 Only the compact form yielded page text. That text won before the cross-reference rows.
@@ -332,17 +336,17 @@ Each ZIP control visits an ordinary member before the test string.
 All twelve findings matched stock on each feed.
 
 Eight more controls per feed pair a Word stream with a named note in both insertion orders.
-Each document also follows a text member or a PDF with a stale cross-reference row in a ZIP file.
-Stock selected EICAR in each note. Barnacle published all 24 findings on each feed.
-Before replay, Barnacle published four of the eight standalone findings on the first feed.
-On each feed, 12 of the 24 cases required replay. Filesystem order can change this count.
-An invalid PDF row blocked each of the eight later Word findings on both feeds.
+ZIP controls place each document after a text member or a PDF with a shifted or zero row offset.
+Stock selected EICAR in each note. Barnacle published all 32 findings on each feed.
+On each feed, 16 of the 32 cases required replay. Filesystem order can change this count.
+A PDF generation mismatch blocked each of the eight later Word findings on both feeds.
 A separate document contained two matching notes. Barnacle withheld that finding on both feeds.
-Enabling the cache disabled replay and kept all 45 Office controls per feed incomplete.
+Enabling the cache disabled replay and kept all 53 Office controls per feed incomplete.
 
-The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 59 documents before and after the standard EICAR control.
-It covers 28 PDFs, 23 compound documents and eight Office ZIP packages on each feed.
-Stock selected EICAR in all 236 cases. Barnacle published 232 matching findings and withheld four.
+The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 60 documents before and after the standard EICAR control.
+It covers 29 PDFs, 23 compound documents and eight Office ZIP packages on each feed.
+Stock selected EICAR in all 240 cases. Barnacle published 236 matching findings and withheld four.
+The zero-offset control now permits the later finding on both feeds.
 The five compact encrypted PDFs added 20 cases across both orders and feeds. All 20 published the stock finding.
 The original 48 cases now all publish the stock finding.
 Five pairs of spaced and compact AES controls cover revisions 4 through 6, restricted extraction and two attachments.
@@ -352,7 +356,7 @@ Two earlier documents on each feed still prevent publication.
 
 | Earlier input | Reason for withholding |
 | --- | --- |
-| Invalid PDF row | The row points outside its object's header and leading whitespace. |
+| Mismatched PDF generation | The active row and physical object disagree on the generation number. |
 | Locked PDF | The security handler cannot establish access. |
 
 The internal matcher selected EICAR in both withheld cases per feed.

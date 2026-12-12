@@ -26,7 +26,7 @@ fn compact_pdf() -> Vec<u8> {
     compact
 }
 
-fn cross_reference_controls() -> io::Result<[Vec<u8>; 3]> {
+fn cross_reference_controls() -> io::Result<[Vec<u8>; 4]> {
     let pdf = pdf_page::document(&[
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Count 0 /Kids [] >>",
@@ -36,9 +36,11 @@ fn cross_reference_controls() -> io::Result<[Vec<u8>; 3]> {
     let row = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap()
         + b"xref\n0 4\n0000000000 65535 f \n".len();
     stale[row + 9] += 1;
-    let mut invalid = stale.clone();
-    invalid[row..row + 10].copy_from_slice(b"0000000000");
-    Ok([pdf, stale, invalid])
+    let mut zero = stale.clone();
+    zero[row..row + 10].copy_from_slice(b"0000000000");
+    let mut wrong_generation = zero.clone();
+    wrong_generation[row + 15] = b'1';
+    Ok([pdf, stale, zero, wrong_generation])
 }
 
 const PROJECT_NOTE: &[u8] = b"Ordinary stream record from the supply office.";
@@ -301,7 +303,7 @@ fn signed_office_member_precedence() -> io::Result<()> {
         streams.reverse();
         scratch.push(ole_package::compound(&streams)?);
     }
-    let [_, stale, invalid] = cross_reference_controls()?;
+    let [_, stale, zero, wrong_generation] = cross_reference_controls()?;
     let after = |name: &str, first: &[u8]| {
         scratch
             .iter()
@@ -317,7 +319,8 @@ fn signed_office_member_precedence() -> io::Result<()> {
     };
     let nested = after("readme.txt", b"Ordinary report")?;
     let after_stale = after("report.pdf", &stale)?;
-    let after_invalid = after("report.pdf", &invalid)?;
+    let after_zero = after("report.pdf", &zero)?;
+    let after_invalid = after("report.pdf", &wrong_generation)?;
     let competing = ole_package::compound(&[
         ("/WordDocument", &[0; 0x120]),
         ("/Notes", EICAR),
@@ -330,6 +333,7 @@ fn signed_office_member_precedence() -> io::Result<()> {
             .chain(&scratch)
             .chain(&nested)
             .chain(&after_stale)
+            .chain(&after_zero)
             .chain(&after_invalid)
             .chain([&competing])
     };
@@ -364,7 +368,12 @@ fn signed_office_member_precedence() -> io::Result<()> {
             );
         }
         let mut replays = 0;
-        for bytes in scratch.iter().chain(&nested).chain(&after_stale) {
+        for bytes in scratch
+            .iter()
+            .chain(&nested)
+            .chain(&after_stale)
+            .chain(&after_zero)
+        {
             use objects::{Stage, StageOutcome::*, StageScope::Object};
             let scope = Object("CL_TYPE_MSOLE2");
             let reply = db.scan_checked_observed(
@@ -386,7 +395,7 @@ fn signed_office_member_precedence() -> io::Result<()> {
         }
         eprintln!(
             "{version} verified {replays} early stops across {} temporary winners",
-            scratch.len() + nested.len() + after_stale.len()
+            scratch.len() + nested.len() + after_stale.len() + after_zero.len()
         );
         for bytes in &after_invalid {
             let reply = db.scan_checked_observed(
@@ -424,6 +433,103 @@ fn signed_office_member_precedence() -> io::Result<()> {
                 },
             )?;
             assert!(matches!(reply, ScanResult::Incomplete));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_classic_pdf_physical_order() -> io::Result<()> {
+    use objects::{Stage::*, StageOutcome::*, StageScope::Object};
+    use pdf_page::{ORDINARY_PAGE_CONTENT, ORDINARY_PAGE_TEXT, flate_page};
+
+    let later = later_daily_from_env()?;
+    let exact = flate_page(ORDINARY_PAGE_CONTENT)?;
+    let table = memchr::memmem::rfind(&exact, b"xref\n0 6\n").unwrap();
+    let first = table + b"xref\n0 6\n0000000000 65535 f \n".len();
+    let mut zero = exact.clone();
+    zero[first..first + 10].fill(b'0');
+    let mut swapped = exact.clone();
+    // Exchange the catalog and page stream offsets without changing the objects.
+    let (catalog, stream) = swapped[first..].split_at_mut(3 * 20);
+    catalog[..10].swap_with_slice(&mut stream[..10]);
+    let mut wrong_generation = zero.clone();
+    wrong_generation[first + 15] = b'1';
+    let cases = [
+        ("exact", exact, true, true),
+        ("zero", zero, false, true),
+        ("swapped", swapped, false, true),
+        ("generation", wrong_generation, false, false),
+    ];
+    let text = rule(ORDINARY_PAGE_TEXT, "PageText");
+    let both = rule(ORDINARY_PAGE_CONTENT, "PageStream") + &text;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut base = verified_fixture_with_daily(daily)?;
+        base.config.disable_cache = true;
+        base.config.stream_max_length = 25 << 20;
+        let signed = Generation::load(&base.config)?;
+        assert_eq!(signed.version(), version);
+        for (rules, winner, stop) in [
+            (&both, "PageStream.UNOFFICIAL", PdfStream),
+            (&text, "PageText.UNOFFICIAL", PdfText),
+        ] {
+            let mut local = verified_fixture_with_daily(daily)?;
+            local.config.disable_cache = true;
+            local.config.stream_max_length = 25 << 20;
+            local.write("ordering.hdb", rules);
+            {
+                let (_daemon, socket) = start_verified_stock(
+                    &local,
+                    "DisableCache yes\nStreamMaxLength 25M\n",
+                    version,
+                )?;
+                for (name, bytes, _, _) in &cases {
+                    assert_eq!(
+                        stock::unix_request(&socket, &stock::stream_frame(bytes)?)?,
+                        format!("stream: {winner} FOUND\0"),
+                        "{version} {name}"
+                    );
+                }
+            }
+            let overlay = Generation::load(&local.config)?;
+            assert_eq!(overlay.version(), version);
+            for &(name, ref bytes, strict, permitted) in &cases {
+                let mut observed = false;
+                let reply = overlay.scan_checked_observed(
+                    bytes.as_slice(),
+                    || Ok(()),
+                    |result| {
+                        observed = true;
+                        assert_eq!(result.verdict, Verdict::Found(winner.into()));
+                        let count = |stage, outcome| {
+                            result
+                                .stage_evidence
+                                .count(Object("CL_TYPE_PDF"), stage, outcome)
+                        };
+                        assert_eq!(count(stop, Stopped), 1);
+                        assert_eq!(
+                            count(
+                                PdfCrossReference,
+                                if strict { Returned } else { Incomplete }
+                            ),
+                            1
+                        );
+                        assert_eq!(
+                            count(PdfPhysicalOrder, Returned),
+                            u64::from(permitted && !strict)
+                        );
+                        assert_eq!(count(PdfPrecedence, Stopped), u64::from(permitted));
+                        assert_eq!(
+                            precedence::permits_finding(&signed, result),
+                            permitted,
+                            "{version} {name}"
+                        );
+                    },
+                )?;
+                assert!(observed);
+                assert!(matches!(reply, ScanResult::Incomplete));
+            }
         }
     }
     Ok(())
@@ -1007,7 +1113,7 @@ fn signed_document_local_rule_selection() -> io::Result<()> {
 fn signed_document_siblings() -> io::Result<()> {
     use pdf_page::*;
     let later = later_daily_from_env()?;
-    let [pdf, stale, invalid] = cross_reference_controls()?;
+    let [pdf, stale, zero, wrong_generation] = cross_reference_controls()?;
     let page = flate_page(ORDINARY_PAGE_CONTENT)?;
     let compound = ole_package::compound(&[
         ("/Notes", ORDINARY_PAGE_TEXT),
@@ -1019,7 +1125,8 @@ fn signed_document_siblings() -> io::Result<()> {
     let mut cases = vec![
         ("report.pdf", "CL_TYPE_PDF", pdf, Some(1)),
         ("stale.pdf", "CL_TYPE_PDF", stale, Some(1)),
-        ("invalid.pdf", "CL_TYPE_PDF", invalid, None),
+        ("zero.pdf", "CL_TYPE_PDF", zero, Some(1)),
+        ("generation.pdf", "CL_TYPE_PDF", wrong_generation, None),
         (
             "short.ole",
             "CL_TYPE_MSOLE2",
@@ -1282,6 +1389,22 @@ fn signed_document_siblings() -> io::Result<()> {
                         };
                         let count = r.stage_evidence.count(Object(scope), stage, Returned);
                         assert_eq!(count, expected.unwrap_or(0), "{name}");
+                        if matches!(name, "stale.pdf" | "zero.pdf" | "generation.pdf") {
+                            let evidence = |stage, outcome| {
+                                r.stage_evidence.count(Object(scope), stage, outcome)
+                            };
+                            assert_eq!(
+                                evidence(
+                                    Stage::PdfCrossReference,
+                                    objects::StageOutcome::Incomplete
+                                ),
+                                1
+                            );
+                            assert_eq!(
+                                evidence(Stage::PdfPhysicalOrder, Returned),
+                                expected.unwrap_or(0)
+                            );
+                        }
                     }
                 },
             )?;
