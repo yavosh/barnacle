@@ -470,23 +470,24 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         }
     }
     let mut pictures = None;
-    let mut word_directory = None;
+    // Stock checks the project and WordBasic readers before the directory reader.
+    let vba_directory = if directory.streams.len() == 2
+        && directory
+            .streams
+            .iter()
+            .any(|e| named(e, &["worddocument", "_vba_project"]))
+    {
+        directory.streams.iter().find(|e| named(e, &["dir"]))
+    } else {
+        None
+    };
     for entry in &directory.streams {
-        // Stock runs WordBasic before the directory reader in either stream order.
-        if named(entry, &["dir"])
-            && directory.streams.len() == 2
-            && directory
-                .streams
-                .iter()
-                .any(|e| named(e, &["worddocument"]))
-        {
-            word_directory = Some(entry);
+        if vba_directory.is_some() && named(entry, &["dir"]) {
             continue;
         }
         if temporary_pass && named(entry, &["_vba_project", "dir"]) {
-            // A companion dir selects a separate VBA reader. Exclude only a sole root project.
             let excluded = verified
-                && directory.streams.len() == 1
+                && (directory.streams.len() == 1 || vba_directory.is_some())
                 && directory.plain_root_streams(bytes)
                 && named(entry, &["_vba_project"])
                 && office::plain_project(&mut doc, &directory, entry, sink).inspect_err(|_| {
@@ -523,8 +524,8 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             office::Kind::Unsupported => return Ok(Handling::Incomplete),
         }
     }
-    if let Some(entry) = word_directory {
-        let excluded = prefix == Prefix::Word
+    if let Some(entry) = vba_directory {
+        let excluded = matches!(prefix, Prefix::Word | Prefix::PlainProject)
             && directory.plain_root_streams(bytes)
             && !directory::possible_encryption(bytes)
             && office::directory_reader_excluded(&mut doc, &directory, entry, sink).inspect_err(

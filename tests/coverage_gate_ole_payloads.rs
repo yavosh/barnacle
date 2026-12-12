@@ -626,7 +626,7 @@ fn ole_office_receipts_distinguish_selection_and_workbook_survey() -> io::Result
 }
 
 #[test]
-fn ole_project_requires_a_complete_plain_text_header_and_no_companions() -> io::Result<()> {
+fn ole_project_requires_a_complete_plain_text_header_and_supported_companions() -> io::Result<()> {
     use ReceiptStage::{OleOfficeKind, OleVbaProject};
     use StageOutcome::{Incomplete, Unrecognized};
     use barnacle::objects::ReceiptStep::Call;
@@ -658,12 +658,24 @@ fn ole_project_requires_a_complete_plain_text_header_and_no_companions() -> io::
             compound(&[(project, STREAM_NOTE), ("/Notes", UNRELATED)])?,
         ),
         (
-            "directory",
-            compound(&[(project, STREAM_NOTE), ("/dir", UNRELATED)])?,
+            "short header with directory",
+            compound(&[(project, &STREAM_NOTE[..33]), ("/dir", DIRECTORY_NOTE)])?,
         ),
         (
-            "directory first",
-            compound(&[("/dir", UNRELATED), (project, STREAM_NOTE)])?,
+            "short directory",
+            compound(&[(project, STREAM_NOTE), ("/dir", b"note")])?,
+        ),
+        (
+            "directory before binary header",
+            compound(&[("/dir", DIRECTORY_NOTE), (project, &[0; 46])])?,
+        ),
+        (
+            "unchecked third stream",
+            compound(&[
+                (project, STREAM_NOTE),
+                ("/dir", DIRECTORY_NOTE),
+                ("/Notes", UNRELATED),
+            ])?,
         ),
     ] {
         let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
@@ -683,68 +695,85 @@ fn ole_project_requires_a_complete_plain_text_header_and_no_companions() -> io::
 const DIRECTORY_NOTE: &[u8] = b"ordinary page text";
 
 #[test]
-fn ole_word_directory_requires_a_rejected_reader_and_both_raw_visits() -> io::Result<()> {
-    use ReceiptStage::{OleOfficeKind, OleStream, OleVbaDirectory};
+fn ole_directory_requires_rejected_readers_and_both_raw_visits() -> io::Result<()> {
+    use ReceiptStage::{
+        OleOfficeKind, OleStream, OleVbaDirectory, OleVbaEligibility, OleVbaProject,
+    };
     use StageOutcome::{Returned, Unrecognized};
     use barnacle::objects::ReceiptStep::{Call, Child};
 
     let word = [0; 0x120];
-    let mut streams = [("/WordDocument", word.as_slice()), ("/dir", DIRECTORY_NOTE)];
-    for _ in 0..2 {
-        let document = compound(&streams)?;
-        let mut files = Vec::new();
-        let result = scan_document(&document, &Options::default(), |object| {
-            if object.parents.len() == 1 && !object.normalized {
-                assert!(object.layer.name.is_some());
-                files.push(object.bytes.to_vec());
+    for (name, header, reader) in [
+        (
+            "/WordDocument",
+            word.as_slice(),
+            &[Call(OleOfficeKind, Returned)][..],
+        ),
+        (
+            "/_VBA_PROJECT",
+            STREAM_NOTE.as_slice(),
+            &[
+                Call(OleVbaProject, Unrecognized),
+                Call(OleOfficeKind, Unrecognized),
+            ],
+        ),
+    ] {
+        for note in [DIRECTORY_NOTE, b"map room 10", UNRELATED] {
+            let main = (name, header);
+            let dir = ("/dir", note);
+            for streams in [[main, dir], [dir, main]] {
+                let document = compound(&streams)?;
+                let mut files = Vec::new();
+                let result = scan_document(&document, &Options::default(), |object| {
+                    if object.parents.len() == 1 && !object.normalized {
+                        assert!(object.layer.name.is_some());
+                        files.push(object.bytes.to_vec());
+                    }
+                    Verdict::Miss
+                })?;
+                assert_eq!(result.verdict, Verdict::Miss);
+                assert_eq!(files.len(), 2);
+                assert!(files.iter().any(|b| b == header));
+                assert!(files.iter().any(|b| b == note));
+                let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+                let steps = order.last().unwrap().steps.as_slice();
+                let eligibility = steps
+                    .iter()
+                    .position(|&s| s == Call(OleVbaEligibility, Returned))
+                    .unwrap();
+                let after_reader = steps[eligibility + 1..].strip_prefix(reader).unwrap();
+                assert!(
+                    matches!(
+                        after_reader,
+                        [
+                            Call(OleVbaDirectory, Unrecognized),
+                            Call(OleOfficeKind, Unrecognized),
+                            Child(_),
+                            Call(OleStream, Returned),
+                            Child(_),
+                            Call(OleStream, Returned),
+                            ..
+                        ]
+                    ),
+                    "{name}: {steps:?}"
+                );
+                assert_receipts(
+                    &result,
+                    Stage::OlePrecedence,
+                    ReceiptStage::OlePrecedence,
+                    &[(Returned, 1)],
+                    name,
+                );
             }
-            Verdict::Miss
-        })?;
-        assert_eq!(result.verdict, Verdict::Miss);
-        assert_eq!(files.len(), 2);
-        assert!(files.iter().any(|b| b == &word));
-        assert!(files.iter().any(|b| b == DIRECTORY_NOTE));
-        let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
-        let steps = order.last().unwrap().steps.as_slice();
-        assert!(steps.windows(7).any(|window| {
-            matches!(
-                window,
-                [
-                    Call(OleOfficeKind, Returned),
-                    Call(OleVbaDirectory, Unrecognized),
-                    Call(OleOfficeKind, Unrecognized),
-                    Child(_),
-                    Call(OleStream, Returned),
-                    Child(_),
-                    Call(OleStream, Returned),
-                ]
-            )
-        }));
-        assert_receipts(
-            &result,
-            Stage::OlePrecedence,
-            ReceiptStage::OlePrecedence,
-            &[(Returned, 1)],
-            "Word and dir",
-        );
-        streams.reverse();
+        }
     }
     Ok(())
 }
 
 #[test]
-fn ole_word_directory_withholds_unresolved_readers() -> io::Result<()> {
-    let word = [0; 0x120];
-    let long_note = STREAM_NOTE.repeat(30);
-    for (label, header, directory) in [
-        ("other ASCII", word.as_slice(), b"map room 10".as_slice()),
-        ("short stream", &word, b"note"),
-        ("binary", &word, &[0; 18]),
-        ("input window boundary", &word, &[b'A'; 4096]),
-        ("output window boundary", &word, &long_note),
-        ("short Word header", &word[..0x11f], DIRECTORY_NOTE),
-    ] {
-        let document = compound(&[("/WordDocument", header), ("/dir", directory)])?;
+fn ole_directory_withholds_unresolved_readers() -> io::Result<()> {
+    let check = |label: &str, main: (&str, &[u8]), directory: &[u8]| -> io::Result<()> {
+        let document = compound(&[main, ("/dir", directory)])?;
         let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
         assert_eq!(result.verdict, Verdict::Incomplete, "{label}");
         assert_receipts(
@@ -754,9 +783,35 @@ fn ole_word_directory_withholds_unresolved_readers() -> io::Result<()> {
             &[(StageOutcome::Incomplete, 1)],
             label,
         );
+        assert_receipts(
+            &result,
+            Stage::OleStream,
+            ReceiptStage::OleStream,
+            &[],
+            label,
+        );
         assert_precedence(&result, false, label);
+        Ok(())
+    };
+    let word = [0; 0x120];
+    let long_note = STREAM_NOTE.repeat(30);
+    let binary_suffix = [DIRECTORY_NOTE, &[0]].concat();
+    for (label, directory) in [
+        ("other ASCII", b"Quarterly notes".as_slice()),
+        ("binary", &[0; 18]),
+        ("unchecked suffix", &binary_suffix),
+        ("input window boundary", &[b'A'; 4096]),
+        ("output window boundary", &long_note),
+    ] {
+        check(label, ("/WordDocument", &word), directory)?;
+        check(label, ("/_VBA_PROJECT", STREAM_NOTE), directory)?;
     }
-    Ok(())
+    check("short stream", ("/WordDocument", &word), b"note")?;
+    check(
+        "short Word header",
+        ("/WordDocument", &word[..0x11f]),
+        DIRECTORY_NOTE,
+    )
 }
 
 #[test]
@@ -1201,6 +1256,13 @@ fn ole_temporary_stop_requires_all_other_raw_streams_to_return() -> io::Result<(
             "/WordDocument",
             word.as_slice(),
             ("/dir", DIRECTORY_NOTE),
+            0,
+        ),
+        (
+            "project and dir",
+            "/_VBA_PROJECT",
+            STREAM_NOTE,
+            ("/dir", b"map room 10"),
             0,
         ),
         (

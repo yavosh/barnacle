@@ -48,9 +48,8 @@ pub(super) fn plain_project(
     Ok(true)
 }
 
-// ClamAV 1.4.3 vba_extract.c:390 and scanners.c:1631 discard a rejected
-// candidate before creating a report. A plain name or ASCII content alone
-// cannot establish rejection. Check the complete stream before counting reads.
+// ClamAV 1.4.3 scanners.c:1631 discards a rejected directory before scanning
+// its report. Check the complete plain stream before counting reads.
 pub(super) fn directory_reader_excluded(
     doc: &mut Document,
     directory: &Inventory,
@@ -79,7 +78,7 @@ pub(super) fn directory_reader_excluded(
         for bit in 0..8 {
             if flags & (1 << bit) != 0 {
                 let Some((token, rest)) = data.split_first_chunk::<2>() else {
-                    // Only a missing mandatory word guarantees rejection.
+                    // The reader requires a complete word here.
                     return Ok(true);
                 };
                 data = rest;
@@ -95,7 +94,23 @@ pub(super) fn directory_reader_excluded(
             }
         }
     }
-    Ok(false)
+    // vba_extract.c:462–487 requires a two-byte id and a four-byte size
+    // before processing the first record. Empty output skips this check.
+    if position < 6 {
+        return Ok(position != 0);
+    }
+    // Only leading literals are known. Zero the unknown high bytes to get
+    // a lower bound on the little-endian size without expanding any copies.
+    let literals = &bytes[4..];
+    let known = (bytes[3].trailing_zeros() as usize)
+        .min(literals.len())
+        .min(6);
+    let Some(size) = literals[..known].get(2..) else {
+        return Ok(false);
+    };
+    let mut minimum = [0; 4];
+    minimum[..size.len()].copy_from_slice(size);
+    Ok(u32::from_le_bytes(minimum) as usize > position - 6)
 }
 
 fn word_kind(mut data: Input<'_>) -> io::Result<Kind> {

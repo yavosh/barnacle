@@ -477,6 +477,54 @@ fn multi_stream_temporary_returns_require_the_directory_walk() {
 }
 
 #[test]
+fn project_and_directory_require_both_reader_outcomes_before_the_raw_pass() {
+    let prefix = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Call(OleVbaProject, Unrecognized),
+        Call(OleOfficeKind, Unrecognized),
+        Call(OleVbaDirectory, Unrecognized),
+        Call(OleOfficeKind, Unrecognized),
+        Child(0),
+        Call(OleStream, Returned),
+        Child(1),
+    ];
+    let mut returned = prefix.to_vec();
+    returned.extend([
+        Call(OleStream, Returned),
+        Call(OleTemporaryPass, Returned),
+        Call(OlePrecedence, Returned),
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ]);
+    let mut stopped = prefix.to_vec();
+    stopped.extend([
+        Call(OleStream, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(OleTemporaryPass, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ]);
+    for (calls, terminal) in [(returned, Returned), (stopped, Stopped)] {
+        requires_each_step(&calls, |steps| ole(steps, terminal));
+        let mut reversed = calls.clone();
+        reversed.swap(2, 4);
+        assert!(!ole(&reversed, terminal));
+        for (index, reader) in [(2, OleVbaProject), (4, OleVbaDirectory)] {
+            let mut unresolved = calls.clone();
+            unresolved[index] = Call(reader, Incomplete);
+            assert!(!ole(&unresolved, terminal));
+            let mut missing = calls.clone();
+            missing.drain(index..index + 2);
+            assert!(!ole(&missing, terminal));
+        }
+    }
+}
+
+#[test]
 fn temporary_winner_requires_the_complete_office_pass() {
     let calls = [
         Call(OleInventory, Returned),

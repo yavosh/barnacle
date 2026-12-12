@@ -484,7 +484,7 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
                 survey += 1;
                 next
             }
-            // Both VBA readers must be excluded for the sole root selector.
+            // A plain project can have one directory. Its reader runs second.
             [
                 Call(OleVbaProject, Unrecognized),
                 Call(OleOfficeKind, Unrecognized),
@@ -493,6 +493,11 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
                 vba_excluded = true;
                 next
             }
+            [
+                Call(OleVbaDirectory, Unrecognized),
+                Call(OleOfficeKind, Unrecognized),
+                next @ ..,
+            ] if vba_excluded && survey == 1 => next,
             [
                 Call(OleWorkbookSurvey, Returned),
                 Call(OleOfficeKind, Returned),

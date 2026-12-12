@@ -172,16 +172,19 @@ Report stops, delayed pictures and unresolved layouts remain unqualified.
 A Word stream needs a readable header with zero WordBasic length. A missing declared section leaves the scan incomplete.
 A Package requires both size fields to agree with the complete stream and attachment.
 The scanner checks the attachment before the raw temporary file.
-A sole root `_VBA_PROJECT` stream can return or stop after the scanner excludes both VBA readers.
+A root `_VBA_PROJECT` stream can appear alone or with a single `dir` stream.
 The [project reader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L1381-L1425) requires a 34-byte header and a binary marker.
-Barnacle requires at least 34 bytes and checks the entire stream for plain ASCII text.
-A companion directory for a project or an actual VBA project still blocks a later finding.
+Barnacle requires at least 34 bytes and checks the entire project stream for plain ASCII text.
+An actual VBA project or another companion stream still blocks a later finding.
 
-For a root Word stream paired with a single `dir`, [stock checks WordBasic first](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L2517-L2557).
-The [directory check](../src/objects/ole/office.rs) requires the complete plain-text input and a verified Word header.
+For a root Word or project stream paired with `dir`, [stock checks the first reader before the directory reader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L2517-L2557).
+The [directory check](../src/objects/ole/office.rs) requires the full plain-text stream and a verified Word or project header.
 It accounts for the [reference reader's first window](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L1608-L1678).
-Only a missing mandatory word establishes rejection before report creation.
-Stock then [continues past the rejected candidate](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L1631-L1648).
+A missing mandatory word ends the read before report creation.
+Otherwise, the reader can write a report header before [checking the first record](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L458-L487).
+Barnacle checks for a truncated first record header or a declared size larger than the remaining output.
+It uses only known leading literal bytes to establish a lower bound on that size.
+Stock [discards a rejected report before scanning it](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L1631-L1679).
 An actual read error propagates. An unresolved reader or a window boundary prevents qualification.
 The [tests](../tests/coverage_gate_ole_payloads.rs) check both insertion orders and require both temporary files to be scanned.
 
@@ -420,8 +423,8 @@ The ledger also observes these native document calls.
 | `OlePrecedence` | A verified stream or attachment stop, or a full pass over eligible ordinary root streams. |
 | `OleInventory` | The compound directory walk finishes, or records incomplete for a failed or partial inventory. |
 | `OleVbaEligibility` | The compound records an exclusion only after the supported inventory shows no stream name that enables stock VBA dispatch. A verified selector records `Returned`. An uncertain inventory records `Incomplete`. |
-| `OleVbaProject` | A sole, verified plain-text project records `Unrecognized`. A short header, binary data or a companion stream records `Incomplete`. |
-| `OleVbaDirectory` | For a Word and `dir` pair, verified rejection before report creation records `Unrecognized`. An unresolved directory check records `Incomplete`. |
+| `OleVbaProject` | A verified plain-text project alone or paired with one root `dir` records `Unrecognized`. A short header, binary data or another companion records `Incomplete`. |
+| `OleVbaDirectory` | For Word or a plain project paired with `dir`, verified rejection before report scanning records `Unrecognized`. An unresolved directory check records `Incomplete`. |
 | `OleWorkbookSurvey` | Each inspected Book or Workbook stream records whether its BIFF survey reached the exact declared stream boundary. This covers headers, sheet-type prefixes and the complete record bodies. The HWP path records incomplete coverage for workbook candidates it skips. |
 | `OleWorkbookReport` | The bounded BIFF report reaches its generic matcher. Only a returned report can precede a qualified image. |
 | `OleWorkbookImage` | Each matching inline image must enter one child scan. A missing admission or a limit invalidates the proof. |

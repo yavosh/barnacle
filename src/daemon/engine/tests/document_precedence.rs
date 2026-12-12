@@ -41,6 +41,71 @@ fn cross_reference_controls() -> io::Result<[Vec<u8>; 3]> {
     Ok([pdf, stale, invalid])
 }
 
+const PROJECT_NOTE: &[u8] = b"Ordinary stream record from the supply office.";
+const ROOM_NOTE: &[u8] = b"map room 10";
+
+fn directory_documents() -> io::Result<Vec<(&'static str, Vec<u8>)>> {
+    let mut docs = Vec::new();
+    for (forward, reverse, selector, text, directory) in [
+        (
+            "word-record.doc",
+            "record-word.doc",
+            "/WordDocument",
+            &[0; 0x120][..],
+            ROOM_NOTE,
+        ),
+        (
+            "project-dir.doc",
+            "dir-project.doc",
+            "/_VBA_PROJECT",
+            PROJECT_NOTE,
+            pdf_page::ORDINARY_PAGE_TEXT,
+        ),
+    ] {
+        let mut streams = [(selector, text), ("/dir", directory)];
+        for name in [forward, reverse] {
+            docs.push((name, ole_package::compound(&streams)?));
+            streams.reverse();
+        }
+    }
+    Ok(docs)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_directory_reader_precedence() -> io::Result<()> {
+    let later = later_daily_from_env()?;
+    let docs = directory_documents()?;
+    // A discarded report must not win against either raw stream or its envelope.
+    let mut base = rule(
+        b"REM VBA project extracted from Microsoft Office document\n\n",
+        "Report",
+    );
+    for (_, doc) in &docs {
+        base += &rule(doc, "Envelope");
+    }
+    let selectors = rule(&[0; 0x120], "Selector") + &rule(PROJECT_NOTE, "Selector");
+    let directories =
+        rule(ROOM_NOTE, "Directory") + &rule(pdf_page::ORDINARY_PAGE_TEXT, "Directory");
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        for (extra, expected) in [
+            (selectors.as_str(), "Selector.UNOFFICIAL"),
+            (directories.as_str(), "Directory.UNOFFICIAL"),
+            ("", "Envelope.UNOFFICIAL"),
+        ] {
+            let mut f = verified_fixture_with_daily(daily)?;
+            f.config.disable_cache = true;
+            f.write("directory.hdb", base.clone() + extra);
+            let cases: Vec<_> = docs
+                .iter()
+                .map(|(_, doc)| (doc.as_slice(), Some(expected)))
+                .collect();
+            compare_verified_controls(&f, version, "DisableCache yes\n", &cases)?;
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_office_member_precedence() -> io::Result<()> {
@@ -69,6 +134,13 @@ fn signed_office_member_precedence() -> io::Result<()> {
             ole_package::compound(&[("/Notes", EICAR), ("/Book", &workbook)])?,
         ),
     ];
+    for directory in [pdf_page::ORDINARY_PAGE_TEXT, ROOM_NOTE] {
+        let mut streams = [("/_VBA_PROJECT", EICAR), ("/dir", directory)];
+        for _ in 0..2 {
+            cases.push(("CL_TYPE_MSOLE2", ole_package::compound(&streams)?));
+            streams.reverse();
+        }
+    }
     for (kind, part) in [
         ("CL_TYPE_OOXML_WORD", "word/document.xml"),
         ("CL_TYPE_OOXML_XL", "xl/workbook.xml"),
@@ -830,24 +902,9 @@ fn signed_document_siblings() -> io::Result<()> {
         ole_package::compound(&[("/dir", ORDINARY_PAGE_TEXT), ("/WordDocument", &[0; 0x120])])?,
         Some(1),
     ));
-    cases.push((
-        "word-unknown-dir.doc",
-        "CL_TYPE_MSOLE2",
-        ole_package::compound(&[("/WordDocument", &[0; 0x120]), ("/dir", b"map room 10")])?,
-        None,
-    ));
-    cases.push((
-        "project-dir.doc",
-        "CL_TYPE_MSOLE2",
-        ole_package::compound(&[
-            (
-                "/_VBA_PROJECT",
-                b"Ordinary stream record from the supply office.",
-            ),
-            ("/dir", ORDINARY_PAGE_TEXT),
-        ])?,
-        None,
-    ));
+    for (name, doc) in directory_documents()? {
+        cases.push((name, "CL_TYPE_MSOLE2", doc, Some(1)));
+    }
     let workbook = ole_package::ordinary_workbook();
     let word = [0; 0x120];
     for (name, entries) in [
@@ -989,13 +1046,11 @@ fn signed_document_siblings() -> io::Result<()> {
                 bytes.as_slice(),
                 || Ok(()),
                 |r| {
-                    let winner =
-                        if first && matches!(name, "project-dir.doc" | "word-unknown-dir.doc") {
-                            Verdict::Incomplete
-                        } else {
-                            Verdict::Found("Eicar-Test-Signature".into())
-                        };
-                    assert_eq!(r.verdict, winner, "{name}");
+                    assert_eq!(
+                        r.verdict,
+                        Verdict::Found("Eicar-Test-Signature".into()),
+                        "{name}"
+                    );
                     assert_eq!(r.encountered_types.contains(&kind), first, "{name}");
                     if first {
                         use objects::{Stage, StageOutcome::Returned, StageScope::Object};
