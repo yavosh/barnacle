@@ -897,78 +897,83 @@ fn ole_sole_temporary_raw_stop_follows_office_processing() -> io::Result<()> {
 const JPEG: &[u8] = include_bytes!("fixtures/images/blue.jpg");
 const REPORT: &[u8] = b"-- BIFF content extracted and disassembled from CL_TYPE_MSXL .xls file because a XLM macro was found in the document\n";
 
-#[test]
-fn ole_workbook_picture_follows_the_complete_report() -> io::Result<()> {
+fn check_picture_order(document: &[u8], report: &[u8]) -> io::Result<()> {
     use ReceiptStage::{
         OleOfficeKind, OlePrecedence, OleWorkbookImage, OleWorkbookPass, OleWorkbookReport,
     };
     use StageOutcome::{Returned, Stopped};
     use barnacle::objects::ReceiptStep::{Call, Child};
 
-    let document = ole_package::workbook_with_picture(JPEG)?;
+    // Stock checks the generic report against the budget without charging a file or its bytes.
     let options = Options {
         max_files: 2,
-        max_scan_size: (document.len() + JPEG.len()) as u64,
+        max_scan_size: (document.len() + JPEG.len().max(report.len())) as u64,
         ..Options::default()
     };
-    for outcome in [Returned, Stopped] {
+    for winner in [Some("report"), Some("picture"), None] {
         let mut visits = Vec::new();
-        let result = scan_document(&document, &options, |object| {
+        let result = scan_document(document, &options, |object| {
             if object.parents.len() == 1 && !object.normalized {
-                if object.bytes == REPORT {
-                    visits.push("report");
+                let name = if visits.is_empty() {
+                    assert_eq!(object.layer.file_type, "CL_TYPE_ANY");
+                    assert_eq!(object.bytes, report);
+                    "report"
                 } else {
                     assert_eq!(object.bytes, JPEG);
-                    visits.push("image");
-                    if outcome == Stopped {
-                        return Verdict::Found("picture".into());
-                    }
+                    "picture"
+                };
+                visits.push(name);
+                if winner == Some(name) {
+                    return Verdict::Found(name.into());
                 }
             }
             Verdict::Miss
         })?;
-        assert_eq!(visits, ["report", "image"]);
+        let report_stop = winner == Some("report");
+        if report_stop {
+            assert_eq!(visits, ["report"]);
+        } else {
+            assert_eq!(visits, ["report", "picture"]);
+        }
         assert_eq!(
             result.verdict,
-            if outcome == Stopped {
-                Verdict::Found("picture".into())
-            } else {
-                Verdict::Miss
-            }
+            winner.map_or(Verdict::Miss, |name| Verdict::Found(name.into()))
         );
         assert!(!result.limit_reached);
+        assert!(result.stage_evidence.receipts_accounted());
         let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
-        let steps = order.last().unwrap().steps.as_slice();
-        let ordered = steps.windows(7).any(|window| {
-            matches!(
-                window,
-                [
-                    Call(OleOfficeKind, Returned),
-                    Child(_),
-                    Call(OleWorkbookReport, Returned),
-                    Child(_),
-                    Call(OleWorkbookImage, image),
-                    Call(OleWorkbookPass, pass),
-                    Call(OlePrecedence, proof),
-                ] if *image == outcome && *pass == outcome && *proof == outcome
-            )
-        });
-        assert!(ordered, "{steps:?}");
-    }
-    let report = scan_document(&document, &options, |object| {
-        if object.bytes == REPORT {
-            return Verdict::Found("report".into());
+        let mut steps = order.last().unwrap().steps.iter().copied();
+        assert!(steps.any(|s| s == Call(OleOfficeKind, Returned)));
+        assert!(matches!(steps.next(), Some(Child(_))));
+        let report_outcome = if report_stop { Stopped } else { Returned };
+        assert_eq!(steps.next(), Some(Call(OleWorkbookReport, report_outcome)));
+        let outcome = if winner.is_some() { Stopped } else { Returned };
+        if !report_stop {
+            assert!(matches!(steps.next(), Some(Child(_))));
+            assert_eq!(steps.next(), Some(Call(OleWorkbookImage, outcome)));
         }
-        assert_ne!(object.bytes, JPEG);
-        Verdict::Miss
-    })?;
-    assert_eq!(report.verdict, Verdict::Found("report".into()));
-    assert_precedence(&report, false, "report stop");
+        assert_eq!(steps.next(), Some(Call(OleWorkbookPass, outcome)));
+        assert_eq!(steps.next(), Some(Call(OlePrecedence, outcome)));
+        assert_receipts(
+            &result,
+            Stage::OleWorkbookSurvey,
+            ReceiptStage::OleWorkbookSurvey,
+            &[(Returned, 1)],
+            "complete worksheet directory",
+        );
+    }
     Ok(())
 }
 
 #[test]
+fn ole_workbook_picture_follows_the_complete_report() -> io::Result<()> {
+    check_picture_order(&ole_package::workbook_with_picture(JPEG)?, REPORT)
+}
+
+#[test]
 fn ole_workbook_picture_visits_require_a_complete_store_and_budget() -> io::Result<()> {
+    use StageOutcome::{Incomplete, Returned};
+
     let workbook = ole_package::picture_workbook(&[JPEG, JPEG]);
     let document = compound(&[("/Workbook", &workbook)])?;
     for winner in [1, 2] {
@@ -1036,50 +1041,115 @@ fn ole_workbook_picture_visits_require_a_complete_store_and_budget() -> io::Resu
         assert_eq!(result.verdict, Verdict::Found("picture".into()), "{label}");
         assert_precedence(&result, false, label);
     }
+
+    // A report stop requires a verified BIFF survey. It precedes the picture store check.
+    for (label, raw, survey, proved) in [
+        ("unmatched worksheet", unmatched.as_slice(), Returned, false),
+        (
+            "truncated EOF",
+            &workbook[..workbook.len() - 1],
+            Incomplete,
+            false,
+        ),
+        ("store count", wrong_count.as_slice(), Returned, true),
+    ] {
+        let document = compound(&[("/Workbook", raw)])?;
+        let result = scan_document(&document, &Options::default(), |object| {
+            assert_ne!(object.bytes, JPEG);
+            if object.bytes == REPORT {
+                return Verdict::Found("report".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("report".into()), "{label}");
+        assert_precedence(&result, proved, label);
+        assert_receipts(
+            &result,
+            Stage::OleWorkbookSurvey,
+            ReceiptStage::OleWorkbookSurvey,
+            &[(survey, 1)],
+            label,
+        );
+        assert_receipts(
+            &result,
+            Stage::OleWorkbookReport,
+            ReceiptStage::OleWorkbookReport,
+            proved.then_some((StageOutcome::Stopped, 1)).as_slice(),
+            label,
+        );
+    }
     Ok(())
 }
 
 #[test]
-fn ole_workbook_picture_requires_a_short_report() -> io::Result<()> {
-    // Repeat the empty worksheet with a distinct BOUNDSHEET name and offset per copy.
-    let names = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
-    for (count, flushed) in [(2, 0), (names.len(), 4096)] {
-        let mut workbook = ole_package::picture_workbook(&[JPEG]);
-        let sheet = workbook.split_off(workbook.len() - 24);
-        let mut entry = workbook[20..33].to_vec();
-        let mut offset = workbook.len() + (count - 1) * entry.len();
-        let mut directory = Vec::new();
-        for &name in &names[..count] {
-            entry[4..8].copy_from_slice(&u32::try_from(offset).unwrap().to_le_bytes());
-            entry[12] = name;
-            directory.extend_from_slice(&entry);
-            offset += sheet.len();
-        }
-        workbook.splice(20..33, directory);
-        workbook.extend(sheet.repeat(count));
-
-        let document = compound(&[("/Workbook", &workbook)])?;
-        let mut reports = Vec::new();
-        let result = scan_document(&document, &Options::default(), |object| {
-            if object.bytes.starts_with(REPORT) {
-                reports.push(object.bytes.len());
-            }
+fn ole_workbook_denied_report_cannot_qualify_a_picture() -> io::Result<()> {
+    let workbook = ole_package::picture_sheets(JPEG, 32);
+    let document = compound(&[("/Workbook", &workbook)])?;
+    let exact = (document.len() + REPORT.len() + 4096) as u64;
+    for (label, max_files, max_scan_size, expected) in [
+        ("no file slot", 1, exact, Verdict::Miss),
+        (
+            "report exceeds budget",
+            2,
+            exact - 1,
+            Verdict::Found("picture".into()),
+        ),
+    ] {
+        let options = Options {
+            max_files,
+            max_scan_size,
+            ..Options::default()
+        };
+        let result = scan_document(&document, &options, |object| {
+            assert!(!object.bytes.starts_with(REPORT));
             if object.bytes == JPEG {
                 return Verdict::Found("picture".into());
             }
             Verdict::Miss
         })?;
-        assert_eq!(reports, [REPORT.len() + flushed]);
-        assert_eq!(result.verdict, Verdict::Found("picture".into()));
-        assert!(!result.limit_reached);
+        assert_eq!(result.verdict, expected, "{label}");
+        assert!(result.limit_reached);
         assert_receipts(
             &result,
-            Stage::OleWorkbookSurvey,
-            ReceiptStage::OleWorkbookSurvey,
-            &[(StageOutcome::Returned, 1)],
-            "complete worksheet directory",
+            Stage::OleWorkbookReport,
+            ReceiptStage::OleWorkbookReport,
+            &[],
+            label,
         );
-        assert_precedence(&result, flushed == 0, "report size");
+        assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_workbook_picture_follows_flushed_report_blocks() -> io::Result<()> {
+    // The global records contribute 133 bytes and each empty worksheet adds 152.
+    let bof = "0809     16   BOF : Beginning of File\n";
+    let eof = "000a      0   EOF : End of File\n";
+    let sheet =
+        "0085      9   BOUNDSHEET : Sheet Information - worksheet or dialog sheet, visible\n";
+    let drawing = "00eb    309   MSODRAWINGGROUP : Microsoft Office Drawing Group\n";
+    for (count, flushed) in [
+        (2, 0),
+        (26, 0),
+        (27, 4096),
+        (32, 4096),
+        (53, 4096),
+        (54, 8192),
+        (64, 8192),
+    ] {
+        let workbook = ole_package::picture_sheets(JPEG, count);
+        let document = compound(&[("/Workbook", &workbook)])?;
+        let lines = [
+            bof,
+            &sheet.repeat(count),
+            drawing,
+            eof,
+            &[bof, eof].concat().repeat(count),
+        ]
+        .concat();
+        let report = [REPORT, &lines.as_bytes()[..flushed]].concat();
+        check_picture_order(&document, &report)?;
     }
     Ok(())
 }

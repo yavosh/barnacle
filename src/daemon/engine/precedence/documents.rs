@@ -127,11 +127,14 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                 }
             }
             ReceiptKind::Virtual => {
-                terminal == Returned
-                    && matches!(steps, [Call(RawSignatureEvaluation, Returned)])
+                matches!(steps, [Call(RawSignatureEvaluation, outcome)] if *outcome == terminal)
                     && match kind {
-                        "CL_TYPE_TEXT_ASCII" => true,
-                        "CL_TYPE_ANY" => workbook_report.replace(index as u16).is_none(),
+                        "CL_TYPE_TEXT_ASCII" => terminal == Returned,
+                        "CL_TYPE_ANY" => {
+                            coverage::workbook_report_profile(
+                                generation.qualification_identity.as_ref(),
+                            ) && workbook_report.replace((index as u16, terminal)).is_none()
+                        }
                         _ => false,
                     }
             }
@@ -397,7 +400,7 @@ fn ole_return(steps: &[ReceiptStep]) -> bool {
 fn drawing(
     steps: &[ReceiptStep],
     terminal: StageOutcome,
-    report: u16,
+    report: (u16, StageOutcome),
     is_jpeg: impl Fn(u16) -> bool,
 ) -> bool {
     let [
@@ -406,14 +409,28 @@ fn drawing(
         Call(OleWorkbookSurvey, Returned),
         Call(OleOfficeKind, Returned),
         Child(id),
-        Call(OleWorkbookReport, Returned),
+        Call(OleWorkbookReport, outcome),
         rest @ ..,
     ] = steps
     else {
         return false;
     };
     let mut rest = rest;
-    if *id != report || !ordered_children(steps) {
+    if (*id, *outcome) != report || !ordered_children(steps) {
+        return false;
+    }
+    if *outcome == Stopped {
+        return terminal == Stopped
+            && matches!(
+                rest,
+                [
+                    Call(OleWorkbookPass, Stopped),
+                    Call(OlePrecedence, Stopped),
+                    Call(BeforeRawDispatch, Stopped)
+                ]
+            );
+    }
+    if *outcome != Returned {
         return false;
     }
     loop {

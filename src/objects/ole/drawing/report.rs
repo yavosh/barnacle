@@ -32,7 +32,11 @@ impl Report {
         self.minimum = self.minimum.saturating_add(min);
         self.maximum = self.maximum.saturating_add(max);
     }
-    fn finish(mut self, input: &mut Input<'_>, sink: &mut dyn ChildSink) -> io::Result<Handling> {
+    fn finish(
+        mut self,
+        input: &mut Input<'_>,
+        sink: &mut dyn ChildSink,
+    ) -> io::Result<Option<Handling>> {
         // A full last block still belongs to stdio until a further byte is written.
         let flushed = |size: u64| size.saturating_sub(1) / BLOCK * BLOCK;
         let low = flushed(self.minimum);
@@ -40,22 +44,22 @@ impl Report {
         let total = |bytes: u64| bytes.saturating_add(REPORT_HEADER.len() as u64);
         if sink.child_limit().is_some() && total(high) <= sink.remaining() {
             sink.can_enter_child();
-            return Ok(Handling::Complete);
+            return Ok(None);
         }
         if low != high {
             // An interval between two sizes rejected for the same reason has a known outcome.
             let reason = sink.size_limit(total(low));
             if reason.is_some() && reason == sink.size_limit(total(high)) {
                 sink.skip_declared_size(total(low));
-                return Ok(Handling::Complete);
+                return Ok(None);
             }
-            return Ok(Handling::Incomplete);
+            return Ok(Some(Handling::Incomplete));
         }
         if sink.skip_declared_size(total(low)) || !sink.can_enter_child() {
-            return Ok(Handling::Complete);
+            return Ok(None);
         }
         if self.first_unknown.is_some_and(|known| known < low) {
-            return Ok(Handling::Incomplete);
+            return Ok(Some(Handling::Incomplete));
         }
         let Some(mut file) = self.spool.take() else {
             // Sizing established that the report fits. Re-read only when the estimate required it.
@@ -65,11 +69,11 @@ impl Report {
         let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
         let size = usize::try_from(total(low)).map_err(io::Error::other)?;
         file.with_bytes(|bytes| {
-            Ok(if sink.match_generic_view(&bytes[..size])? {
+            Ok(Some(if sink.match_generic_view(&bytes[..size])? {
                 Handling::Stopped
             } else {
                 Handling::Complete
-            })
+            }))
         })
     }
 }
@@ -280,11 +284,13 @@ fn formula(data: &[u8], out: &mut Report) -> io::Result<()> {
     Ok(())
 }
 
+// None means a limit skipped the report. Only a matched map can return
+// Complete or Stopped. An uncertain flushed range remains incomplete.
 pub(super) fn scan(
     input: &mut Input<'_>,
     sink: &mut dyn ChildSink,
     retain: bool,
-) -> io::Result<Handling> {
+) -> io::Result<Option<Handling>> {
     input.seek(SeekFrom::Start(0))?;
     let mut remaining = input.len();
     let mut buf = [0; MAX_RECORD];
@@ -296,7 +302,7 @@ pub(super) fn scan(
         let code = u16::from_le_bytes([header[0], header[1]]);
         let n = u16::from_le_bytes([header[2], header[3]]) as usize;
         if n > MAX_RECORD || n as u64 > remaining - 4 {
-            return Ok(Handling::Incomplete);
+            return Ok(Some(Handling::Incomplete));
         }
         remaining -= 4 + n as u64;
         if matches!(code, 6 | 0x85) {
