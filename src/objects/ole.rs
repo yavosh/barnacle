@@ -90,7 +90,14 @@ fn payload(stream: Input, sink: &mut dyn ChildSink) -> io::Result<bool> {
         n = size(&mut input)?;
     }
     let declared_size = u64::from(n);
-    let bytes = declared_size.min(total - input.stream_position()?);
+    let mut bytes = declared_size.min(total - input.stream_position()?);
+    let short_copy = bytes < declared_size;
+    if short_copy {
+        // Stock writes a block only after reading all of its requested bytes.
+        const COPY_BLOCK: u64 = 8192;
+        bytes -= bytes % COPY_BLOCK;
+        sink.record_handler_omission();
+    }
     if bytes <= 5 || sink.skip_declared_size(bytes) {
         let outcome = if bytes <= 5 && bytes == declared_size {
             StageOutcome::Unrecognized
@@ -99,6 +106,11 @@ fn payload(stream: Input, sink: &mut dyn ChildSink) -> io::Result<bool> {
         };
         sink.record_native_stage(Stage::OleNativePayload, outcome);
         return Ok(false);
+    }
+    if short_copy {
+        let stopped = sink.child(&mut input.take(bytes), None, None)?;
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
+        return Ok(stopped);
     }
     visit_child(
         input.take(bytes),

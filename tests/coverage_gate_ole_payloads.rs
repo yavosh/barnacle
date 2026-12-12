@@ -1,6 +1,8 @@
 //! Compare ordinary OLE streams and extracted text attachments.
 #[path = "common/coverage_gate.rs"]
 mod coverage_gate;
+#[path = "common/ole_package.rs"]
+mod ole_package;
 
 use barnacle::objects::{
     Limit, Object, Options, ReceiptStage, ScanRules, Stage, StageOutcome, StageScope,
@@ -8,8 +10,9 @@ use barnacle::objects::{
 };
 use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
 use flate2::{Compression, write::ZlibEncoder};
+use ole_package::{compound, package_document, package_document_with_size};
 use std::fs;
-use std::io::{self, Cursor, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 
 const PACKAGE_NOTE: &[u8; 46] = b"Ordinary second note inside compound storage.\n";
@@ -20,24 +23,10 @@ const PACKAGE: &str = "PackageAttachment";
 const POWERPOINT: &str = "PowerPointAttachment";
 const STREAM: &str = "RawStream";
 const SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
+const PACKAGE_BLOCK: usize = 8192;
 
-fn compound(streams: &[(&str, &[u8])]) -> io::Result<Vec<u8>> {
-    let mut document =
-        cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))?;
-    for &(stream, content) in streams {
-        document.create_stream(stream)?.write_all(content)?;
-    }
-    Ok(document.into_inner().into_inner())
-}
-
-fn package_document(note: &[u8]) -> io::Result<Vec<u8>> {
-    // Use the ordinary text-file Package layout from object_ole.rs.
-    let mut native = b"\x02\0note.txt\0note.txt\0\0\0\0\0\0\0\0\0note.txt\0".to_vec();
-    native.extend((note.len() as u32).to_le_bytes());
-    native.extend(note);
-    let mut stream = (native.len() as u32).to_le_bytes().to_vec();
-    stream.extend(native);
-    compound(&[("/\x01Ole10Native", &stream)])
+fn long_package_note() -> Vec<u8> {
+    PACKAGE_NOTE.repeat((2 * PACKAGE_BLOCK).div_ceil(PACKAGE_NOTE.len()) + 1)
 }
 
 fn powerpoint_document() -> io::Result<Vec<u8>> {
@@ -469,6 +458,74 @@ fn ole_package_receipts_distinguish_admission_and_short_payloads() -> io::Result
     Ok(())
 }
 
+#[test]
+fn ole_package_short_copy_retains_only_full_blocks() -> io::Result<()> {
+    let long = long_package_note();
+    let short_size = PACKAGE_NOTE.len() as u32 + 1;
+    let mut unframed = short_size.to_le_bytes().to_vec();
+    unframed.extend_from_slice(PACKAGE_NOTE);
+    for (label, document, note, retained) in [
+        (
+            "short first block",
+            package_document_with_size(PACKAGE_NOTE, short_size)?,
+            PACKAGE_NOTE.as_slice(),
+            None,
+        ),
+        (
+            "short unframed block",
+            compound(&[("/\x01Ole10Native", &unframed)])?,
+            PACKAGE_NOTE.as_slice(),
+            None,
+        ),
+        (
+            "short tail",
+            package_document_with_size(&long, long.len() as u32 + 1)?,
+            long.as_slice(),
+            Some(&long[..2 * PACKAGE_BLOCK]),
+        ),
+    ] {
+        let options = Options {
+            scan_html: false,
+            ..Options::default()
+        };
+        let mut raw = 0;
+        let mut extracted = 0;
+        let result = scan_document(&document, &options, |object| {
+            if object.parents.is_empty() {
+                return Verdict::Miss;
+            }
+            assert_eq!(object.parents.len(), 1, "{label}");
+            assert_eq!(object.parents[0].file_type, "CL_TYPE_MSOLE2", "{label}");
+            if Some(object.bytes) == retained {
+                extracted += 1;
+                return Verdict::Found("Local.RetainedPackage".into());
+            }
+            assert!(
+                object.bytes.len() > note.len() && object.bytes.ends_with(note),
+                "{label}"
+            );
+            raw += 1;
+            Verdict::Miss
+        })?;
+        assert_eq!(extracted, usize::from(retained.is_some()), "{label}");
+        assert_eq!(raw, usize::from(retained.is_none()), "{label}");
+        let verdict = retained.map_or(Verdict::Miss, |_| {
+            Verdict::Found("Local.RetainedPackage".into())
+        });
+        assert_eq!(result.verdict, verdict, "{label}");
+        assert!(result.handler_omission, "{label}");
+        assert!(!result.limit_reached, "{label}");
+        assert_receipts(
+            &result,
+            Stage::OleNativePayload,
+            ReceiptStage::OleNativePayload,
+            &[(StageOutcome::Incomplete, 1)],
+            label,
+        );
+    }
+    Ok(())
+}
+
 fn rule(bytes: &[u8], name: &str) -> io::Result<String> {
     Ok(format!(
         "{}:{}:CoverageGate.OlePayload.{name}\n",
@@ -602,5 +659,51 @@ fn verified_archive_ole_payload_stages_match_stock() -> io::Result<()> {
     );
     assert!(mismatches.is_empty(), "Reply mismatches: {mismatches:?}");
     assert_eq!((pairs, exact, incomplete), (38, 22, 16));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn verified_archive_ole_short_package_copy_matches_stock() -> io::Result<()> {
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let complete = package_document(PACKAGE_NOTE)?;
+    let short = package_document_with_size(PACKAGE_NOTE, PACKAGE_NOTE.len() as u32 + 1)?;
+    let long = long_package_note();
+    let tail = package_document_with_size(&long, long.len() as u32 + 1)?;
+    let rules = rule(PACKAGE_NOTE, PACKAGE)?
+        + &rule(&complete, "CompletePackageEnvelope")?
+        + &rule(&short, "ShortPackageEnvelope")?
+        + &rule(&tail, "ShortTailEnvelope")?
+        + &rule(&long[..2 * PACKAGE_BLOCK], "RetainedPackage")?;
+    let cases = [
+        ("complete Package", complete.as_slice(), PACKAGE, false),
+        (
+            "short first block",
+            short.as_slice(),
+            "ShortPackageEnvelope",
+            true,
+        ),
+        ("short tail", tail.as_slice(), "RetainedPackage", true),
+    ];
+    let inputs: Vec<_> = cases.iter().map(|(_, input, _, _)| *input).collect();
+    for (generation, db, version) in verified_generations(root.path())? {
+        let context = format!("{generation} ole-short-package-copy");
+        fs::write(db.join("ole-short-package.hdb"), &rules)?;
+        let replies = paired_scan(root.path(), &db, version, &context, "", &inputs)?;
+        assert_eq!(replies.len(), cases.len(), "{context}");
+        for ((label, _, name, omitted), (stock, candidate)) in cases.iter().zip(replies) {
+            let expected_stock = expected_reply(Some(name));
+            let expected_candidate = if *omitted {
+                INCOMPLETE
+            } else {
+                &expected_stock
+            };
+            eprintln!("{context} {label}: stock {stock:?}, candidate {candidate:?}");
+            assert_eq!(stock, expected_stock, "{context} {label}");
+            assert_eq!(candidate, expected_candidate, "{context} {label}");
+        }
+    }
     Ok(())
 }

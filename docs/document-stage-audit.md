@@ -233,7 +233,7 @@ The ledger also observes these native document calls.
 | `OleVbaEligibility` | The compound records an exclusion only after the supported inventory shows no stream name that enables stock VBA dispatch. A candidate or uncertain inventory records `Incomplete`. |
 | `OleWorkbookSurvey` | Each inspected Book or Workbook stream records whether its BIFF survey reached the exact declared stream boundary. This covers headers, sheet-type prefixes, and declared body spans. The HWP path records incomplete coverage for workbook candidates it skips. |
 | `OleOfficeKind` | Stream classification returns. |
-| `OleStream`, `OleNativePayload` | The parent records whether all declared bytes reached an admitted child. Short streams or payloads and incomplete reads have separate outcomes. |
+| `OleStream`, `OleNativePayload` | The parent records whether all declared bytes reached an admitted child. A short Package copy records `Incomplete` even if an earlier retained block matches. |
 | `OleMso` | The parent records MSO decoding and child admission. Complete evidence requires decoder completion, exact compressed input consumption, and agreement with the declared output length. |
 | `OleTemporaryPass`, `OleWorkbookPass`, `OlePowerPoint` | Applicable Office-specific pass calls return. |
 
@@ -532,7 +532,11 @@ Stock clamd enables the scan flag only with `GenerateMetadataJson yes`.
 The [pinned options](compatibility/clamd-options.txt) disable the flag, and Barnacle's configuration tests cover rejection of the enabled value.
 [Stock daemon configuration](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/clamd/server-th.c#L1286-L1287)
 The stock on-the-fly handler passes ordinary streams to the common scanner. [Stock stream scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1549-L1563)
-Stock opens native Package attachments in a separate pass. [Stock Package scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L1654-L1687)
+Stock opens native Package attachments in a separate pass. [Stock Package scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L1784-L1829)
+Stock copies each requested block only when the entire read succeeds.
+When the declared payload ends early, Barnacle keeps the complete 8192-byte blocks and records an omission before scanning them.
+The official finding gate withholds retained-child and later envelope findings after that omission.
+[Stock copy loop](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L1694-L1713) · [Stock copy buffer size](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/CMakeLists.txt#L950)
 Barnacle records an incomplete inventory if the budget prevents the directory walk or the property limit ends it early.
 It can still use the partial inventory to preserve finding order.
 Tagged parser failures also leave an incomplete receipt on the attempted stream or Package payload.
@@ -567,7 +571,9 @@ cargo test --release --locked --features qualification --test coverage_gate_ole_
 
 The [pinned OLE matrix](../tests/coverage_gate_ole_payloads.rs) compares ordinary raw streams, Package attachments, and PowerPoint attachments on both signed feeds.
 It covers competing envelope hashes, unrelated streams, disabled OLE parsing, and exact and one-byte-short scan budgets.
-All 38 comparisons passed with 22 exact findings and 16 expected incomplete replies.
+Before the Package copy change, all 38 comparisons passed with 22 exact findings and 16 expected incomplete replies.
+The separate Package copy matrix adds six pending pairs on the pinned feeds.
+The local controls cover a complete attachment, a short first block, and a retained block before a short tail.
 The [legacy Office stage matrix](../tests/coverage_gate_legacy_stages.rs) passed all 28 comparisons on the two signed feeds.
 It checks the presentation stream and an ordinary arithmetic workbook's embedded image.
 It also checks an unrelated rule, disabled OLE parsing, and child precedence over the container hash.

@@ -7,6 +7,8 @@ use sha2::Sha256;
 mod cud_fixture;
 #[path = "../../../tests/common/ole_mso.rs"]
 mod ole_mso;
+#[path = "../../../tests/common/ole_package.rs"]
+mod ole_package;
 #[path = "../../../tests/common/pe.rs"]
 mod pe;
 #[path = "../../../tests/common/pe_import.rs"]
@@ -414,6 +416,49 @@ fn archive_publication_requires_complete_mso_wrapper_evidence() -> io::Result<()
                 } else {
                     assert!(matches!(result, ScanResult::Found(hit) if hit.name == winner));
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn archive_publication_requires_complete_package_copy() -> io::Result<()> {
+    let note = b"The stationery order includes blue folders.";
+    let complete = ole_package::package_document(note)?;
+    let short = ole_package::package_document_with_size(note, note.len() as u32 + 1)?;
+    let mut longer_note = note.repeat(200);
+    longer_note.truncate(8193);
+    let retained = ole_package::package_document_with_size(&longer_note, 8194)?;
+    let fixture = Fixture::new();
+    fixture.write(
+        "receipt.hdb",
+        rule(note, "Package")
+            + &rule(&longer_note[..8192], "Retained")
+            + &rule(&short, "Envelope")
+            + &rule(&retained, "Envelope"),
+    );
+    let mut generation = Generation::load(&fixture.config)?;
+    for official in [false, true] {
+        generation.has_archive = official;
+        for (input, omitted, winner) in [
+            (complete.as_slice(), false, "Package.UNOFFICIAL"),
+            (short.as_slice(), true, "Envelope.UNOFFICIAL"),
+            (retained.as_slice(), true, "Retained.UNOFFICIAL"),
+        ] {
+            let result = generation.scan_checked_observed(
+                input,
+                || Ok(()),
+                |result| {
+                    assert_eq!(result.handler_omission, omitted);
+                    assert!(!result.limit_reached);
+                    assert_eq!(result.verdict, Verdict::Found(winner.into()));
+                },
+            )?;
+            if official && omitted {
+                assert!(matches!(result, ScanResult::Incomplete));
+            } else {
+                assert!(matches!(result, ScanResult::Found(hit) if hit.name == winner));
             }
         }
     }
