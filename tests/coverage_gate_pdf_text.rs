@@ -5,6 +5,9 @@ mod coverage_gate;
 mod pdf_artwork;
 #[path = "common/pdf_page.rs"]
 mod pdf_page;
+#[allow(dead_code)]
+#[path = "bytecode_reference/scalar.rs"]
+mod scalar;
 
 use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
 use pdf_artwork::{ARTWORK, artwork_page};
@@ -218,6 +221,100 @@ fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
             u64::from(!xref),
             "{profile}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn returned_pdf_requires_exact_offsets_and_completed_children() -> io::Result<()> {
+    use barnacle::bytecode::Program;
+    use barnacle::objects::{
+        Options, PdfHooks, ScanRules, Stage, StageOutcome, StageScope, Verdict,
+        scan_with_file_magic_result,
+    };
+    let scratch = tempfile::tempdir()?;
+    let hook = Program::compile(
+        scalar::pdf_phase_mask().as_bytes(),
+        u64::from(barnacle::PINNED_FLEVEL),
+    )?
+    .unwrap();
+    let hooks = PdfHooks {
+        programs: &[(None, hook)],
+        debug: false,
+        timeout: std::time::Duration::from_secs(1),
+    };
+    let stream = b"<< /Length 9\n>>\nstream\nwarehouse\nendstream";
+    let simple = document(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 0 /Kids [] >>",
+        stream,
+    ])?;
+    let ordinary = include_bytes!("fixtures/pdf/open/ordinary.pdf");
+    let page = flate_page(ORDINARY_PAGE_CONTENT)?;
+    let mut stale = simple.clone();
+    let row = stale.windows(10).position(|w| w == b"0000000015").unwrap();
+    stale[row + 9] = b'4';
+    let pending = document(&[stream, b"<< /Contents <FEFF> >>"])?;
+    let tiny_text = document(&[
+        b"<< /Type /Page /Contents 2 0 R >>",
+        b"<< /Length 10\n>>\nstream\n[(One)] TJ\nendstream",
+    ])?;
+    for (profile, file, enabled, max_files, proved) in [
+        ("direct", &simple[..], true, 0, true),
+        ("no hooks", &simple, false, 0, true),
+        ("stream and text", ordinary, true, 0, true),
+        ("page font", &page, true, 0, true),
+        ("stale offset", &stale, true, 0, false),
+        ("unvisited inline contents", &pending, false, 0, false),
+        ("tiny text", &tiny_text, false, 0, false),
+        ("last text denied", ordinary, true, 3, false),
+    ] {
+        let result = scan_with_file_magic_result(
+            file,
+            &Options {
+                scan_html: false,
+                max_files,
+                ..Options::default()
+            },
+            scratch.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: enabled.then_some(hooks),
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |_, _| Ok(Verdict::Miss),
+            || Ok(()),
+        )?;
+        let scope = StageScope::Object("CL_TYPE_PDF");
+        let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+        assert!(result.stage_evidence.receipts_accounted(), "{profile}");
+        assert_eq!(result.limit_reached, max_files != 0, "{profile}");
+        assert_eq!(
+            count(Stage::PdfPrecedence, StageOutcome::Returned),
+            u64::from(proved),
+            "{profile}"
+        );
+        assert_eq!(
+            count(Stage::PdfHookEnd, StageOutcome::Unrecognized),
+            u64::from(proved && enabled),
+            "{profile}"
+        );
+        if proved {
+            assert_eq!(result.verdict, Verdict::Miss, "{profile}");
+            assert_eq!(count(Stage::PdfHookEnd, StageOutcome::Returned), 0);
+            assert_eq!(
+                count(Stage::PdfText, StageOutcome::Returned),
+                u64::from(file == ordinary || file == page)
+            );
+        }
     }
     Ok(())
 }

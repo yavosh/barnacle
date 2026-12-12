@@ -2,11 +2,14 @@ use super::*;
 
 #[path = "../../../../tests/common/office_headers.rs"]
 mod office_headers;
+#[path = "../../../../tests/common/pdf_page.rs"]
+mod pdf_page;
+
+const EICAR: &[u8] = br"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_office_member_precedence() -> io::Result<()> {
-    const EICAR: &[u8] = br"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
     let later = later_daily_from_env()?;
     let mut cases = vec![("CL_TYPE_MSOLE2", ole_package::package_document(EICAR)?)];
     for (kind, part) in [
@@ -24,11 +27,6 @@ fn signed_office_member_precedence() -> io::Result<()> {
             )?,
         ));
     }
-    let pdf = include_bytes!("../../../../tests/fixtures/pdf/open/ordinary.pdf");
-    let mut siblings = [("note.pdf", pdf.as_slice()), ("control.txt", EICAR)];
-    let earlier_pdf = zip::zip(&siblings, true, false, false)?;
-    siblings.reverse();
-    let later_pdf = zip::zip(&siblings, true, false, false)?;
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
@@ -36,11 +34,7 @@ fn signed_office_member_precedence() -> io::Result<()> {
         {
             let (_daemon, socket) =
                 start_verified_stock(&f, "DisableCache yes\nStreamMaxLength 25M\n", version)?;
-            for bytes in cases
-                .iter()
-                .map(|(_, bytes)| bytes)
-                .chain([&earlier_pdf, &later_pdf])
-            {
+            for (_, bytes) in &cases {
                 assert_eq!(
                     stock::unix_request(&socket, &stock::stream_frame(bytes)?)?,
                     "stream: Eicar-Test-Signature FOUND\0",
@@ -62,26 +56,6 @@ fn signed_office_member_precedence() -> io::Result<()> {
             assert!(
                 matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
             );
-        }
-        for (bytes, saw_pdf) in [(&earlier_pdf, true), (&later_pdf, false)] {
-            let reply = db.scan_checked_observed(
-                bytes.as_slice(),
-                || Ok(()),
-                |result| {
-                    assert_eq!(
-                        result.verdict,
-                        Verdict::Found("Eicar-Test-Signature".into())
-                    );
-                    assert_eq!(result.encountered_types.contains(&"CL_TYPE_PDF"), saw_pdf);
-                },
-            )?;
-            if saw_pdf {
-                assert!(matches!(reply, ScanResult::Incomplete));
-            } else {
-                assert!(
-                    matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
-                );
-            }
         }
         drop(db);
         // The same signatures and objects require fresh qualification when caching changes.
@@ -470,6 +444,173 @@ fn signed_document_local_rule_selection() -> io::Result<()> {
                 ],
             )?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_document_siblings() -> io::Result<()> {
+    use pdf_page::*;
+    let later = later_daily_from_env()?;
+    let pdf = document(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 0 /Kids [] >>",
+        b"<< /Length 9\n>>\nstream\nwarehouse\nendstream",
+    ])?;
+    let mut stale = pdf.clone();
+    let row = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap()
+        + b"xref\n0 4\n0000000000 65535 f \n".len();
+    stale[row + 9] += 1;
+    let page = flate_page(ORDINARY_PAGE_CONTENT)?;
+    let compound = ole_package::compound(&[
+        ("/Notes", ORDINARY_PAGE_TEXT),
+        ("/Report", b"ordinary report"),
+    ])?;
+    let package = ole_package::package_document(ORDINARY_PAGE_TEXT)?;
+    // The last field counts required returns. None means the document must
+    // keep the later finding incomplete even if the internal matcher reports it.
+    let mut cases = vec![
+        ("report.pdf", "CL_TYPE_PDF", pdf, Some(1)),
+        ("stale.pdf", "CL_TYPE_PDF", stale, None),
+        ("page.pdf", "CL_TYPE_PDF", page, Some(1)),
+        ("notes.ole", "CL_TYPE_MSOLE2", compound, Some(1)),
+        ("package.ole", "CL_TYPE_MSOLE2", package, None),
+        (
+            "ordinary.pdf",
+            "CL_TYPE_PDF",
+            include_bytes!("../../../../tests/fixtures/pdf/open/ordinary.pdf").to_vec(),
+            Some(1),
+        ),
+    ];
+    for (name, kind, part, count, descriptor) in [
+        (
+            "report.docx",
+            "CL_TYPE_OOXML_WORD",
+            "word/document.xml",
+            2,
+            false,
+        ),
+        (
+            "report.xlsx",
+            "CL_TYPE_OOXML_XL",
+            "xl/workbook.xml",
+            2,
+            false,
+        ),
+        (
+            "report.pptx",
+            "CL_TYPE_OOXML_PPT",
+            "ppt/presentation.xml",
+            2,
+            false,
+        ),
+        (
+            "single.docx",
+            "CL_TYPE_OOXML_WORD",
+            "word/document.xml",
+            1,
+            false,
+        ),
+        (
+            "multiple.xlsx",
+            "CL_TYPE_OOXML_XL",
+            "xl/workbook.xml",
+            3,
+            false,
+        ),
+        (
+            "descriptor.pptx",
+            "CL_TYPE_OOXML_PPT",
+            "ppt/presentation.xml",
+            2,
+            true,
+        ),
+    ] {
+        let entries = [
+            (part, b"ordinary report".as_slice()),
+            ("media/note.txt", ORDINARY_PAGE_TEXT),
+            ("media/list.txt", b"office supplies"),
+        ];
+        let office = zip::zip(&entries[..count], true, descriptor, false)?;
+        cases.push((
+            name,
+            kind,
+            office,
+            (!descriptor).then_some((count - 1) as u64),
+        ));
+    }
+    let mut archives = Vec::new();
+    for (name, kind, doc, expected) in &cases {
+        let mut entries = [(*name, doc.as_slice()), ("control.txt", EICAR)];
+        for first in [true, false] {
+            archives.push((
+                *name,
+                *kind,
+                first,
+                *expected,
+                zip::zip(&entries, true, false, false)?,
+            ));
+            entries.reverse();
+        }
+    }
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        f.config.stream_max_length = 25 << 20;
+        {
+            let (_daemon, socket) =
+                start_verified_stock(&f, "DisableCache yes\nStreamMaxLength 25M\n", version)?;
+            for (name, _, first, _, bytes) in &archives {
+                assert_eq!(
+                    stock::unix_request(&socket, &stock::stream_frame(bytes)?)?,
+                    "stream: Eicar-Test-Signature FOUND\0",
+                    "{version} {name} {first}"
+                );
+            }
+        }
+        let db = Generation::load(&f.config)?;
+        assert_eq!(db.version(), version);
+        let mut differences = Vec::new();
+        for &(name, kind, first, expected, ref bytes) in &archives {
+            let reply = db.scan_checked_observed(
+                bytes.as_slice(),
+                || Ok(()),
+                |r| {
+                    assert_eq!(
+                        r.verdict,
+                        Verdict::Found("Eicar-Test-Signature".into()),
+                        "{name}"
+                    );
+                    assert_eq!(r.encountered_types.contains(&kind), first, "{name}");
+                    if first {
+                        use objects::{Stage, StageOutcome::Returned, StageScope::Object};
+                        let (scope, stage) = match kind {
+                            "CL_TYPE_MSOLE2" => (kind, Stage::OlePrecedence),
+                            "CL_TYPE_PDF" => (kind, Stage::PdfPrecedence),
+                            _ => ("CL_TYPE_ZIP", Stage::ZipLocalHeader),
+                        };
+                        assert_eq!(
+                            r.stage_evidence.count(Object(scope), stage, Returned),
+                            expected.unwrap_or(0),
+                            "{name}"
+                        );
+                    }
+                },
+            )?;
+            let found = match reply {
+                ScanResult::Found(hit) => {
+                    assert_eq!(hit.name, "Eicar-Test-Signature");
+                    true
+                }
+                ScanResult::Incomplete => false,
+                _ => panic!("unexpected public reply for {name}"),
+            };
+            if found != (!first || expected.is_some()) {
+                differences.push((name, first, found));
+            }
+        }
+        assert!(differences.is_empty(), "{version}: {differences:?}");
     }
     Ok(())
 }

@@ -306,8 +306,14 @@ They require the exact internal and public name, including two nested OLE proofs
 Four more controls use the standard EICAR test string in a Package attachment and three Office ZIP packages.
 Each ZIP control visits an ordinary member before the test string.
 Enabling the cache withholds all four findings on each feed.
-Two sibling orders per feed place an ordinary PDF before or after a standard EICAR control.
-Only the earlier PDF blocks publication.
+The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 12 documents before and after the standard EICAR control.
+It covers four PDFs, two compound documents and six Office ZIP packages on each feed.
+Stock selected the EICAR signature in all 48 cases. Barnacle selected the same internal name in every case.
+Barnacle published 42 findings and withheld six.
+The earlier document blocked publication for a stale PDF table, a temporary Package pass and an Office data descriptor.
+Reversing the order published the finding before the unqualified document was visited.
+The [stage audit](document-stage-audit.md#earlier-document-siblings) lists the evidence for each completed document.
+These checks apply to finding precedence only. Signed misses remain incomplete.
 The [large compound stream comparison](../tests/coverage_gate_ole_payloads.rs) checks two file versions on both feeds.
 Stock selected the child in version 3 and the envelope in version 4.
 Both local overlays remained incomplete. The native precedence check accepts only version 3.

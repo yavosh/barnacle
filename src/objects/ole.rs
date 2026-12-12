@@ -390,6 +390,9 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         },
     );
     let mut prefix = Prefix::select(&directory, verified, temporary_pass);
+    if prefix == Prefix::OnTheFly && directory::possible_encryption(bytes) {
+        prefix = Prefix::Unknown;
+    }
     if let Some(flags) = hwp::header(&mut doc, &directory, sink)? {
         if temporary_pass {
             return Ok(Handling::Incomplete);
@@ -442,15 +445,24 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             sink.record_native_handling(Stage::OleWorkbookPass, result);
             return Ok(result);
         }
+        let before = sink.files_scanned();
         for (preceding, entry) in directory.streams.iter().enumerate() {
             sink.check()?;
             if sink.ole_directory_limit(entry.depth, preceding) {
                 sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
-                break;
+                return Ok(Handling::Complete);
             }
             if let Some(result) = raw(&mut doc, &directory, entry, None, &mut prefix, sink)? {
                 return Ok(result);
             }
+        }
+        // Each stream must admit exactly one child. The daemon checks its returned receipt.
+        if prefix == Prefix::OnTheFly
+            && sink.recorded_limit().is_none()
+            && sink.files_scanned().checked_sub(before) == Some(directory.streams.len())
+            && directory.plain_root_streams(bytes)
+        {
+            sink.record_native_stage(Stage::OlePrecedence, StageOutcome::Returned);
         }
         return Ok(Handling::Complete);
     }

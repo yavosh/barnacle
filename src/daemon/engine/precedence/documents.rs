@@ -70,14 +70,26 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                     return false;
                 };
                 match kind {
-                    "CL_TYPE_MSOLE2" => stopping_child.is_some() && ole(calls),
-                    "CL_TYPE_PDF" => stopping_child.is_some() && pdf(calls),
+                    "CL_TYPE_MSOLE2" => {
+                        (terminal == Returned || stopping_child.is_some()) && ole(calls, terminal)
+                    }
+                    "CL_TYPE_PDF" => {
+                        (terminal == Returned || stopping_child.is_some()) && pdf(calls, terminal)
+                    }
                     "CL_TYPE_OOXML_WORD" | "CL_TYPE_OOXML_XL" | "CL_TYPE_OOXML_PPT"
                     | "CL_TYPE_ZIP" => zip(
                         calls,
                         generation.metadata.has_zip(kind),
                         terminal,
                         stopping_child.is_some(),
+                        (kind != "CL_TYPE_ZIP").then_some(|child: u16| {
+                            let Some(frame) = order[..index].get(usize::from(child)) else {
+                                return false;
+                            };
+                            let child = &patterns[usize::from(frame.pattern_index)].pattern;
+                            child.kind == ReceiptKind::Embedded
+                                && child.initial_type == "CL_TYPE_ZIP"
+                        }),
                     ),
                     "CL_TYPE_MSCAB" => {
                         stopping_child.is_some()
@@ -92,6 +104,9 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                     && matches!(steps, [Call(RawSignatureEvaluation, Returned)])
             }
             ReceiptKind::Embedded => match kind {
+                "CL_TYPE_ZIP" => {
+                    terminal == Returned && embedded_zip(steps, generation.metadata.has_zip(kind))
+                }
                 "CL_TYPE_ISHIELD_MSI" => {
                     stopping_child.is_some()
                         && matches!(steps,
@@ -183,7 +198,33 @@ fn ordinary(kind: &str, steps: &[ReceiptStep], terminal: StageOutcome, child_sto
         if children.is_empty() || kind == "CL_TYPE_MSEXE" && children.iter().all(|s| matches!(s, Child(_))))
 }
 
-fn zip(steps: &[ReceiptStep], metadata: bool, terminal: StageOutcome, child_stop: bool) -> bool {
+fn embedded_zip(steps: &[ReceiptStep], metadata: bool) -> bool {
+    let steps = if metadata {
+        let [Call(ZipLocalMetadata, Returned), rest @ ..] = steps else {
+            return false;
+        };
+        rest
+    } else {
+        steps
+    };
+    matches!(
+        steps,
+        [
+            Call(ZipLocalHeader, Returned),
+            Child(_),
+            Call(ZipMember, Returned),
+            Call(EmbeddedHandler, Returned)
+        ]
+    )
+}
+
+fn zip(
+    steps: &[ReceiptStep],
+    metadata: bool,
+    terminal: StageOutcome,
+    child_stop: bool,
+    office_suffix: Option<impl Fn(u16) -> bool>,
+) -> bool {
     let mut steps = steps;
     let mut headers = 0;
     while let [
@@ -231,27 +272,42 @@ fn zip(steps: &[ReceiptStep], metadata: bool, terminal: StageOutcome, child_stop
     else {
         return false;
     };
-    match terminal {
-        Stopped => matches!(rest, [Call(RawSignatureEvaluation, Stopped)]),
-        Returned => matches!(
-            rest,
-            [
-                Call(RawSignatureEvaluation, Returned),
-                Call(RawTypeFinish, Returned),
-                Call(RawTypeDispatch, Unrecognized),
-                Call(AfterRawDispatch, Unrecognized)
-            ]
-        ),
-        _ => false,
+    if terminal == Stopped {
+        return matches!(rest, [Call(RawSignatureEvaluation, Stopped)]);
     }
+    let [
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        raw @ ..,
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ] = rest
+    else {
+        return false;
+    };
+    let Some(office_suffix) = office_suffix else {
+        return raw.is_empty();
+    };
+    // Under the pinned Office profile, the offset-zero header stays on the
+    // original map. Each later local header gets a single embedded ZIP pass.
+    let [Call(ZipCandidate, Unrecognized), suffixes @ ..] = raw else {
+        return false;
+    };
+    let (visits, tail) = suffixes.as_chunks::<3>();
+    tail.is_empty()
+        && visits.len() + 1 == prior
+        && visits.iter().all(|visit| {
+            matches!(visit,
+            [Call(ZipCandidate, Returned), Child(child), Call(ZipEmbedded, Returned)]
+                if office_suffix(*child))
+        })
 }
 
-fn ole(steps: &[ReceiptStep]) -> bool {
+fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     let [
         Call(OleInventory, Returned),
         Call(OleVbaEligibility, eligibility),
         rest @ ..,
-        Call(BeforeRawDispatch, Stopped),
     ] = steps
     else {
         return false;
@@ -267,6 +323,26 @@ fn ole(steps: &[ReceiptStep]) -> bool {
         streams += 1;
         rest = next;
     }
+    if terminal == Returned {
+        return *eligibility == Unrecognized
+            && streams > 0
+            && streams == survey
+            && matches!(
+                rest,
+                [
+                    Call(OlePrecedence, Returned),
+                    Call(BeforeRawDispatch, Returned),
+                    Call(RawTypePrepare, Returned),
+                    Call(RawSignatureEvaluation, Returned),
+                    Call(RawTypeFinish, Returned),
+                    Call(RawTypeDispatch, Unrecognized),
+                    Call(AfterRawDispatch, Unrecognized),
+                ]
+            );
+    }
+    let [rest @ .., Call(BeforeRawDispatch, Stopped)] = rest else {
+        return false;
+    };
     match eligibility {
         Unrecognized => {
             survey > streams
@@ -308,7 +384,7 @@ fn ole(steps: &[ReceiptStep]) -> bool {
     }
 }
 
-fn pdf(steps: &[ReceiptStep]) -> bool {
+fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     let [
         Call(BeforeRawDispatch, Returned),
         Call(RawTypePrepare, Returned),
@@ -317,17 +393,23 @@ fn pdf(steps: &[ReceiptStep]) -> bool {
         Call(RawTypeDispatch, Unrecognized),
         Call(PdfHookPre, Returned),
         Call(PdfInventory, Returned),
-        Call(PdfCrossReference, Returned | Incomplete),
+        Call(PdfCrossReference, xref),
         Call(PdfHookParsed, Returned),
-        objects @ ..,
-        Call(PdfPhysicalObject, Stopped),
-        Call(PdfPrecedence, Stopped),
-        Call(AfterRawDispatch, Stopped),
+        body @ ..,
+        Call(PdfPrecedence, proof),
+        Call(AfterRawDispatch, dispatch),
     ] = steps
     else {
         return false;
     };
-    let mut objects = objects;
+    if *proof != terminal || *dispatch != terminal {
+        return false;
+    }
+    let mut objects = match (terminal, xref, body) {
+        (Returned, Returned, [objects @ .., Call(PdfHookEnd, Unrecognized)]) => objects,
+        (Stopped, Returned | Incomplete, objects) => objects,
+        _ => return false,
+    };
     while let [Call(PdfPhysicalObject, Unrecognized), rest @ ..] = objects {
         objects = rest;
     }
@@ -335,8 +417,11 @@ fn pdf(steps: &[ReceiptStep]) -> bool {
         let [Child(_), Call(PdfStream, outcome), rest @ ..] = objects else {
             return false;
         };
+        let stopped = |tail: &[ReceiptStep]| {
+            terminal == Stopped && matches!(tail, [Call(PdfPhysicalObject, Stopped)])
+        };
         if *outcome == Stopped {
-            return rest.is_empty();
+            return stopped(rest);
         }
         let [Call(PdfHookPostDump, Returned), rest @ ..] = rest else {
             return false;
@@ -345,7 +430,7 @@ fn pdf(steps: &[ReceiptStep]) -> bool {
             return false;
         }
         objects = match rest {
-            [Child(_), Call(PdfText, Stopped)] => return true,
+            [Child(_), Call(PdfText, Stopped), tail @ ..] => return stopped(tail),
             [
                 Child(_),
                 Call(PdfText, Returned),
@@ -355,6 +440,9 @@ fn pdf(steps: &[ReceiptStep]) -> bool {
             | [Call(PdfPhysicalObject, Returned), next @ ..] => next,
             _ => return false,
         };
+        if objects.is_empty() {
+            return terminal == Returned;
+        }
     }
 }
 

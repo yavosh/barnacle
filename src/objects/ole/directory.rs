@@ -15,6 +15,13 @@ fn word(data: &[u8], offset: usize) -> Option<u32> {
     ))
 }
 
+// Before walking v3 streams, stock probes for encryption independently of their names.
+// Only AES-128 can select its encrypted on-the-fly handler.
+pub(super) fn possible_encryption(bytes: &[u8]) -> bool {
+    const ALGORITHM_ID: usize = 4 * HEADER + 20;
+    word(bytes, ALGORITHM_ID) == Some(0x660e)
+}
+
 struct Directory<'a>(Vec<&'a [u8]>);
 
 impl<'a> Directory<'a> {
@@ -115,6 +122,14 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
+    pub(super) fn plain_root_streams(&self, bytes: &[u8]) -> bool {
+        !self.streams.is_empty()
+            && self.folders.is_empty()
+            && self.streams.iter().all(|entry| entry.size > 5)
+            && bytes.len().is_multiple_of(HEADER)
+            && word(bytes, 72) == Some(0) // No extended FAT.
+    }
+
     pub fn path(&self, stream: &Stream) -> PathBuf {
         let mut stack = Vec::new();
         let mut dir = stream.parent;
@@ -155,7 +170,7 @@ impl Inventory {
             stock_layout: bytes[26..28] == [3, 0]
                 && word(root, 68) == Some(NONE)
                 && word(root, 72) == Some(NONE)
-                && bytes[32..34] == [6, 0]
+                && word(bytes, 32) == Some(6)
                 && word(bytes, 56) == Some(4096),
             ..Self::default()
         };

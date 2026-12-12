@@ -137,6 +137,11 @@ impl<'a> Hooks<'a> {
         self.continued.get() && self.objects.is_some()
     }
 
+    // cli_pdf runs END after successful extraction only for a nonzero flag word.
+    pub fn end_excluded(&self) -> bool {
+        self.continued() && self.flags == Some(0) && !self.known_nonzero
+    }
+
     pub fn parent_phase(
         &self,
         phase: PdfPhase,
@@ -617,6 +622,13 @@ pub(super) fn passive_token(token: &[u8]) -> bool {
             | b"/EF"
             | b"/F"
             | b"/Resources"
+            // These font names have no entry in stock's pdfname_actions.
+            | b"/Font"
+            | b"/F1"
+            | b"/Subtype"
+            | b"/Type1"
+            | b"/BaseFont"
+            | b"/Helvetica"
     ) || token.len() <= 20
         && token.first().is_some_and(u8::is_ascii_digit)
         && token.iter().all(u8::is_ascii_digit)
@@ -678,7 +690,9 @@ mod tests {
         let mut hooks = Hooks::new(header, 0);
         assert_eq!(hooks.flags, Some(0));
         assert!(!hooks.known_nonzero);
+        assert!(hooks.end_excluded());
         hooks.unknown_flags();
+        assert!(!hooks.end_excluded());
         hooks.filter_dictionary(body, &dict);
         assert!(hooks.known_nonzero);
         assert_eq!(hooks.flags, None);
@@ -686,5 +700,6 @@ mod tests {
         let mut hooks = Hooks::new(header, 0);
         hooks.filter_dictionary(body, &dict);
         assert_eq!(hooks.flags, Some(1 << 14));
+        assert!(!hooks.end_excluded());
     }
 }

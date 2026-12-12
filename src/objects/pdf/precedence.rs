@@ -1,11 +1,11 @@
-//! Evidence for a physical stream stop in ClamAV 1.4.3's pdf_find_and_extract_objs.
-//! The classic xref is diagnostic here. Stock finds all objects by raw markers,
-//! sets indirect flags, then extracts in discovery order until the first stop.
+//! Physical traversal evidence for ClamAV 1.4.3's pdf_find_and_extract_objs.
+//! Stock finds objects by raw markers, sets indirect flags, then extracts in
+//! discovery order. Only an immediate stop can tolerate stale xref offsets.
 use super::{Filter, Object, Pdf, TOKEN_BLOCK, Tokens, hooks, number, read_name};
 use memchr::memmem;
 
-/// Identify the physical table and count proved non-dumps. A later inline Contents object is still pending if
-/// extraction ever reaches it. No proof covers a miss or finalization.
+/// Identify the physical table and count proved non-dumps. An inline Contents
+/// object after the last stream stays pending and disqualifies a full return.
 pub(super) fn inventory(data: &[u8], pdf: &Pdf<'_>) -> Option<(usize, usize)> {
     if data.len() > TOKEN_BLOCK
         || !matches!(
