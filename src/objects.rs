@@ -1478,6 +1478,11 @@ impl Traversal<'_> {
         builtin: bool,
         types: Option<&file_magic::RawTypes>,
     ) -> io::Result<Handling> {
+        let zip_eligible =
+            self.options.scan_archive && self.options.scan_zip && file_type.name != "CL_TYPE_ZIP";
+        if zip_eligible && types.is_some_and(|types| types.zip_collection_capped) {
+            embedded::record_zip_candidate(self, true, false);
+        }
         let builtin = builtin
             && (self.options.scan_archive
                 || self.options.scan_pe && embedded::pe_carrier(file_type.name)
@@ -1566,10 +1571,7 @@ impl Traversal<'_> {
                 self.check()?;
                 let queued = embedded::can_queue(hit.name, count, self.options.max_files);
                 if hit.name == "CL_TYPE_ZIPSFX" {
-                    let eligible = self.options.scan_archive
-                        && self.options.scan_zip
-                        && (1..=bytes.len()).contains(&hit.offset)
-                        && file_type.name != "CL_TYPE_ZIP";
+                    let eligible = zip_eligible && (1..=bytes.len()).contains(&hit.offset);
                     embedded::record_zip_candidate(self, eligible, queued);
                 }
                 if !queued {

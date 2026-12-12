@@ -1170,6 +1170,155 @@ fn zip_candidate_receipts_distinguish_configured_hits_and_queue_rejection() -> i
 }
 
 #[test]
+fn configured_zip_collection_cap_records_one_omission() -> io::Result<()> {
+    let archive = zip::zip(&[("note.txt", b"notes")], false, false, false)?;
+    let mut carrier = b"Office report with ZIP appendices\n".to_vec();
+    carrier.resize(2048, b' ');
+    for _ in 0..5 {
+        carrier.extend_from_slice(&archive);
+    }
+    let root = tempfile::tempdir()?;
+    let types = root.path().join("configured-appendices.ftm");
+    // The fixed type rule replaces built-in magic so only configured hits are counted.
+    std::fs::write(
+        &types,
+        concat!(
+            "0:0:4f6666696365:Office report:CL_TYPE_ANY:CL_TYPE_TEXT_ASCII\n",
+            "1:*:504b0304:Office appendix:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n",
+        ),
+    )?;
+    let file_magic = FileMagic::load(&[&types], crate::PINNED_FLEVEL)?;
+    let scope = StageScope::Object("CL_TYPE_TEXT_ASCII");
+    for (label, max_files, scan_archive, scan_zip, queued, excluded, omitted) in [
+        ("collection cap", 2, true, true, 3, 0, 1),
+        ("exact allowance", 4, true, true, 5, 0, 0),
+        ("unlimited", 0, true, true, 5, 0, 0),
+        ("archive parser disabled", 2, false, true, 0, 3, 0),
+        ("ZIP parser disabled", 2, true, false, 0, 3, 0),
+    ] {
+        let options = Options {
+            max_files,
+            scan_archive,
+            scan_zip,
+            scan_html: false,
+            ..Options::default()
+        };
+        let result = observe_with_matchers(&carrier, &options, None, Some(&file_magic), |_| {
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Miss, "{label}");
+        assert!(result.finished, "{label}");
+        assert!(!result.limit_reached, "{label}");
+        let evidence = &result.stage_evidence;
+        assert!(evidence.receipts_accounted(), "{label}");
+        let root = evidence
+            .receipts()
+            .find(|receipt| receipt.pattern.root)
+            .unwrap();
+        assert_eq!(root.pattern.initial_type, "CL_TYPE_TEXT_ASCII", "{label}");
+        let candidates: Vec<_> = root
+            .pattern
+            .observations
+            .iter()
+            .filter(|entry| entry.stage == ReceiptStage::ZipCandidate)
+            .map(|entry| (entry.scope, entry.outcome, entry.count))
+            .collect();
+        let expected: Vec<_> = [
+            (StageOutcome::Returned, queued),
+            (StageOutcome::Unrecognized, excluded),
+            (StageOutcome::Incomplete, omitted),
+        ]
+        .into_iter()
+        .filter(|&(_, count)| count != 0)
+        .map(|(outcome, count)| (scope, outcome, count))
+        .collect();
+        assert_eq!(candidates, expected, "{label}");
+        assert_eq!(
+            evidence.count(scope, Stage::ZipEmbedded, StageOutcome::Returned),
+            queued,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn configured_zip_collection_cap_excludes_offset_zero_and_zip_carrier() -> io::Result<()> {
+    let appendix = zip::zip(&[("note.txt", b"notes")], false, false, false)?;
+    let mut report = b"Office report with ZIP appendices\n".to_vec();
+    report.resize(2048, b' ');
+    for _ in 0..3 {
+        report.extend_from_slice(&appendix);
+    }
+    report.extend_from_slice(b"End of report\n");
+    let root = tempfile::tempdir()?;
+    let types = root.path().join("configured-exclusions.ftm");
+    std::fs::write(
+        &types,
+        concat!(
+            "0:0:4f6666696365:Office report:CL_TYPE_ANY:CL_TYPE_TEXT_ASCII\n",
+            "0:0:504b0304:Ordinary ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n",
+            "1:*:504b0304:Office appendix:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n",
+            "1:0:4f6666696365*456e64206f66207265706f7274:Report markers:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n",
+        ),
+    )?;
+    let file_magic = FileMagic::load(&[&types], crate::PINNED_FLEVEL)?;
+    let scope = StageScope::Object("CL_TYPE_TEXT_ASCII");
+    // The multipart rule reaches the queue after the three appendices and starts at zero.
+    for (max_files, excluded) in [(0, 1), (2, 0)] {
+        let options = Options {
+            max_files,
+            scan_html: false,
+            ..Options::default()
+        };
+        let result = observe_with_matchers(&report, &options, None, Some(&file_magic), |_| {
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Miss);
+        assert_eq!(result.root_type, Some("CL_TYPE_TEXT_ASCII"));
+        let evidence = &result.stage_evidence;
+        for (outcome, count) in [
+            (StageOutcome::Returned, 3),
+            (StageOutcome::Unrecognized, excluded),
+            (StageOutcome::Incomplete, 0),
+        ] {
+            assert_eq!(
+                evidence.count(scope, Stage::ZipCandidate, outcome),
+                count,
+                "max_files={max_files}, outcome={outcome:?}"
+            );
+        }
+    }
+
+    let archive = zip::zip(
+        &[
+            ("a.txt", b"alpha"),
+            ("b.txt", b"bravo"),
+            ("c.txt", b"notes"),
+        ],
+        false,
+        false,
+        false,
+    )?;
+    let options = Options {
+        max_files: 2,
+        ..Options::default()
+    };
+    let result = observe_with_matchers(&archive, &options, None, Some(&file_magic), |_| {
+        Verdict::Miss
+    })?;
+    assert_eq!(result.root_type, Some("CL_TYPE_ZIP"));
+    assert!(result.limit_reached);
+    assert!(
+        result
+            .stage_evidence
+            .entries()
+            .all(|entry| entry.stage != Stage::ZipCandidate)
+    );
+    Ok(())
+}
+
+#[test]
 fn traversal_evidence_includes_normalized_text_views() -> io::Result<()> {
     let mut bytes = vec![0xff, 0xfe];
     for point in "office stationery receipt".encode_utf16() {
