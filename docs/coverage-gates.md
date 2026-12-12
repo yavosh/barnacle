@@ -311,10 +311,18 @@ Local overlays kept all 36 public replies incomplete.
 The stored AES controls check the attachment before the page. A separate rule set selects the page alone.
 The workbook controls check the report before the picture and the picture before the enclosing document.
 Two distinct JPEGs compete in both store orders. Both scanners selected the first image on each feed.
-The [local workbook tests](../tests/coverage_gate_ole_payloads.rs) compare two and 32 empty worksheets.
-Both scans reach the picture. Only the workbook with the shorter report establishes picture precedence.
+The [local workbook tests](../tests/coverage_gate_ole_payloads.rs) verify the exact report bytes before each picture.
+For the empty worksheet controls, the report grows from 117 to 4,213 bytes at 27 sheets.
+It reaches 8,309 bytes at 54 sheets. Denied report admission leaves a later picture unqualified.
 The header checks include generic ZIP rules alone and with competing whole-file hashes.
 The remaining 18 cases check XML attachments and both orders of ZIP siblings.
+
+The [workbook report comparisons](../src/daemon/engine/tests/document_precedence/workbook.rs) cover 1, 26, 27, 32, 53, 54 and 64 worksheets.
+On each feed, a report hash won before the picture and document hashes.
+A generic body rule won before the report hash. A text-only rule left the picture first without a report hash.
+All 42 internal names matched stock. The signed policy accepted each observed sequence while local rules kept public replies incomplete.
+With only the signed databases, both scanners reported the later ZIP finding in all 14 cases.
+Run these checks with `cargo test --release --locked --bin barnacle signed_workbook_report -- --ignored --nocapture`.
 
 A further 28 [local rule comparisons](../src/daemon/engine/tests/document_precedence.rs) checked which rule wins after suppression.
 Each feed used two configurations for PDF, DOCX, XLSX, PPTX, a compound Package, XLS and PPT.

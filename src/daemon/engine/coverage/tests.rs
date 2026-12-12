@@ -20,6 +20,7 @@ fn modeled_identity(scratch_root: &Path) -> QualificationIdentity {
             ..BuildScope::current()
         },
         scratch: ScratchBinding::capture(scratch_root).unwrap(),
+        report_block_size: Some(4096),
         requested: RequestedProfile::capture(&config, config.pua_policy().unwrap()),
         effective: EffectiveProfile {
             objects: config.objects.clone(),
@@ -37,6 +38,18 @@ fn modeled_identity(scratch_root: &Path) -> QualificationIdentity {
             has_hash_rules: false,
         },
     }
+}
+
+#[test]
+fn workbook_reports_require_the_pinned_stdio_block_size() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut identity = modeled_identity(dir.path());
+    assert!(workbook_report_profile(Some(&identity)));
+    for size in [None, Some(512), Some(8192)] {
+        identity.report_block_size = size;
+        assert!(!workbook_report_profile(Some(&identity)));
+    }
+    Ok(())
 }
 
 fn observed_receipt(scratch_root: &Path, matcher_result: Verdict) -> io::Result<TraversalResult> {

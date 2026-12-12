@@ -173,12 +173,18 @@ The [compound checks](../tests/coverage_gate_ole_payloads.rs) exclude storage tr
 The [workbook survey](../src/objects/ole/office.rs) requires complete BIFF5 or BIFF8 records and matching worksheet offsets.
 The survey must finish before a raw workbook finding can win.
 Encryption and XLM sheets prevent a verified workbook return.
-The [drawing pass](../src/objects/ole/drawing.rs) requires a sole BIFF8 Workbook with one drawing group and one complete inline JPEG store.
-[Stock checks the workbook report before the pictures](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/xlm_extract.c#L4943-L4973).
-The report must fit the short report layout. Its generic matcher must return before any JPEG visit.
-The policy links the virtual report to this workbook and checks each admitted image in store order.
+The [drawing pass](../src/objects/ole/drawing.rs) requires a sole passive BIFF8 Workbook with one drawing group.
+[Stock writes the preamble directly](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/xlm_extract.c#L4644-L4685) and buffers the record listing.
+[Stock matches the report before closing the writer or checking pictures](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/xlm_extract.c#L4943-L4973).
+The [report builder](../src/objects/ole/drawing/report.rs) reproduces the 117-byte preamble and each flushed 4,096-byte block.
+The final block remains buffered until another byte arrives, even when the block is full.
+The [generation check](../src/daemon/engine/coverage.rs) probes a regular file on the configured scratch device.
+A missing or different block size prevents publication through a workbook report.
+The policy checks that the generic map belongs to this workbook and agrees with its report outcome.
+A report stop ends the workbook pass before image processing. A skipped report cannot establish precedence.
+After a report miss, the gate requires a complete inline JPEG store and checks each admitted image in order.
 A return needs every image. An image stop needs all earlier images and the matching stop from the workbook pass.
-Report stops, delayed pictures and unresolved layouts remain unqualified.
+Delayed pictures and unresolved report bytes remain unqualified.
 A Word stream needs a readable header with zero WordBasic length. A missing declared section leaves the scan incomplete.
 A Package return requires an exact outer length. A complete copy must account for the entire attachment.
 The [short copy check](#legacy-office) also accepts a verified single root Package with fewer bytes than declared.

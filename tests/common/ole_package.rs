@@ -40,6 +40,26 @@ pub fn workbook_with_picture(image: &[u8]) -> io::Result<Vec<u8>> {
     compound(&[("/Workbook", &picture_workbook(&[image]))])
 }
 
+pub fn picture_sheets(image: &[u8], count: usize) -> Vec<u8> {
+    // Repeat the empty worksheet with a distinct BOUNDSHEET name and offset per copy.
+    let names = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz._";
+    assert!((1..=names.len()).contains(&count));
+    let mut workbook = picture_workbook(&[image]);
+    let sheet = workbook.split_off(workbook.len() - 24);
+    let mut entry = workbook[20..33].to_vec();
+    let mut offset = workbook.len() + (count - 1) * entry.len();
+    let mut directory = Vec::new();
+    for &name in &names[..count] {
+        entry[4..8].copy_from_slice(&u32::try_from(offset).unwrap().to_le_bytes());
+        entry[12] = name;
+        directory.extend_from_slice(&entry);
+        offset += sheet.len();
+    }
+    workbook.splice(20..33, directory);
+    workbook.extend(sheet.repeat(count));
+    workbook
+}
+
 pub fn picture_workbook(images: &[&[u8]]) -> Vec<u8> {
     fn art(kind: u16, flags: u16, data: &[u8]) -> Vec<u8> {
         let mut bytes = flags.to_le_bytes().to_vec();

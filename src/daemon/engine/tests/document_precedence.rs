@@ -9,6 +9,8 @@ mod packed_aes;
 #[path = "../../../../tests/common/pdf_streams.rs"]
 mod pdf_streams;
 
+mod workbook;
+
 const EICAR: &[u8] = br"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 
 const BLUE: &[u8] = include_bytes!("../../../../tests/fixtures/images/blue.jpg");

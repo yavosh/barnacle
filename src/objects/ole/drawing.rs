@@ -131,40 +131,42 @@ pub(super) fn scan(
         }
         let maximum = preamble.saturating_add(report_bound / 4096 * 4096);
         if maximum > sink.remaining() {
-            return report::scan(&mut input, sink, false).map(Some);
+            let report = report::scan(&mut input, sink, false)?;
+            return Ok(Some(report.unwrap_or(Handling::Complete)));
         }
         sink.can_enter_child();
         return Ok(Some(Handling::Complete));
     };
-    let mut report_returned = false;
-    if large_report {
+    let report = if large_report {
         let maximum = (REPORT_HEADER.len() as u64).saturating_add(report_bound / 4096 * 4096);
         let retain = maximum <= sink.remaining();
-        let result = report::scan(&mut input, sink, retain)?;
-        if result != Handling::Complete {
-            return Ok(Some(result));
-        }
-    } else if !sink.skip_declared_size(REPORT_HEADER.len() as u64) {
-        let stopped = sink.match_generic_view(REPORT_HEADER)?;
-        if proof.is_some() && remaining == 0 && sink.recorded_limit().is_none() {
-            report_returned = !stopped;
-            sink.record_native_stage(
-                Stage::OleWorkbookReport,
-                if stopped {
-                    StageOutcome::Stopped
-                } else {
-                    StageOutcome::Returned
-                },
-            );
-        }
-        if stopped {
-            return Ok(Some(Handling::Stopped));
-        }
+        report::scan(&mut input, sink, retain)?
+    } else if sink.skip_declared_size(REPORT_HEADER.len() as u64) {
+        None
+    } else if sink.match_generic_view(REPORT_HEADER)? {
+        Some(Handling::Stopped)
+    } else {
+        Some(Handling::Complete)
+    };
+
+    // Stock stops on a report match before it opens the picture store.
+    let mut proof = proof.filter(|_| {
+        matches!(report, Some(Handling::Complete | Handling::Stopped))
+            && remaining == 0
+            && sink.recorded_limit().is_none()
+    });
+    let outcome = report.unwrap_or(Handling::Complete);
+    if let Some(proven) = proof.as_deref_mut() {
+        *proven = outcome == Handling::Stopped;
+        sink.record_native_handling(Stage::OleWorkbookReport, outcome);
+    }
+    if outcome != Handling::Complete {
+        return Ok(Some(outcome));
     }
     if group_len == 0 {
         return Ok(None);
     }
-    group.with_bytes(|data| pictures(data, sink, proof.filter(|_| report_returned)))
+    group.with_bytes(|data| pictures(data, sink, proof))
 }
 
 // A bare OfficeArt delay stream after BIFF EOF makes stock abandon this pass before

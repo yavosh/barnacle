@@ -292,6 +292,7 @@ pub(super) struct QualificationIdentity {
     archive_provenance: Vec<String>,
     build: BuildScope,
     scratch: ScratchBinding,
+    report_block_size: Option<u64>,
     requested: RequestedProfile,
     effective: EffectiveProfile,
 }
@@ -321,11 +322,23 @@ impl QualificationIdentity {
         {
             return None;
         }
+        // Debian stdio buffers the BIFF listing using the scratch file's block
+        // size. Probe a regular file once, without affecting unrelated scopes.
+        let report_block_size = if database == Inputs::Archives {
+            tempfile::tempfile_in(&config.temporary_directory)
+                .and_then(|file| file.metadata())
+                .ok()
+                .filter(|file| file.dev() == scratch.device)
+                .map(|file| file.blksize())
+        } else {
+            None
+        };
         Some(Self {
             inputs: database,
             archive_provenance: archive_provenance.to_vec(),
             build: BuildScope::current(),
             scratch,
+            report_block_size,
             requested: RequestedProfile::capture(config, pua),
             effective,
         })
@@ -554,6 +567,19 @@ pub(super) fn corpus_profile(identity: Option<&QualificationIdentity>) -> bool {
 // components (including fallback names), 100 storage folders, /<md5>_<u32> and NUL.
 // KeepTemporaryFiles is off, so nested maps reuse the scan directory.
 const DOCUMENT_ROOT_LIMIT: usize = 1024 - 2 * 60 - 100 * 7 - (1 + 32 + 1 + 10) - 1;
+
+pub(super) fn workbook_report_profile(identity: Option<&QualificationIdentity>) -> bool {
+    identity.is_some_and(|id| id.report_block_size == Some(4096))
+}
+
+#[cfg(test)]
+pub(super) fn replace_report_block_size(
+    generation: &mut super::Generation,
+    size: Option<u64>,
+) -> Option<u64> {
+    let identity = generation.qualification_identity.as_mut().unwrap();
+    std::mem::replace(&mut identity.report_block_size, size)
+}
 
 /// Both pinned generations produced the same effective modules and matcher options.
 pub(super) fn document_profile(identity: Option<&QualificationIdentity>, scratch: &Path) -> bool {

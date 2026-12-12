@@ -734,6 +734,38 @@ fn workbook_stop_requires_successful_survey_before_stream_children() {
 }
 
 #[test]
+fn workbook_report_stop_requires_its_own_map_before_any_image() {
+    let calls = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Unrecognized),
+        Call(OleWorkbookSurvey, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(2),
+        Call(OleWorkbookReport, Stopped),
+        Call(OleWorkbookPass, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ];
+    let accepts = |steps: &[ReceiptStep]| drawing(steps, Stopped, (2, Stopped), |_| false);
+    requires_each_step(&calls, accepts);
+    assert!(!drawing(&calls, Returned, (2, Stopped), |_| false));
+    assert!(!drawing(&calls, Stopped, (1, Stopped), |_| false));
+    assert!(!drawing(&calls, Stopped, (2, Returned), |_| false));
+    let mut late = calls.to_vec();
+    late.splice(6..6, [Child(3), Call(OleWorkbookImage, Stopped)]);
+    assert!(!drawing(&late, Stopped, (2, Stopped), |_| true));
+    for (index, stage) in [
+        (5, OleWorkbookReport),
+        (6, OleWorkbookPass),
+        (7, OlePrecedence),
+    ] {
+        let mut incomplete = calls;
+        incomplete[index] = Call(stage, Incomplete);
+        assert!(!accepts(&incomplete));
+    }
+}
+
+#[test]
 fn workbook_drawing_requires_its_report_and_ordered_image_visits() {
     let mut steps = vec![
         Call(OleInventory, Returned),
@@ -753,10 +785,10 @@ fn workbook_drawing_requires_its_report_and_ordered_image_visits() {
         Call(RawTypeDispatch, Unrecognized),
         Call(AfterRawDispatch, Unrecognized),
     ];
-    let returns = |calls: &[ReceiptStep]| drawing(calls, Returned, 0, |id| id == 1);
+    let returns = |calls: &[ReceiptStep]| drawing(calls, Returned, (0, Returned), |id| id == 1);
     requires_each_step(&steps, returns);
-    assert!(!drawing(&steps, Returned, 1, |_| true));
-    assert!(!drawing(&steps, Returned, 0, |_| false));
+    assert!(!drawing(&steps, Returned, (1, Returned), |_| true));
+    assert!(!drawing(&steps, Returned, (0, Returned), |_| false));
     assert!(!ole(&steps, Returned));
     steps.truncate(7);
     steps.extend([
@@ -765,7 +797,8 @@ fn workbook_drawing_requires_its_report_and_ordered_image_visits() {
         Call(OlePrecedence, Stopped),
         Call(BeforeRawDispatch, Stopped),
     ]);
-    let stops = |calls: &[ReceiptStep]| drawing(calls, Stopped, 0, |id| (1..=2).contains(&id));
+    let stops =
+        |calls: &[ReceiptStep]| drawing(calls, Stopped, (0, Returned), |id| (1..=2).contains(&id));
     requires_each_step(&steps, stops);
     steps.splice(6..6, [Child(1), Call(OleWorkbookImage, Returned)]);
     assert!(!stops(&steps));
