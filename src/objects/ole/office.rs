@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 pub(super) enum Kind {
     Ordinary,
     Unverified,
-    ModernWord,
+    ModernWord { excluded: bool },
     Pictures { verified: bool },
     Unsupported,
 }
@@ -113,7 +113,7 @@ pub(super) fn directory_reader_excluded(
     Ok(u32::from_le_bytes(minimum) as usize > position - 6)
 }
 
-fn word_kind(mut data: Input<'_>) -> io::Result<Kind> {
+fn word_kind(mut data: Input<'_>, declared_size: u64) -> io::Result<Kind> {
     let mut header = [0; 0x120];
     let size = data.len().min(header.len() as u64) as usize;
     data.read_exact(&mut header[..size])?;
@@ -125,7 +125,8 @@ fn word_kind(mut data: Input<'_>) -> io::Result<Kind> {
     if size < header.len() {
         return Ok(Kind::Unverified);
     }
-    if header[0x11c..] == [0; 4] {
+    let macro_len = u32::from_le_bytes(header[0x11c..].try_into().unwrap());
+    if macro_len == 0 {
         return Ok(if field(10) & 0x8100 == 0 {
             Kind::Ordinary
         } else {
@@ -168,11 +169,13 @@ fn word_kind(mut data: Input<'_>) -> io::Result<Kind> {
             return Ok(Kind::Unsupported);
         }
     }
-    // Stock adds one in 32 bits before seeking. Exclude a wrapped offset.
-    Ok(if macro_offset == u32::MAX {
-        Kind::Unverified
-    } else {
-        Kind::ModernWord
+    // cli_wm_readdir computes both positions in 32 bits. With the start
+    // beyond EOF it cannot read a record before the end of the section.
+    if macro_offset.checked_add(1).is_none() {
+        return Ok(Kind::Unverified);
+    }
+    Ok(Kind::ModernWord {
+        excluded: data.len() == declared_size && macro_offset.checked_add(macro_len).is_some(),
     })
 }
 
@@ -196,7 +199,7 @@ pub(super) fn kind(
         return survey.map(|(kind, _)| kind);
     }
     if entry.name.eq_ignore_ascii_case("worddocument") {
-        return word_kind(Input::open(doc, directory, entry)?);
+        return word_kind(Input::open(doc, directory, entry)?, entry.size);
     }
     Ok(Kind::Ordinary)
 }

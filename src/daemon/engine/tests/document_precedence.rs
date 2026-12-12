@@ -1,5 +1,7 @@
 use super::*;
 
+mod temporary;
+
 #[path = "../../../../tests/common/office_headers.rs"]
 mod office_headers;
 

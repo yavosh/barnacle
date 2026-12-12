@@ -654,8 +654,8 @@ fn ole_project_requires_a_complete_plain_text_header_and_supported_companions() 
         ("short header", compound(&[(project, &STREAM_NOTE[..33])])?),
         ("binary", compound(&[(project, &[0; 46])])?),
         (
-            "other stream",
-            compound(&[(project, STREAM_NOTE), ("/Notes", UNRELATED)])?,
+            "short header with notes",
+            compound(&[(project, &STREAM_NOTE[..33]), ("/Notes", UNRELATED)])?,
         ),
         (
             "short header with directory",
@@ -670,9 +670,9 @@ fn ole_project_requires_a_complete_plain_text_header_and_supported_companions() 
             compound(&[("/dir", DIRECTORY_NOTE), (project, &[0; 46])])?,
         ),
         (
-            "unchecked third stream",
+            "binary header with directory and notes",
             compound(&[
-                (project, STREAM_NOTE),
+                (project, &[0; 46]),
                 ("/dir", DIRECTORY_NOTE),
                 ("/Notes", UNRELATED),
             ])?,
@@ -1172,6 +1172,13 @@ fn ole_workbook_returns_require_complete_biff_records() -> io::Result<()> {
         let document = compound(&[(stream, workbook), ("/Notes", STREAM_NOTE)])?;
         let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
         assert_eq!(result.verdict, Verdict::Miss);
+        assert_receipts(
+            &result,
+            Stage::OleTemporaryWorkbook,
+            ReceiptStage::OleTemporaryWorkbook,
+            &[],
+            stream,
+        );
         for (stage, receipt, count) in [
             (Stage::OleWorkbookSurvey, ReceiptStage::OleWorkbookSurvey, 1),
             (Stage::OleOfficeKind, ReceiptStage::OleOfficeKind, 2),
@@ -1212,6 +1219,126 @@ fn ole_workbook_returns_require_complete_biff_records() -> io::Result<()> {
 }
 
 #[test]
+fn modern_word_alias_returns_after_all_raw_streams() -> io::Result<()> {
+    use StageOutcome::{Returned, Stopped, Unrecognized};
+    for year in [1997, 2000, 2002, 2003, 2007] {
+        let word = ole_package::modern_word(year);
+        let document = compound(&[("/WordDocument", &word), ("/Notes", STREAM_NOTE)])?;
+        for stop in [false, true] {
+            let mut visits = Vec::new();
+            let result = scan_document(&document, &Options::default(), |object| {
+                if object.parents.len() == 1 && !object.normalized {
+                    visits.push(object.bytes.to_vec());
+                    // The filesystem can enumerate either stream first.
+                    if stop && visits.len() == 2 {
+                        return Verdict::Found("second".into());
+                    }
+                }
+                Verdict::Miss
+            })?;
+            assert_eq!(visits.len(), 2);
+            assert!(visits.contains(&word));
+            assert!(visits.iter().any(|b| b == STREAM_NOTE));
+            let (verdict, terminal) = if stop {
+                (Verdict::Found("second".into()), Stopped)
+            } else {
+                (Verdict::Miss, Returned)
+            };
+            assert_eq!(result.verdict, verdict, "Word {year}");
+            assert_receipts(
+                &result,
+                Stage::OleWordBasic,
+                ReceiptStage::OleWordBasic,
+                &[(Unrecognized, 1)],
+                "modern Word",
+            );
+            assert_receipts(
+                &result,
+                Stage::OlePrecedence,
+                ReceiptStage::OlePrecedence,
+                &[(terminal, 1)],
+                "modern Word and note",
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn modern_word_alias_requires_a_complete_supported_header() -> io::Result<()> {
+    let check = |label: &str, word: &[u8]| -> io::Result<()> {
+        let document = compound(&[("/WordDocument", word), ("/Notes", STREAM_NOTE)])?;
+        let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Incomplete, "{label}");
+        assert_receipts(
+            &result,
+            Stage::OleWordBasic,
+            ReceiptStage::OleWordBasic,
+            &[],
+            label,
+        );
+        assert_precedence(&result, false, label);
+        Ok(())
+    };
+    let word = ole_package::modern_word(2003);
+    check("truncated header", &word[..0x11f])?;
+    check("truncated extension", &word[..word.len() - 1])?;
+    for (label, at, value) in [
+        ("encrypted", 11, 1),
+        ("obfuscated", 11, 128),
+        ("legacy version", 2, 0x65),
+        ("word count", 0x20, 13),
+        ("long count", 0x3e, 21),
+        ("table count", 0x98, 1),
+        ("extension count", 0x5ba, 1),
+        ("extension version", 0x5bc, 0),
+    ] {
+        let mut malformed = word.clone();
+        malformed[at] = value;
+        check(label, &malformed)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn modern_word_alias_checks_the_stream_end_and_both_additions() -> io::Result<()> {
+    use StageOutcome::{Returned, Unrecognized};
+    let mut word = ole_package::modern_word(2003);
+    let eof = word.len() as u32;
+    for (label, offset, length, verdict, proved) in [
+        ("inside stream", eof - 1, 2u32, Verdict::Incomplete, false),
+        ("at EOF", eof, 2, Verdict::Miss, true),
+        ("last end", u32::MAX - 1, 1, Verdict::Miss, true),
+        ("wrapped end", u32::MAX - 1, 2, Verdict::Miss, false),
+        ("wrapped seek", u32::MAX, 1, Verdict::Miss, false),
+        ("ordinary zero length", 0, 0, Verdict::Miss, true),
+    ] {
+        word[0x118..0x11c].copy_from_slice(&offset.to_le_bytes());
+        word[0x11c..0x120].copy_from_slice(&length.to_le_bytes());
+        let document = compound(&[("/WordDocument", &word)])?;
+        let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, verdict, "{label}");
+        assert_receipts(
+            &result,
+            Stage::OleWordBasic,
+            ReceiptStage::OleWordBasic,
+            (proved && length != 0)
+                .then_some((Unrecognized, 1))
+                .as_slice(),
+            label,
+        );
+        assert_receipts(
+            &result,
+            Stage::OlePrecedence,
+            ReceiptStage::OlePrecedence,
+            proved.then_some((Returned, 1)).as_slice(),
+            label,
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn ole_missing_wordbasic_section_has_no_precedence_proof() -> io::Result<()> {
     // The section starts at EOF. The fixture contains only the header.
     let mut word = [0; 0x120];
@@ -1228,6 +1355,182 @@ fn ole_missing_wordbasic_section_has_no_precedence_proof() -> io::Result<()> {
         "missing WordBasic section",
     );
     assert_precedence(&result, false, "missing WordBasic section");
+    Ok(())
+}
+
+#[test]
+fn ole_temporary_workbooks_require_complete_surveys_and_all_raw_streams() -> io::Result<()> {
+    use ReceiptStage::*;
+    use StageOutcome::{Returned, Unrecognized};
+    use barnacle::objects::ReceiptStep::{Call, Child};
+
+    let workbook = ole_package::ordinary_workbook();
+    let book = ("/Book", workbook.as_slice());
+    let excel = ("/Workbook", workbook.as_slice());
+    let word = ("/WordDocument", &[0; 0x120][..]);
+    let fib = ole_package::modern_word(2003);
+    let modern = ("/WordDocument", fib.as_slice());
+    let project = ("/_VBA_PROJECT", STREAM_NOTE.as_slice());
+    let notes = ("/Notes", UNRELATED);
+    let dir = ("/dir", DIRECTORY_NOTE);
+    for streams in [
+        &[word, excel, ("/Notes", STREAM_NOTE)][..],
+        &[book, project],
+        &[project, notes],
+        &[project, dir, notes],
+        &[project, word, dir],
+        &[word, dir, book, notes, project, excel],
+        &[dir, modern, notes, project, excel],
+    ] {
+        let reversed: Vec<_> = streams.iter().rev().copied().collect();
+        for entries in [streams, &reversed] {
+            let document = compound(entries)?;
+            let mut raw = Vec::new();
+            let mut names = std::collections::HashSet::new();
+            let result = scan_document(&document, &Options::default(), |object| {
+                if object.parents.len() == 1 && !object.normalized {
+                    assert!(names.insert(object.layer.name.as_deref().unwrap().to_vec()));
+                    raw.push(object.bytes.to_vec());
+                }
+                Verdict::Miss
+            })?;
+            assert_eq!(result.verdict, Verdict::Miss);
+            let mut expected: Vec<_> = streams.iter().map(|&(_, data)| data).collect();
+            raw.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(raw, expected);
+            let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+            let mut steps = order.last().unwrap().steps.iter().copied();
+            assert!(steps.any(|s| s == Call(OleVbaEligibility, Returned)));
+            let mut surveys = 0;
+            // Survey workbooks first and check the directory last, regardless of insertion order.
+            for (name, _) in [book, excel, project, word, notes, dir] {
+                if !streams.iter().any(|&(path, _)| path == name) {
+                    continue;
+                }
+                let outcome = match name {
+                    "/Workbook" | "/Book" => {
+                        assert_eq!(steps.next(), Some(Call(OleWorkbookSurvey, Returned)));
+                        assert_eq!(steps.next(), Some(Call(OleTemporaryWorkbook, Returned)));
+                        surveys += 1;
+                        Returned
+                    }
+                    "/_VBA_PROJECT" => {
+                        assert_eq!(steps.next(), Some(Call(OleVbaProject, Unrecognized)));
+                        Unrecognized
+                    }
+                    "/WordDocument" if streams.contains(&modern) => {
+                        assert_eq!(steps.next(), Some(Call(OleWordBasic, Unrecognized)));
+                        Unrecognized
+                    }
+                    "/dir" => {
+                        assert_eq!(steps.next(), Some(Call(OleVbaDirectory, Unrecognized)));
+                        Unrecognized
+                    }
+                    _ => Returned,
+                };
+                assert_eq!(steps.next(), Some(Call(OleOfficeKind, outcome)), "{name}");
+            }
+            for _ in streams {
+                assert!(matches!(steps.next(), Some(Child(_))));
+                assert_eq!(steps.next(), Some(Call(OleStream, Returned)));
+            }
+            assert_eq!(steps.next(), Some(Call(OleTemporaryPass, Returned)));
+            assert_eq!(steps.next(), Some(Call(OlePrecedence, Returned)));
+            assert_receipts(
+                &result,
+                Stage::OleTemporaryWorkbook,
+                OleTemporaryWorkbook,
+                (surveys > 0).then_some((Returned, surveys)).as_slice(),
+                "temporary workbook",
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_temporary_workbooks_exclude_unverified_layouts() -> io::Result<()> {
+    let workbook = ole_package::ordinary_workbook();
+    let book = ("/Workbook", workbook.as_slice());
+    let word = ("/WordDocument", &[0; 0x120][..]);
+    let mut native = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?
+        .open_stream("/\x01Ole10Native")?
+        .read_to_end(&mut native)?;
+    let mut nested = cfb::CompoundFile::open(Cursor::new(compound(&[word, book])?))?;
+    nested.create_storage("/Office")?;
+    let mut possible_encryption = [0; 0x120];
+    possible_encryption[20..24].copy_from_slice(&0x660eu32.to_le_bytes());
+    let encrypted = compound(&[("/WordDocument", &possible_encryption), book])?;
+    assert_eq!(encrypted[2048..2048 + 0x120], possible_encryption);
+    for (label, document) in [
+        (
+            "Package",
+            compound(&[word, book, ("/\x01Ole10Native", &native)])?,
+        ),
+        (
+            "PowerPoint",
+            compound(&[word, book, ("/PowerPoint Document", &powerpoint_stream()?)])?,
+        ),
+        (
+            "HWP",
+            compound(&[word, book, ("/FileHeader", b"HWP Document File")])?,
+        ),
+        ("storage", nested.into_inner().into_inner()),
+        ("possible encryption", encrypted),
+        (
+            "picture",
+            compound(&[word, ("/Workbook", &ole_package::picture_workbook(&[JPEG]))])?,
+        ),
+        (
+            "partial survey",
+            compound(&[word, ("/Book", &workbook[..workbook.len() - 1])])?,
+        ),
+    ] {
+        let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+        assert_precedence(&result, false, label);
+        assert_receipts(
+            &result,
+            Stage::OleTemporaryWorkbook,
+            ReceiptStage::OleTemporaryWorkbook,
+            &[],
+            label,
+        );
+    }
+
+    // The survey reads every record, but the worksheet starts at byte 37.
+    let mut unmatched = workbook.clone();
+    unmatched[24..28].copy_from_slice(&38u32.to_le_bytes());
+    let document = compound(&[word, ("/Workbook", &unmatched), ("/Notes", STREAM_NOTE)])?;
+    let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+    let label = "unmatched worksheet offset";
+    assert_receipts(
+        &result,
+        Stage::OleWorkbookSurvey,
+        ReceiptStage::OleWorkbookSurvey,
+        &[(StageOutcome::Returned, 1)],
+        label,
+    );
+    assert_receipts(
+        &result,
+        Stage::OleTemporaryWorkbook,
+        ReceiptStage::OleTemporaryWorkbook,
+        &[],
+        label,
+    );
+    assert_precedence(&result, false, label);
+
+    // A successful survey cannot account for another unfinished reader.
+    for (name, bytes) in [
+        ("/Book", &workbook[..workbook.len() - 1]),
+        ("/_VBA_PROJECT", &STREAM_NOTE[..33]),
+        ("/dir", b"Quarterly notes"),
+    ] {
+        let document = compound(&[word, book, (name, bytes)])?;
+        let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+        assert_precedence(&result, false, name);
+    }
     Ok(())
 }
 
@@ -1309,6 +1612,8 @@ fn ole_temporary_stop_requires_all_other_raw_streams_to_return() -> io::Result<(
     use StageOutcome::{Returned, Stopped};
     use barnacle::objects::ReceiptStep::{Call, Child};
     let word = [0; 0x120];
+    let modern = ole_package::modern_word(2003);
+    let workbook = ole_package::ordinary_workbook();
     let mut native = Vec::new();
     cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?
         .open_stream("/\x01Ole10Native")?
@@ -1319,6 +1624,13 @@ fn ole_temporary_stop_requires_all_other_raw_streams_to_return() -> io::Result<(
             "/WordDocument",
             word.as_slice(),
             ("/Notes", STREAM_NOTE.as_slice()),
+            0,
+        ),
+        (
+            "modern Word",
+            "/WordDocument",
+            &modern,
+            ("/Notes", STREAM_NOTE),
             0,
         ),
         (
@@ -1333,6 +1645,20 @@ fn ole_temporary_stop_requires_all_other_raw_streams_to_return() -> io::Result<(
             "/_VBA_PROJECT",
             STREAM_NOTE,
             ("/dir", b"map room 10"),
+            0,
+        ),
+        (
+            "Word and Book",
+            "/WordDocument",
+            &word,
+            ("/Book", &workbook),
+            0,
+        ),
+        (
+            "project and Workbook",
+            "/_VBA_PROJECT",
+            STREAM_NOTE,
+            ("/Workbook", &workbook),
             0,
         ),
         (
@@ -1458,23 +1784,24 @@ fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Resu
         Interrupted,
     }
     let word = [0; 0x120];
+    let modern = ole_package::modern_word(2003);
+    let workbook = ole_package::ordinary_workbook();
+    let notes = ("/Notes", STREAM_NOTE.as_slice());
     let mut native = Vec::new();
     cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?
         .open_stream("/\x01Ole10Native")?
         .read_to_end(&mut native)?;
     let directory = tempfile::tempdir()?;
-    for (path, data, attachments) in [
-        ("/WordDocument", word.as_slice(), 0),
-        ("/\x01Ole10Native", native.as_slice(), 1),
+    for (path, data, sibling, attachments) in [
+        ("/WordDocument", word.as_slice(), notes, 0),
+        ("/WordDocument", &modern, ("/Workbook", &workbook), 0),
+        ("/_VBA_PROJECT", STREAM_NOTE, ("/Workbook", &workbook), 0),
+        ("/\x01Ole10Native", native.as_slice(), notes, 1),
     ] {
-        let document = compound(&[
-            (path, data),
-            ("/Notes", STREAM_NOTE),
-            ("/Agenda", UNRELATED),
-        ])?;
+        let document = compound(&[(path, data), sibling, ("/Agenda", UNRELATED)])?;
         let exact = document.len()
             + data.len()
-            + STREAM_NOTE.len()
+            + sibling.1.len()
             + UNRELATED.len()
             + attachments * PACKAGE_NOTE.len();
         for case in [

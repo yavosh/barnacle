@@ -835,6 +835,93 @@ fn project_and_directory_require_both_reader_outcomes_before_the_raw_pass() {
 }
 
 #[test]
+fn temporary_workbooks_require_ordered_surveys_and_all_readers() {
+    let prefix = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Call(OleWorkbookSurvey, Returned),
+        Call(OleTemporaryWorkbook, Returned),
+        Call(OleOfficeKind, Returned),
+        Call(OleVbaProject, Unrecognized),
+        Call(OleOfficeKind, Unrecognized),
+        Call(OleOfficeKind, Returned),
+        Call(OleVbaDirectory, Unrecognized),
+        Call(OleOfficeKind, Unrecognized),
+        Child(0),
+        Call(OleStream, Returned),
+        Child(1),
+        Call(OleStream, Returned),
+        Child(2),
+        Call(OleStream, Returned),
+        Child(3),
+    ];
+    let mut returned = prefix.to_vec();
+    returned.extend([
+        Call(OleStream, Returned),
+        Call(OleTemporaryPass, Returned),
+        Call(OlePrecedence, Returned),
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ]);
+    let mut stopped = prefix.to_vec();
+    stopped.extend([
+        Call(OleStream, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(OleTemporaryPass, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ]);
+    for (calls, terminal) in [(returned, Returned), (stopped, Stopped)] {
+        requires_each_step(&calls, |steps| ole(steps, terminal));
+        for (index, stage) in [
+            (2, OleWorkbookSurvey),
+            (3, OleTemporaryWorkbook),
+            (5, OleVbaProject),
+            (8, OleVbaDirectory),
+        ] {
+            let mut failed = calls.clone();
+            failed[index] = Call(stage, Incomplete);
+            assert!(!ole(&failed, terminal));
+        }
+        let mut reordered = calls.clone();
+        reordered[2..7].rotate_left(3);
+        assert!(!ole(&reordered, terminal));
+        let mut late_word = calls.clone();
+        late_word[7..10].rotate_left(1);
+        assert!(!ole(&late_word, terminal));
+
+        let mut modern = calls.clone();
+        modern.splice(
+            7..8,
+            [
+                Call(OleWordBasic, Unrecognized),
+                Call(OleOfficeKind, Unrecognized),
+            ],
+        );
+        requires_each_step(&modern, |steps| ole(steps, terminal));
+        for other in [5, 9] {
+            modern.swap(7, other);
+            assert!(!ole(&modern, terminal));
+            modern.swap(7, other);
+        }
+        modern[7] = Call(OleWordBasic, Incomplete);
+        assert!(!ole(&modern, terminal));
+
+        let mut package = calls.clone();
+        for step in &mut package {
+            if let Child(index) = step {
+                *index += 1;
+            }
+        }
+        package.splice(2..2, [Child(0), Call(OleNativePayload, Returned)]);
+        assert!(!ole(&package, terminal));
+    }
+}
+
+#[test]
 fn temporary_winner_requires_the_complete_office_pass() {
     let calls = [
         Call(OleInventory, Returned),
