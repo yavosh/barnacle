@@ -801,6 +801,89 @@ fn zip_descriptor_crc_stops_at_the_central_metadata_receipt() -> io::Result<()> 
 }
 
 #[test]
+fn ooxml_small_members_require_complete_output_before_exclusion() -> io::Result<()> {
+    use StageOutcome::{Incomplete, Returned, Unrecognized};
+    let word = StageScope::Object("CL_TYPE_OOXML_WORD");
+    let raw = StageScope::Object("CL_TYPE_ZIP");
+    let options = Options {
+        scan_html: false,
+        ..Options::default()
+    };
+    for method in [0, 6, 8, 9, 12] {
+        for size in [0, 1, 5, 6] {
+            let member = &b"labels"[..size];
+            let bytes = zip::zip_with_method(
+                &[
+                    ("word/document.xml", b"office report"),
+                    ("labels.txt", member),
+                ],
+                method,
+                false,
+                false,
+            )?;
+            let result = observe(&bytes, &options, |_| Verdict::Miss)?;
+            let context = format!("method {method}, size {size}");
+            assert_eq!(result.root_type, Some("CL_TYPE_OOXML_WORD"), "{context}");
+            assert!(!result.skipped_object, "{context}");
+            assert!(!result.handler_omission, "{context}");
+            assert!(!result.limit_reached, "{context}");
+            let count = |scope, outcome| {
+                result
+                    .stage_evidence
+                    .count(scope, Stage::ZipMember, outcome)
+            };
+            for scope in [word, raw] {
+                assert_eq!(
+                    count(scope, Unrecognized),
+                    u64::from(size <= 5),
+                    "{context}"
+                );
+                let ordinary = u64::from(scope == word) + u64::from(size == 6);
+                assert_eq!(count(scope, Returned), ordinary, "{context}");
+                assert_eq!(count(scope, Incomplete), 0, "{context}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ooxml_short_declaration_cannot_hide_a_larger_member() -> io::Result<()> {
+    for method in [8, 12] {
+        let mut bytes =
+            zip::zip_with_method(&[("xl/workbook.xml", b"labels")], method, false, false)?;
+        let central = memchr::memmem::find(&bytes, b"PK\x01\x02").unwrap();
+        bytes[22] = 5;
+        bytes[central + 24] = 5;
+        let scope = StageScope::Object("CL_TYPE_OOXML_XL");
+        for remaining in [5, 6] {
+            let options = Options {
+                max_scan_size: bytes.len() as u64 + remaining,
+                scan_html: false,
+                ..Options::default()
+            };
+            let mut visits = 0;
+            let result = observe(&bytes, &options, |object| {
+                if object.bytes == b"labels" {
+                    visits += 1;
+                }
+                Verdict::Miss
+            })?;
+            assert_eq!(visits, usize::from(remaining == 6));
+            assert_eq!(result.limit_reached, remaining == 5);
+            let count = |outcome| {
+                result
+                    .stage_evidence
+                    .count(scope, Stage::ZipMember, outcome)
+            };
+            assert_eq!(count(StageOutcome::Incomplete), 1);
+            assert_eq!(count(StageOutcome::Unrecognized), 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn ooxml_late_zip_receipts_separate_source_and_local_headers() -> io::Result<()> {
     let document = include_bytes!("../../tests/fixtures/ooxml/report.docx");
     let word = StageScope::Object("CL_TYPE_OOXML_WORD");

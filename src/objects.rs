@@ -89,8 +89,9 @@ trait ChildSink {
         displayed: &[u8],
         kind: crate::phishing::LinkKind,
     ) -> io::Result<bool>;
+    /// Record the header and report whether it belongs to an Office package.
     /// A single-header pass derives the offset from its enclosing Office map.
-    fn office_zip_header(&mut self, directory_offset: Option<u32>, descriptor: bool);
+    fn office_zip_header(&mut self, directory_offset: Option<u32>, descriptor: bool) -> bool;
     fn has_zip_metadata(&self) -> bool;
     fn zip_metadata(
         &mut self,
@@ -1892,7 +1893,7 @@ impl ChildSink for Traversal<'_> {
         Ok(self.report_heuristic(name))
     }
 
-    fn office_zip_header(&mut self, directory_offset: Option<u32>, descriptor: bool) {
+    fn office_zip_header(&mut self, directory_offset: Option<u32>, descriptor: bool) -> bool {
         let (carrier, offset) = match (self.parents.as_slice(), directory_offset) {
             ([.., current], Some(offset)) => (current, offset),
             ([.., parent, suffix], None) => {
@@ -1901,15 +1902,17 @@ impl ChildSink for Traversal<'_> {
                     .checked_sub(suffix.size)
                     .and_then(|n| u32::try_from(n).ok())
                 else {
-                    return;
+                    return false;
                 };
                 (parent, offset)
             }
-            _ => return,
+            _ => return false,
         };
-        if carrier.file_type.starts_with("CL_TYPE_OOXML_") {
-            self.stage_evidence.zip_header(offset, descriptor);
+        if !carrier.file_type.starts_with("CL_TYPE_OOXML_") {
+            return false;
         }
+        self.stage_evidence.zip_header(offset, descriptor);
+        true
     }
 
     fn has_zip_metadata(&self) -> bool {

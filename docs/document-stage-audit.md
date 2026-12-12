@@ -165,9 +165,13 @@ The ordinary font resource names have no [stock action](https://github.com/Cisco
 The gate still requires the preceding hooks and all post-dump calls.
 
 The [raw ZIP dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L3583-L3604) can scan a local header again inside an Office package.
+Primary offsets must start at zero and increase strictly, including members without a child.
 Each suffix must match its primary header offset and descriptor flag.
-The primary pass verifies each admitted child and its checksum.
-An ordinary suffix requires another admitted child after the local metadata checks.
+The primary pass verifies each member's decoded length and checksum.
+Stock [skips empty stored entries](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c#L713-L717) and [does not scan outputs of five bytes or fewer](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L5130-L5136).
+For those members, the Office gate requires a verified `ZipMember` exclusion without a child.
+A larger member requires a child visit.
+After local metadata checks, an ordinary suffix must repeat the primary admission decision.
 For a [streaming descriptor](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c#L665-L703), stock checks metadata and returns without extracting another child.
 An unrecognized header alone cannot prove this exclusion.
 The [policy tests](../src/daemon/engine/precedence/documents/tests.rs) reject skipped calls, duplicate calls and an unrelated child.
@@ -588,7 +592,7 @@ Barnacle returned `INCOMPLETE` for these scans with only signed rules.
 The [paired stage matrix](../tests/coverage_gate_document_stages.rs) also checks the file cap with a benign child rule loaded.
 Stock reported `Heuristics.Limits.Exceeded.MaxFiles` and Barnacle returned `INCOMPLETE` in all six capped pairs.
 
-A returning member needs an admitted child and output with the declared length.
+A returning member needs output with the declared length. Above five bytes, it also needs an admitted child.
 Deflate and BZIP2 need decoder EOF and a consumed-byte count equal to the declared compressed size.
 Deflate64 withholds the final byte until the decoder needs it, then requires completion with no unread input.
 If the changed chunking can affect the outcome, Barnacle retries with the original chunking and leaves completion unverified.
@@ -606,6 +610,24 @@ The catalog reconciliation counts retained records before the existing duplicate
 A deduplicated catalog needs separate evidence before it can qualify.
 Nested ZIP objects reconcile their own catalogs.
 The parent counts one visit for the enclosing member.
+
+The [small Office member checks](../src/daemon/engine/tests/document_precedence/small_members.rs) cover DOCX, XLSX, and PPTX packages.
+They compare members of zero, one, five, and six bytes in the first or a later position.
+The matrix includes stored, Implode, Deflate, Deflate64, and BZIP2 members, with ordinary headers or streaming descriptors.
+For each signed feed, Barnacle published 30 direct member findings and 30 findings in a later ZIP sibling.
+An incorrect checksum and an incorrect expanded length each kept a separate finding incomplete.
+The [native checks](../src/objects/tests.rs) cover all five methods and a six-byte member declared as five bytes.
+Five remaining bytes of scan budget block that member. Six available bytes allow traversal, but the length mismatch still prevents qualification.
+
+On each feed, 24 additional local comparisons checked exact and wildcard hashes against a package hash or local ZIP metadata.
+The five-byte entries never matched a child rule. Six-byte entries matched before the package or metadata rule.
+Both engines agreed on every internal name. The local rules kept public replies incomplete.
+
+```sh
+cargo test --release --locked --bin barnacle signed_small_office_member -- --ignored --nocapture --test-threads=1
+cargo test --locked --lib ooxml_
+```
+
 The [ZIP member matrix](../tests/coverage_gate_zip_members.rs) compares stored, Deflate, Deflate64, and BZIP2 members on both pinned feeds.
 It covers member order, a member finding before an envelope finding, unrelated and tiny members, and exact and one-byte-short scan budgets.
 The competing rule control also covers a classic data descriptor for each of the four compression methods.
