@@ -290,8 +290,8 @@ The previous local hash controls produced 12 exact findings and two incomplete r
 The updated gate withholds all 14 document findings.
 
 The [internal comparisons](../src/daemon/engine/tests/document_precedence.rs) use daily 28187 CVD and 28197 CLD.
-The internal winner matched stock in all 76 paired cases across both generations.
-The cases cover 30 competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
+The internal winner matched stock in all 78 paired cases across both generations.
+The cases cover 32 competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
 The competitions include packed page text, encrypted attachments, Word streams and an inert project selector.
 Two workbooks reverse the order of the competing workbook and note streams.
 The header checks include generic ZIP rules alone and with competing whole-file hashes.
@@ -316,9 +316,9 @@ Stock selected EICAR in each note. Barnacle published the finding only when it v
 The observed order can vary by filesystem. The test checks the actual visits in each scan.
 Enabling the cache withheld all 16 findings on each feed.
 
-The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 35 documents before and after the standard EICAR control.
-It covers 16 PDFs, 11 compound documents and eight Office ZIP packages on each feed.
-Stock selected EICAR in all 140 cases. Barnacle published 128 matching findings and withheld 12.
+The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 36 documents before and after the standard EICAR control.
+It covers 18 PDFs, 10 compound documents and eight Office ZIP packages on each feed.
+Stock selected EICAR in all 144 cases. Barnacle published 132 matching findings and withheld 12.
 The original 48 cases now all publish the stock finding.
 Six earlier documents on each feed still prevent publication.
 

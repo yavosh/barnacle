@@ -848,6 +848,14 @@ fn packed_precedence_follows_physical_order_and_directory_spelling() -> io::Resu
     let spaced = sample(false, true, "[]", [8, 6, 7])?;
     let resolved = sample(true, true, "6 0 R", [8, 6, 7])?;
     let stored = sample(true, false, "6 0 R", [8, 6, 7])?;
+    let single = single_space_sample()?;
+    let rows = memchr::memmem::find(&resolved.file, &resolved.xref).unwrap();
+    // Keep every stream intact. Change only the physical page offset or the
+    // packed page's directory index in the seven-byte cross-reference rows.
+    let mut stale_page = resolved.file.clone();
+    stale_page[rows + 6 * 7 + 4] ^= 1;
+    let mut wrong_index = resolved.file.clone();
+    wrong_index[rows + 3 * 7 + 6] += 1;
     let late = sample(true, true, "6 0 R", [6, 8, 7])?;
     let deferred = sample(true, true, "[]", [8, 6, 7])?;
     for (profile, file, enabled, target, max_files, proof, returned) in [
@@ -922,6 +930,36 @@ fn packed_precedence_follows_physical_order_and_directory_spelling() -> io::Resu
             2,
         ),
         ("raw stored", &stored.file, true, None, 0, Some(Returned), 4),
+        ("one space", &single.file, true, None, 0, Some(Returned), 4),
+        (
+            "one space stop",
+            &single.file,
+            true,
+            Some(TEXT),
+            0,
+            Some(Stopped),
+            2,
+        ),
+        ("stale page", &stale_page, false, None, 0, None, 4),
+        (
+            "stale page stop",
+            &stale_page,
+            false,
+            Some(TEXT),
+            0,
+            None,
+            2,
+        ),
+        ("wrong index", &wrong_index, false, None, 0, None, 4),
+        (
+            "wrong index stop",
+            &wrong_index,
+            false,
+            Some(TEXT),
+            0,
+            None,
+            2,
+        ),
         (
             "raw xref stop",
             &spaced.file,
@@ -970,7 +1008,7 @@ fn packed_precedence_follows_physical_order_and_directory_spelling() -> io::Resu
                 .stage_evidence
                 .count(StageScope::Object("CL_TYPE_PDF"), stage, outcome)
         };
-        for outcome in [Stopped, Returned] {
+        for outcome in [Stopped, Returned, Unrecognized, StageOutcome::Incomplete] {
             assert_eq!(
                 count(Stage::PdfPrecedence, outcome),
                 u64::from(proof == Some(outcome)),
@@ -978,6 +1016,19 @@ fn packed_precedence_follows_physical_order_and_directory_spelling() -> io::Resu
             );
         }
         assert_eq!(count(Stage::PdfStream, Returned), returned, "{profile}");
+        if file == stale_page || file == wrong_index {
+            assert_eq!(
+                count(Stage::PdfCrossReference, StageOutcome::Incomplete),
+                1,
+                "{profile}"
+            );
+            assert_eq!(count(Stage::PdfCrossReference, Returned), 0, "{profile}");
+            assert_eq!(
+                result.verdict,
+                target.map_or(Verdict::Miss, |_| Verdict::Found("Packed.Control".into())),
+                "{profile}"
+            );
+        }
         if file == stale {
             assert_eq!(
                 count(Stage::PdfPackedDirectory, StageOutcome::Incomplete),
@@ -987,7 +1038,10 @@ fn packed_precedence_follows_physical_order_and_directory_spelling() -> io::Resu
         }
         if let Some(proof) = proof {
             assert_eq!(count(Stage::PdfCrossReference, Returned), 1, "{profile}");
-            let contents = file == compact || file == resolved.file || file == stored.file;
+            let contents = file == compact
+                || file == resolved.file
+                || file == stored.file
+                || file == single.file;
             let packed = if contents { Returned } else { Unrecognized };
             assert_eq!(count(Stage::PdfPackedDirectory, packed), 1, "{profile}");
             assert_eq!(

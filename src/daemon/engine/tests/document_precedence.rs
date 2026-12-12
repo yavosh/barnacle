@@ -171,6 +171,7 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
     let spaced = pdf_streams::sample(false, true, "[]", [8, 6, 7])?;
     let resolved = pdf_streams::sample(true, true, "6 0 R", [8, 6, 7])?;
     let stored = pdf_streams::sample(true, false, "6 0 R", [8, 6, 7])?;
+    let single_space = pdf_streams::single_space_sample()?;
     let sheet = ole_package::ordinary_workbook();
     let book = ole_package::compound(&[("/Workbook", &sheet)])?;
     let note_first = ole_package::compound(&[("/Note", note), ("/Workbook", &sheet)])?;
@@ -203,6 +204,7 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         (&spaced.file, "PdfNote.UNOFFICIAL"),
         (&resolved.file, "PdfPageText.UNOFFICIAL"),
         (&stored.file, "PdfPageText.UNOFFICIAL"),
+        (&single_space.file, "PdfPageText.UNOFFICIAL"),
         (&book, "WorkbookStream.UNOFFICIAL"),
         (&note_first, "PdfNote.UNOFFICIAL"),
         (&book_first, "WorkbookStream.UNOFFICIAL"),
@@ -630,6 +632,12 @@ fn signed_document_siblings() -> io::Result<()> {
         let sample = pdf_streams::sample(compact, flate, contents, [8, 6, 7])?;
         cases.push((name, "CL_TYPE_PDF", sample.file, Some(1)));
     }
+    cases.push((
+        "raw-single-space.pdf",
+        "CL_TYPE_PDF",
+        pdf_streams::single_space_sample()?.file,
+        Some(1),
+    ));
     cases.push((
         "project.ole",
         "CL_TYPE_MSOLE2",

@@ -94,6 +94,8 @@ The [packed PDF verifier](../src/objects/pdf/hooks/ordinary.rs) checks the first
 The [unfiltered cross-reference layout](../src/objects/pdf/hooks/ordinary/raw.rs) requires direct lengths and seven-byte rows with widths `[1 4 2]`.
 Each physical offset must match the next object in file order. The first object must contain the packed directory.
 The directory can use stored or Flate data. Every packed row must identify the matching carrier and member index.
+The [stream controls](../tests/object_pdf_streams.rs) reject stale physical offsets and incorrect packed indices on both stops and returns.
+The [paired comparisons](../src/daemon/engine/tests/document_precedence.rs) cover one and two spaces before the length in stored stream headers.
 Stock [searches for a contiguous object stream marker](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L2497-L2513).
 With a space between the names, the carrier produces a physical dump only.
 With contiguous names, every packed member must be passive. Direct page references must resolve to physical streams.

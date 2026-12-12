@@ -5,6 +5,10 @@ fn length(header: &[u8]) -> Option<usize> {
     decimal(header.strip_prefix(b" /Length ")?.strip_suffix(b">>")?).filter(|&n| n != 0)
 }
 
+fn stored_length(header: &[u8]) -> Option<usize> {
+    length(header).or_else(|| length(header.strip_prefix(b" ")?))
+}
+
 pub(super) fn xref_header(mut header: &[u8]) -> Option<(usize, usize, usize, usize)> {
     let size = number(&mut header, b"<< /Type /XRef /Size ")?;
     let root = number(&mut header, b" /Root ")?;
@@ -44,13 +48,13 @@ pub(super) fn object_header(header: &[u8]) -> Option<Carrier> {
     };
     let first = number(&mut rest, b" /First ")?;
     let count = number(&mut rest, b" /N ")?;
-    let (rest, flate) = if let Some(rest) = rest.strip_prefix(b" /Filter /FlateDecode") {
-        (rest, true)
+    let (length, flate) = if let Some(rest) = rest.strip_prefix(b" /Filter /FlateDecode") {
+        (length(rest)?, true)
     } else {
-        (rest.strip_prefix(b" ")?, false)
+        (stored_length(rest)?, false)
     };
     (first > 0 && (1..MAX_ENTRIES).contains(&count)).then_some(Carrier {
-        length: length(rest)?,
+        length,
         count,
         first,
         compact,
@@ -59,6 +63,28 @@ pub(super) fn object_header(header: &[u8]) -> Option<Carrier> {
 }
 
 pub(super) fn plain_header(header: &[u8]) -> Option<usize> {
-    let rest = header.strip_prefix(b"<< ")?;
-    length(rest.strip_prefix(b"/Type /EmbeddedFile").unwrap_or(rest))
+    if let Some(rest) = header.strip_prefix(b"<< /Type /EmbeddedFile") {
+        length(rest)
+    } else {
+        stored_length(header.strip_prefix(b"<<")?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_length_accepts_one_or_two_spaces() {
+        for spaces in ["", " ", "  ", "   ", "\t"] {
+            let carrier = format!("<< /Type/ObjStm /First 27 /N 5{spaces}/Length 347>>");
+            let page = format!("<<{spaces}/Length 24>>");
+            let valid = matches!(spaces, " " | "  ");
+            assert_eq!(
+                object_header(carrier.as_bytes()).map(|header| header.length),
+                valid.then_some(347)
+            );
+            assert_eq!(plain_header(page.as_bytes()), valid.then_some(24));
+        }
+    }
 }

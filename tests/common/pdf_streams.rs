@@ -45,6 +45,29 @@ pub fn sample(
         false,
     )
 }
+
+pub fn single_space_sample() -> io::Result<Sample> {
+    let mut doc = sample(true, false, "6 0 R", [8, 6, 7])?;
+    // Remove the unused filter and dictionary spaces in the two stored headers.
+    for _ in 0..2 {
+        let at = memchr::memmem::find(&doc.file, b"  /Length ").unwrap();
+        doc.file.remove(at);
+    }
+    let rows = memchr::memmem::find(&doc.file, &doc.xref).unwrap();
+    let offset = |id| memchr::memmem::find(&doc.file, format!("{id} 0 obj\n").as_bytes()).unwrap();
+    for (id, row) in doc.xref.as_chunks_mut::<7>().0.iter_mut().enumerate() {
+        if row[0] == 1 {
+            row[1..5].copy_from_slice(&(offset(id) as u32).to_be_bytes());
+        }
+    }
+    let start = offset(9);
+    doc.file[rows..rows + doc.xref.len()].copy_from_slice(&doc.xref);
+    doc.file
+        .truncate(memchr::memmem::rfind(&doc.file, b"startxref\n").unwrap());
+    write!(doc.file, "startxref\n{start}\n%%EOF\n")?;
+    Ok(doc)
+}
+
 pub fn with_member(
     compact: bool,
     compressed: bool,
