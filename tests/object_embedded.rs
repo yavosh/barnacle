@@ -75,6 +75,63 @@ fn parent_map_types() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn oversized_embedded_arj_header() -> io::Result<()> {
+    use barnacle::objects::{Options, ScanRules, Verdict, scan_with_file_magic_result};
+
+    let temp = tempfile::tempdir()?;
+    let scan = |bytes: &[u8]| {
+        scan_with_file_magic_result(
+            bytes,
+            &Options::default(),
+            temp.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: None,
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |object, _| {
+                Ok(if object.bytes == FIRST {
+                    Verdict::Found("Later".into())
+                } else {
+                    Verdict::Miss
+                })
+            },
+            || Ok(()),
+        )
+    };
+    let later = zip::zip(&[("notes", FIRST)], true, false, false)?;
+    let mut arj = legacy::arj(0, &[]);
+    arj[2..4].copy_from_slice(&2601u16.to_le_bytes());
+    let result = scan(&carrier(&[&arj, &later]))?;
+    assert_eq!(result.verdict, Verdict::Found("Later".into()));
+    assert!(result.handler_omission);
+    assert!(result.encountered_types.contains(&"CL_TYPE_ARJ"));
+    assert_eq!(scan(&arj)?.verdict, Verdict::Incomplete);
+
+    arj[2..4].copy_from_slice(&2600u16.to_le_bytes());
+    assert_eq!(
+        scan(&carrier(&[&arj, &later]))?.verdict,
+        Verdict::Incomplete
+    );
+    let mut member = legacy::arj(0, &[SECOND]);
+    let size = arj.len() - 2;
+    member[size..size + 2].copy_from_slice(&2601u16.to_le_bytes());
+    assert_eq!(
+        scan(&carrier(&[&member, &later]))?.verdict,
+        Verdict::Incomplete
+    );
+    Ok(())
+}
+
 fn compare(exe: &Path) -> io::Result<()> {
     let tmp = tempfile::tempdir_in("/tmp")?;
     let db = tmp.path().join("db");

@@ -55,6 +55,157 @@ NRV2B reads the same stream without error. A tail after the declared stream, sti
 Stock decodes the file with NRV2B. Its child is 69,632 bytes with MD5 `96528825d91d01f6cbcd99b0c341b6fd`.
 [Comparisons](../../object_upx.rs)
 
+## Compare MSVC and Delphi builds
+
+Compiler qualification is pending for [issue #25](https://github.com/yavosh/barnacle/issues/25).
+The MinGW control uses the three packed NRV ledger files and `rich-nrv2b.exe`.
+It cannot establish MSVC or Delphi support.
+
+Use a new private build directory outside the checkout.
+Copy `ledger.c`, `rich.c`, `rich.rc`, `ledger.dpr`, and `rich.dpr` into it.
+Do not run the Windows executables.
+Record the compiler and linker versions, Windows SDK version, command lines, and SHA-256 digests of the four original executables.
+Keep the build records with the fixtures.
+
+Run these commands in the MSVC x86 Native Tools Command Prompt.
+
+```bat
+cl /std:c11 /O2 /MT /Femsvc-ledger.exe ledger.c /link /SUBSYSTEM:CONSOLE
+rc /fo rich.res rich.rc
+cl /std:c11 /O2 /MT /Femsvc-rich.exe rich.c rich.res advapi32.lib user32.lib /link /SUBSYSTEM:WINDOWS
+```
+
+Use the RAD Studio command prompt in the same directory with the Win32 compiler and `Winapi.Windows` unit.
+The Delphi programs print a ledger line and send an inventory message to the debugger.
+
+```bat
+dcc32 -B ledger.dpr
+ren ledger.exe delphi-ledger.exe
+dcc32 -B rich.dpr
+ren rich.exe delphi-rich.exe
+```
+
+Transfer the four executables to an empty private directory on Debian 13 arm64.
+Use `upx-ucl 4.2.4-1.1` to pack the files there.
+
+```sh
+for compiler in msvc delphi; do
+  for program in ledger rich; do
+    base="$compiler-$program"
+    for method in nrv2b nrv2d nrv2e; do
+      upx -q -9 "--$method" "$base.exe" -o "$base-$method.exe" || exit 1
+    done
+  done
+done
+```
+
+Run the [comparisons](../../object_upx/compilers.rs) as an ordinary user from the repository root.
+Use Debian `clamav`, `clamav-daemon`, and `libclamav12` version `1.4.3+dfsg-1`.
+
+```sh
+cargo test --locked --test object_upx compilers::mingw_control -- --ignored --nocapture
+BARNACLE_UPX_COMPILER_DIR=/path/to/private/directory \
+  cargo test --locked --test object_upx compilers::windows_compilers -- --ignored --nocapture
+```
+
+The test checks the PE32 subsystem, UPX version, and compression method.
+The test requires the UPX 4.2.4 version label 16 or 37 bytes before UPX1.
+It rejects duplicate packed inputs across the 12 cases.
+Verify each input against the build records before attributing results to a compiler.
+Record the tested Barnacle revision and the test output with the build records.
+
+For extraction, stock `clamscan` disables caching and loads only `00000000000000000000000000000000:6:Upx.Unrelated`.
+The test compares the single retained child byte for byte with Barnacle's direct child.
+It reports both SHA-256 digests and the exact local hash rule for each stock child.
+Both daemons load only that rule, with default options and `DisableCache yes`.
+The default scan must report `Upx.Unpacked.UNOFFICIAL`.
+With `ScanPE no`, stock must return OK and Barnacle must report incomplete coverage.
+
+Limit cases set `AlertExceedsMax yes` and change one limit at a time.
+The test rounds each of the first two section sizes up to 4,096 bytes and adds them.
+It checks that sum for `MaxFileSize` and adds the packed size for `MaxScanSize`.
+Both daemons must report the child at each boundary and the corresponding limit one byte below.
+The test also checks `MaxFiles` at 1 and 2, and `MaxRecursion` at 1.
+
+## Replay upstream executables
+
+This separate comparison covers Inno Setup 6.4.2 and 7-Zip 24.09.
+The replay requires byte-for-byte agreement with stock. Compiler qualification remains pending.
+Each executable has three UPX 4.2.4 variants, one each for NRV2B, NRV2D, and NRV2E.
+Their streams start at the beginning of UPX1, with version labels 37 bytes earlier.
+The MinGW controls use stream offset 0x15 and version labels 16 bytes before UPX1.
+
+### Upstream inputs
+
+Use the original 32-bit Windows release files in a private directory outside the checkout.
+Verify each download against the recorded SHA-256 digest.
+Extract only the listed files. Do not execute the installers or the Windows programs.
+
+| Release | Console | GUI | Archive SHA-256 |
+| --- | --- | --- | --- |
+| [Python 3.11.9](https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-win32.zip) | `python.exe` | `pythonw.exe` | `daf24de7fb3b173e94e56a201d3f38dfedebbdc7ed1925f7aeb8ed588e2b4189` |
+| [Inno Setup 6.4.2](https://github.com/jrsoftware/issrc/releases/tag/is-6_4_2) | `ISCC.exe` | `Compil32.exe` | `238e2cf82c212a3879a050e02d787283c54bcb72d5cb6070830942de56627d5b` |
+| [7-Zip 24.09](https://github.com/ip7z/7zip/releases/tag/24.09) | `7z.exe` | `7zFM.exe` | `e35e4374100b52e697e002859aefdd5533bcbf4118e5d2210fae6de318947c41` |
+
+Both Python launchers report linker version 14.38.
+Debian arm64 `upx-ucl 4.2.4-1.1` rejected both with NRV2B, NRV2D and NRV2E at level 9.
+Each attempt returned `NotCompressibleException` and exit code 1. No packed file existed for a daemon comparison.
+
+[Inno Setup reports Delphi 12.1](https://jrsoftware.org/files/is6-whatsnew.htm).
+Its [build script](https://github.com/jrsoftware/issrc/blob/is-6_4_2/compile.bat) invokes `dcc32` for both programs.
+Extract `app/ISCC.exe` and `app/Compil32.exe` from `innosetup-6.4.2.exe`.
+The comparison used [innoextract revision f1fe6f8](https://github.com/itai-delphos/innoextract/commit/f1fe6f8da13e0e60aa0010afc2428c549c26aca0).
+Debian innoextract 1.9 could not read this installer.
+
+Extract the two supplemental controls from `7z2409.exe` with 7-Zip.
+Both report linker version 6.0. The [build guide](https://github.com/ip7z/7zip/blob/24.09/DOC/readme.txt) lists multiple compilers.
+These controls do not establish the exact MSVC version or build options.
+
+Place the six extracted files in one directory and run the following command there.
+Use a fresh output directory for each run. Check the six Python failures for `NotCompressibleException`.
+
+```sh
+mkdir packed || exit 1
+for method in nrv2b nrv2d nrv2e; do
+  for program in python pythonw; do
+    out="packed/$program-$method.exe"
+    upx-ucl -9 "--$method" "$program.exe" -o "$out" >"$out.log" 2>&1 && exit 1
+    test "$?" -eq 1 && test ! -e "$out" && grep -q NotCompressibleException "$out.log" || exit 1
+  done
+  for program in ISCC Compil32 7z 7zFM; do
+    upx-ucl -9 "--$method" "$program.exe" -o "packed/$program-$method.exe" || exit 1
+  done
+done
+```
+
+### Reproduce the comparison
+
+The baseline used Barnacle `dc7c04a` on Debian 13 arm64.
+The [manifest](upstream.csv) pins each packed file, stock child, and buffer size.
+Use the same pinned Debian packages, local rules, and scan options as the compiler comparison.
+Run the replay from the repository root with all 12 packed files in one private directory.
+
+```sh
+BARNACLE_UPX_UPSTREAM_DIR=/path/to/private/directory/packed \
+  cargo test --locked --test object_upx compilers::upstream_replay -- --ignored --nocapture
+```
+
+| Original program | Stock child size (bytes) | Default stock findings | Required Barnacle findings |
+| --- | ---: | ---: | ---: |
+| `7z.exe` | 376,832 | 3 | 3 |
+| `7zFM.exe` | 626,688 | 3 | 3 |
+| `Compil32.exe` | 4,251,648 | 3 | 3 |
+| `ISCC.exe` | 970,752 | 3 | 3 |
+
+Stock rebuilt the same child for all three variants of each program.
+Barnacle `dc7c04a` exposed no direct child for any of the 12 inputs.
+It matched 22 stock limit alerts and returned 86 incomplete replies across 108 paired scans.
+
+The replay now requires each direct child to match stock byte for byte.
+Both daemons must report `Upx.Unpacked.UNOFFICIAL` by default, at both size boundaries, and with `MaxFiles 2`.
+Both must report the corresponding limit one byte below each size boundary, with `MaxFiles 1`, and with `MaxRecursion 1`.
+With `ScanPE no`, stock must return OK and Barnacle must report incomplete coverage.
+
 ## Provenance
 
 The Barnacle decoders and image rebuild come from the NRV2B, NRV2D, and NRV2E bit-stream format.

@@ -1,7 +1,10 @@
 //! Compare UPX-packed PE32 files with pinned Debian clamd.
 #[path = "../examples/compat_oracle/daemon.rs"]
 mod client;
+#[path = "object_upx/compilers.rs"]
+mod compilers;
 use client::{Daemon, stream_frame, unix_request};
+use std::os::unix::fs::PermissionsExt;
 use std::{fs, io, path::Path};
 
 const PACKED: &[(&str, &[u8])] = &[
@@ -67,45 +70,90 @@ fn skewed(bytes: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn check(exe: &Path, stock: bool) -> io::Result<()> {
-    let root = tempfile::tempdir_in("/tmp")?;
+fn private_dir() -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+}
+
+fn check_case(
+    exe: &Path,
+    stock: bool,
+    bytes: &[u8],
+    rules: &str,
+    body: &str,
+    extra: &str,
+    want: &str,
+) -> io::Result<()> {
+    let root = private_dir()?;
     let db = root.path().join("db");
     fs::create_dir(&db)?;
-    let check = |bytes: &[u8], rules: &str, body: &str, extra: &str, want: &str| {
-        fs::write(db.join("stock.hdb"), rules)?;
-        if !body.is_empty() {
-            fs::write(db.join("body.ndb"), body)?;
-        }
-        let config = root.path().join("conf");
-        let sock = root.path().join("s");
-        fs::write(
-            &config,
-            format!(
-                "Foreground yes\nDisableCache yes\nDatabaseDirectory {}\nLocalSocket {}\n{extra}\n",
-                db.display(),
-                sock.display()
-            ),
-        )?;
-        let daemon = Daemon::start(exe, &config, &sock)?;
-        let reply = unix_request(&sock, &stream_frame(bytes)?)?;
-        drop(daemon);
-        if !body.is_empty() {
-            fs::remove_file(db.join("body.ndb"))?;
-        }
-        // Barnacle returns incomplete coverage where only stock finds a match.
-        let expected = if want == "Miss" || want == "StockOnly" && !stock {
-            if stock {
-                "stream: OK\0".into()
-            } else {
-                "stream: Incomplete scan: unsupported detection coverage. ERROR\0".into()
-            }
-        } else if want.starts_with("Heuristics.") {
-            format!("stream: {want} FOUND\0")
+    fs::write(db.join("stock.hdb"), rules)?;
+    if !body.is_empty() {
+        fs::write(db.join("body.ndb"), body)?;
+    }
+    let config = root.path().join("conf");
+    let sock = root.path().join("s");
+    fs::write(
+        &config,
+        format!(
+            "Foreground yes\nDisableCache yes\nDatabaseDirectory {}\nLocalSocket {}\n{extra}\n",
+            db.display(),
+            sock.display()
+        ),
+    )?;
+    let _daemon = Daemon::start(exe, &config, &sock)?;
+    let reply = unix_request(&sock, &stream_frame(bytes)?)?;
+    // Barnacle returns incomplete coverage where only stock finds a match.
+    let expected = if want == "Miss" || want == "StockOnly" && !stock {
+        if stock {
+            "stream: OK\0".into()
         } else {
-            format!("stream: Upx.{want}.UNOFFICIAL FOUND\0")
-        };
-        assert_eq!(reply, expected, "{extra}, {want}, {} bytes", bytes.len());
-        io::Result::Ok(())
+            "stream: Incomplete scan: unsupported detection coverage. ERROR\0".into()
+        }
+    } else if want.starts_with("Heuristics.") {
+        format!("stream: {want} FOUND\0")
+    } else {
+        format!("stream: Upx.{want}.UNOFFICIAL FOUND\0")
+    };
+    assert_eq!(
+        reply,
+        expected,
+        "{}, {extra}, {want}, {} bytes",
+        exe.display(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+fn check_limits(
+    packed_size: usize,
+    buffer: usize,
+    check: impl Fn(&str, &str) -> io::Result<()>,
+) -> io::Result<()> {
+    for (name, boundary) in [
+        ("MaxFileSize", buffer),
+        ("MaxScanSize", packed_size + buffer),
+        ("MaxFiles", 2),
+    ] {
+        check(
+            &format!("{name} {boundary}\nAlertExceedsMax yes"),
+            "Unpacked",
+        )?;
+        check(
+            &format!("{name} {}\nAlertExceedsMax yes", boundary - 1),
+            &format!("Heuristics.Limits.Exceeded.{name}"),
+        )?;
+    }
+    check(
+        "MaxRecursion 1\nAlertExceedsMax yes",
+        "Heuristics.Limits.Exceeded.MaxRecursion",
+    )
+}
+
+fn check(exe: &Path, stock: bool) -> io::Result<()> {
+    let check = |bytes: &[u8], rules: &str, body: &str, extra: &str, want: &str| {
+        check_case(exe, stock, bytes, rules, body, extra, want)
     };
     let limit = |name: &str, value: usize| format!("{name} {value}\nAlertExceedsMax yes");
     let exceeded = |name: &str| format!("Heuristics.Limits.Exceeded.{name}");
@@ -116,25 +164,9 @@ fn check(exe: &Path, stock: bool) -> io::Result<()> {
         let both = hash(bytes, "Packed")? + UNPACKED;
         check(bytes, &both, "", "", "Packed")?;
         check(bytes, UNPACKED, LEDGER, "ScanPE no", "Miss")?;
-        let rules = UNPACKED;
-        let size = limit("MaxFileSize", BUFFER);
-        check(bytes, rules, "", &size, "Unpacked")?;
-        let size = limit("MaxFileSize", BUFFER - 1);
-        check(bytes, rules, "", &size, &exceeded("MaxFileSize"))?;
-        let size = limit("MaxScanSize", bytes.len() + BUFFER);
-        check(bytes, rules, "", &size, "Unpacked")?;
-        let size = limit("MaxScanSize", bytes.len() + BUFFER - 1);
-        check(bytes, rules, "", &size, &exceeded("MaxScanSize"))?;
-        let depth = limit("MaxRecursion", 1);
-        check(bytes, rules, "", &depth, &exceeded("MaxRecursion"))?;
-        check(
-            bytes,
-            rules,
-            "",
-            &limit("MaxFiles", 1),
-            &exceeded("MaxFiles"),
-        )?;
-        check(bytes, rules, "", &limit("MaxFiles", 2), "Unpacked")?;
+        check_limits(bytes.len(), BUFFER, |options, want| {
+            check(bytes, UNPACKED, "", options, want)
+        })?;
     }
     // Stock rounds each section size up to 0x1000 before it checks the buffer.
     for (section, size, buffer) in [(0, 0xc001, 0x13000), (1, 0x5401, 0x12000)] {

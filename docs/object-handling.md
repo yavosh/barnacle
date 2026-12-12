@@ -34,6 +34,11 @@ HWPX assets under `BinData/` can trigger a central-directory lookup for `Content
 Stock accepts a prefix in the first three local headers and requires the complete filename in the directory.
 Both daemons preserve the resulting HWPX or ZIP parent type. [HWPX comparisons](../tests/object_parents.rs)
 
+For embedded ARJ candidates, the reference rejects an initial header size above 2,600 bytes and continues scanning the carrier.
+Barnacle records a handler omission and continues after the embedded size and recursion checks.
+Oversized standalone or member headers and truncated in-range headers still return incomplete coverage.
+[Embedded comparisons](../tests/object_embedded.rs)
+
 ### Compiled AutoIt archives
 
 The EA06 inventory guide emits a 168-byte script, 50-byte notice, and 151,552-byte ledger in that order.
@@ -149,7 +154,8 @@ It checks that sum against `MaxFileSize` and the remaining `MaxScanSize`. Barnac
 Barnacle rebuilds only the layout that the tests verify. It scans the rebuilt image as a child object.
 In that layout, the file alignment is 0x200, and UPX1's raw pointer is a multiple of it.
 UPX0 starts at RVA 0x1000. The UPX 3.01 stream starts at offset zero within UPX1.
-The newer releases use stream offset 0x15 within UPX1.
+The verified UPX 3.96 and 5.3.1 files use stream offset 0x15 within UPX1.
+UPX 4.2.4 uses offset 0x15 for the MinGW controls and zero for the [upstream fixtures](../tests/fixtures/upx/README.md#replay-upstream-executables).
 The original sections are contiguous, so stock's sequential layout and the RVA layout agree.
 Other layouts return incomplete coverage.
 A whole-file hash of the packed file wins over the unpacked child. `ScanPE no` disables unpacking.
