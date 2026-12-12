@@ -37,6 +37,7 @@ pub(super) fn verify_classic(
     {
         return Ok(false);
     }
+    let table_header = start..table_end - rows.len();
     let (mut next_id, mut active) = (0, 0);
     let mut free = HashMap::new();
     loop {
@@ -55,13 +56,12 @@ pub(super) fn verify_classic(
             let size = trailer_size(remaining, physical, &mut budget, sink)?;
             return Ok(size == Some(next_id) && active == physical.len() && free_list(free, sink)?);
         }
-        // A shifted startxref must still name this header or the first
-        // subsection header. Never accept a pointer into the rows or objects.
-        if next_id == 0
-            && let Some(table) = observed
-            && !(table..table_end - rows.len()).contains(&declared)
-        {
-            return Ok(false);
+        // Exclude skipped blank and comment lines between the two headers.
+        if next_id == 0 {
+            let subsection_header = table_end - remaining.len()..table_end - rows.len();
+            if !table_header.contains(&declared) && !subsection_header.contains(&declared) {
+                return Ok(false);
+            }
         }
         let Some(start) = number(first) else {
             return Ok(false);

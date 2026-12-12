@@ -608,7 +608,7 @@ fn corpus_identity(scratch: &Path) -> (Config, QualificationIdentity) {
 
 #[test]
 fn document_profile_requires_exact_effective_settings_and_scratch() -> io::Result<()> {
-    let scratch = tempfile::tempdir()?;
+    let scratch = tempfile::tempdir_in("/tmp")?;
     let (_, mut identity) = corpus_identity(scratch.path());
     identity.build.candidate_os = "linux";
     identity.build.candidate_arch = "aarch64";
@@ -624,6 +624,14 @@ fn document_profile_requires_exact_effective_settings_and_scratch() -> io::Resul
         |candidate: &QualificationIdentity| document_profile(Some(candidate), scratch.path());
     assert!(permits(&identity));
     assert!(!document_profile(None, scratch.path()));
+    let root = scratch.path().canonicalize()?;
+    for (bytes, accepted) in [(159, true), (160, false)] {
+        let path = root.join("a".repeat(bytes - root.as_os_str().len() - 1));
+        fs::create_dir(&path)?;
+        let mut candidate = identity.clone();
+        candidate.scratch = ScratchBinding::capture(&path).unwrap();
+        assert_eq!(document_profile(Some(&candidate), &path), accepted);
+    }
     let mut long_root = scratch.path().to_owned();
     while long_root.as_os_str().len() <= DOCUMENT_ROOT_LIMIT {
         long_root.push(".");
@@ -642,7 +650,7 @@ fn document_profile_requires_exact_effective_settings_and_scratch() -> io::Resul
     assert!(!document_profile(Some(&long), &link));
     assert!(!document_profile(
         Some(&identity),
-        tempfile::tempdir()?.path()
+        tempfile::tempdir_in("/tmp")?.path()
     ));
     for change in [
         |id: &mut QualificationIdentity| id.effective.objects.scan_ole2 = false,

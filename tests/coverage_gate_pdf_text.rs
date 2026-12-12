@@ -97,6 +97,11 @@ fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
     let marker = stale.windows(9).position(|w| w == b"startxref").unwrap();
     let mut shifted = stale[..marker].to_vec();
     shifted.extend_from_slice(format!("startxref\n{}\n%%EOF\n", table + 6).as_bytes());
+    let gap = table + b"xref\n".len();
+    let with_gap = |line: &[u8]| [&shifted[..gap], line, &shifted[gap..]].concat();
+    let blank = with_gap(b"  \n");
+    let comment = with_gap(b"% entries\n");
+    let after_blank = with_gap(b"\n");
     let mut outside = stale[..marker].to_vec();
     outside.extend_from_slice(format!("startxref\n{first}\n%%EOF\n").as_bytes());
     let mut leading = shifted.clone();
@@ -135,6 +140,9 @@ fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
         ("missing parent", &orphan, note, false, true),
         ("stale xref", &stale, page, true, false),
         ("shifted table and row", &shifted, page, true, false),
+        ("blank line offset", &blank, page, false, false),
+        ("comment line offset", &comment, page, false, false),
+        ("header after blank line", &after_blank, page, true, false),
         ("leading whitespace", &leading, page, true, false),
         ("missing startxref", &missing, page, false, false),
         ("startxref points to row", &outside, page, false, false),
