@@ -144,6 +144,30 @@ fn office_tiny_member_precedes_a_child_stop_only_with_complete_evidence() {
 }
 
 #[test]
+fn office_stop_requires_increasing_offsets_across_tiny_members() {
+    let accepts = |(middle, last)| {
+        let steps = [
+            Call(ZipDirectory, Returned),
+            header(0, false),
+            Child(0),
+            Call(ZipMember, Returned),
+            header(middle, false),
+            Call(ZipMember, Unrecognized),
+            header(last, true),
+            Child(1),
+            Call(ZipMember, Stopped),
+            Call(ZipMembers, Stopped),
+            Call(BeforeRawDispatch, Stopped),
+        ];
+        zip(&steps, false, Stopped, true, Some(|_, _| false))
+    };
+    assert_eq!(
+        [(70, 145), (70, 70), (145, 70)].map(accepts),
+        [true, false, false]
+    );
+}
+
+#[test]
 fn office_tiny_member_requires_matching_raw_suffixes_in_order() {
     let tiny = [
         Call(ZipLocalMetadata, Returned),
@@ -382,7 +406,15 @@ fn office_suffix_visits_require_distinct_children_in_scan_order() {
             Some(|id, _| id == 4 || id == 6),
         )
     };
-    assert!(accepts(&steps));
+    assert_eq!(
+        [(70, 145), (70, 70), (145, 70)].map(|(middle, last)| {
+            let mut primary = steps;
+            primary[4] = header(middle, false);
+            primary[7] = header(last, false);
+            accepts(&primary)
+        }),
+        [true, false, false]
+    );
     steps.swap(17, 20);
     assert!(!accepts(&steps));
     steps[17] = Child(4);

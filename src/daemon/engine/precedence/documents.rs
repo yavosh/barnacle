@@ -313,14 +313,16 @@ fn zip(
     };
     let mut remaining = entries;
     let mut prior = 0;
+    let mut previous_offset = None;
     while !matches!(remaining, [Call(ZipMembers, _), ..]) {
         if office_suffix.is_some() {
             let [ZipHeader { offset, .. }, next @ ..] = remaining else {
                 return false;
             };
-            if (*offset == 0) != (prior == 0) {
+            if previous_offset.map_or(*offset != 0, |previous| *offset <= previous) {
                 return false;
             }
+            previous_offset = Some(*offset);
             // The ZIP reader verifies the size and integrity of members under
             // six bytes before recording that stock admits no child.
             if let [Call(ZipMember, Unrecognized), rest @ ..] = next {

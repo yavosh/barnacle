@@ -165,6 +165,7 @@ The ordinary font resource names have no [stock action](https://github.com/Cisco
 The gate still requires the preceding hooks and all post-dump calls.
 
 The [raw ZIP dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L3583-L3604) can scan a local header again inside an Office package.
+Primary offsets must start at zero and increase strictly, including members without a child.
 Each suffix must match its primary header offset and descriptor flag.
 The primary pass verifies each member's decoded length and checksum.
 Stock [skips empty stored entries](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c#L713-L717) and [does not scan outputs of five bytes or fewer](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L5130-L5136).
@@ -612,11 +613,11 @@ The parent counts one visit for the enclosing member.
 
 The [small Office member checks](../src/daemon/engine/tests/document_precedence/small_members.rs) cover DOCX, XLSX, and PPTX packages.
 They compare members of zero, one, five, and six bytes in the first or a later position.
-The matrix includes stored, Deflate, Deflate64, and BZIP2 members, with ordinary headers or streaming descriptors.
-For each signed feed, Barnacle published 27 direct member findings and 27 findings in a later ZIP sibling.
+The matrix includes stored, Implode, Deflate, Deflate64, and BZIP2 members, with ordinary headers or streaming descriptors.
+For each signed feed, Barnacle published 30 direct member findings and 30 findings in a later ZIP sibling.
 An incorrect checksum and an incorrect expanded length each kept a separate finding incomplete.
-The [native checks](../src/objects/tests.rs) also cover Implode and a six-byte member declared as five bytes.
-A five-byte scan budget blocks that member. Six available bytes allow traversal, but the length mismatch still prevents qualification.
+The [native checks](../src/objects/tests.rs) cover all five methods and a six-byte member declared as five bytes.
+Five remaining bytes of scan budget block that member. Six available bytes allow traversal, but the length mismatch still prevents qualification.
 
 On each feed, 24 additional local comparisons checked exact and wildcard hashes against a package hash or local ZIP metadata.
 The five-byte entries never matched a child rule. Six-byte entries matched before the package or metadata rule.

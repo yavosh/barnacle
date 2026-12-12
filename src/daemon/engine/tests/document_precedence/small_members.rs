@@ -27,6 +27,7 @@ fn cases() -> io::Result<Vec<Case>> {
             (5, true, 9, true),
             (5, false, 12, false),
             (5, false, 8, false),
+            (5, false, 6, false),
             (6, true, 0, true),
             (6, false, 8, false),
         ] {
