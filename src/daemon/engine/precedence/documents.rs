@@ -71,7 +71,22 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                 };
                 match kind {
                     "CL_TYPE_MSOLE2" => {
-                        (terminal == Returned || stopping_child.is_some()) && ole(calls, terminal)
+                        (terminal == Returned || stopping_child.is_some())
+                            && ole(calls, terminal)
+                            && (terminal != Returned
+                                || !calls.contains(&Call(OleTemporaryPass, Returned))
+                                || calls.iter().all(|step| {
+                                    let Child(id) = step else { return true };
+                                    let Some(child) = order[..index].get(usize::from(*id)) else {
+                                        return false;
+                                    };
+                                    let child = &patterns[usize::from(child.pattern_index)].pattern;
+                                    child.kind == ReceiptKind::Classified
+                                        && matches!(
+                                            child.initial_type,
+                                            "CL_TYPE_BINARY_DATA" | "CL_TYPE_TEXT_ASCII"
+                                        )
+                                }))
                     }
                     "CL_TYPE_PDF" => {
                         (terminal == Returned || stopping_child.is_some()) && pdf(calls, terminal)
@@ -82,13 +97,14 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                         generation.metadata.has_zip(kind),
                         terminal,
                         stopping_child.is_some(),
-                        (kind != "CL_TYPE_ZIP").then_some(|child: u16| {
+                        (kind != "CL_TYPE_ZIP").then_some(|child: u16, header: ReceiptStep| {
                             let Some(frame) = order[..index].get(usize::from(child)) else {
                                 return false;
                             };
                             let child = &patterns[usize::from(frame.pattern_index)].pattern;
                             child.kind == ReceiptKind::Embedded
                                 && child.initial_type == "CL_TYPE_ZIP"
+                                && frame.steps.contains(&header)
                         }),
                     ),
                     "CL_TYPE_MSCAB" => {
@@ -210,12 +226,35 @@ fn embedded_zip(steps: &[ReceiptStep], metadata: bool) -> bool {
     matches!(
         steps,
         [
+            ZipHeader {
+                descriptor: false,
+                ..
+            },
             Call(ZipLocalHeader, Returned),
             Child(_),
             Call(ZipMember, Returned),
             Call(EmbeddedHandler, Returned)
+        ] | [
+            ZipHeader {
+                descriptor: true,
+                ..
+            },
+            Call(ZipLocalHeader, Unrecognized),
+            Call(EmbeddedHandler, Returned)
         ]
     )
+}
+
+// The ledger closes each child before visiting its sibling. A repeated
+// index cannot establish that a second visit completed.
+fn ordered_children(steps: &[ReceiptStep]) -> bool {
+    steps
+        .iter()
+        .filter_map(|step| match step {
+            Child(index) => Some(*index),
+            _ => None,
+        })
+        .is_sorted_by(|left, right| left < right)
 }
 
 fn zip(
@@ -223,15 +262,9 @@ fn zip(
     metadata: bool,
     terminal: StageOutcome,
     child_stop: bool,
-    office_suffix: Option<impl Fn(u16) -> bool>,
+    office_suffix: Option<impl Fn(u16, ReceiptStep) -> bool>,
 ) -> bool {
-    // The ledger closes each member or suffix before visiting its sibling.
-    // Reusing a receipt cannot establish that a second visit completed.
-    let children = steps.iter().filter_map(|step| match step {
-        Child(index) => Some(*index),
-        _ => None,
-    });
-    if !children.is_sorted_by(|left, right| left < right) {
+    if !ordered_children(steps) {
         return false;
     }
     let mut steps = steps;
@@ -251,23 +284,35 @@ fn zip(
     let [Call(ZipDirectory, Returned), entries @ ..] = steps else {
         return false;
     };
-    let mut entries = entries;
+    let mut remaining = entries;
     let mut prior = 0;
-    while let [Child(_), Call(ZipMember, Returned), rest @ ..] = entries {
+    while !matches!(remaining, [Call(ZipMembers, _), ..]) {
+        if office_suffix.is_some() {
+            let [ZipHeader { offset, .. }, next @ ..] = remaining else {
+                return false;
+            };
+            if (*offset == 0) != (prior == 0) {
+                return false;
+            }
+            remaining = next;
+        }
+        let [Child(_), Call(ZipMember, outcome), next @ ..] = remaining else {
+            return false;
+        };
+        if *outcome != Returned {
+            return child_stop
+                && *outcome == Stopped
+                && (!metadata || prior < headers)
+                && matches!(
+                    next,
+                    [Call(ZipMembers, Stopped), Call(BeforeRawDispatch, Stopped)]
+                );
+        }
         prior += 1;
-        entries = rest;
+        remaining = next;
     }
     if child_stop {
-        return (!metadata || prior < headers)
-            && matches!(
-                entries,
-                [
-                    Child(_),
-                    Call(ZipMember, Stopped),
-                    Call(ZipMembers, Stopped),
-                    Call(BeforeRawDispatch, Stopped)
-                ]
-            );
+        return false;
     }
     if metadata && prior != headers {
         return false;
@@ -277,7 +322,7 @@ fn zip(
         Call(BeforeRawDispatch, Returned),
         Call(RawTypePrepare, Returned),
         rest @ ..,
-    ] = entries
+    ] = remaining
     else {
         return false;
     };
@@ -303,16 +348,25 @@ fn zip(
         return false;
     };
     let (visits, tail) = suffixes.as_chunks::<3>();
+    let primary = &entries[..entries.len() - remaining.len()];
+    let (members, extra) = primary.as_chunks::<3>();
     tail.is_empty()
-        && visits.len() + 1 == prior
-        && visits.iter().all(|visit| {
-            matches!(visit,
-            [Call(ZipCandidate, Returned), Child(child), Call(ZipEmbedded, Returned)]
-                if office_suffix(*child))
-        })
+        && extra.is_empty()
+        && visits.len() + 1 == members.len()
+        && visits
+            .iter()
+            .zip(members.iter().skip(1))
+            .all(|(visit, member)| {
+                matches!(visit,
+                    [Call(ZipCandidate, Returned), Child(child), Call(ZipEmbedded, Returned)]
+                        if office_suffix(*child, member[0]))
+            })
 }
 
 fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
+    if !ordered_children(steps) {
+        return false;
+    }
     let [
         Call(OleInventory, Returned),
         Call(OleVbaEligibility, eligibility),
@@ -321,11 +375,29 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     else {
         return false;
     };
+    if !matches!(eligibility, Returned | Unrecognized) {
+        return false;
+    }
+    let temporary = *eligibility == Returned;
     let mut rest = rest;
-    let mut survey = 0;
-    while let [Call(OleOfficeKind, Returned), next @ ..] = rest {
-        survey += 1;
+    if terminal == Returned
+        && temporary
+        && let [Child(_), Call(OleNativePayload, Returned), next @ ..] = rest
+    {
         rest = next;
+    }
+    let mut survey = 0;
+    loop {
+        rest = match rest {
+            [
+                Call(OleWorkbookSurvey, Returned),
+                Call(OleOfficeKind, Returned),
+                next @ ..,
+            ] if !temporary && terminal == Returned => next,
+            [Call(OleOfficeKind, Returned), next @ ..] => next,
+            _ => break,
+        };
+        survey += 1;
     }
     let mut streams = 0;
     while let [Child(_), Call(OleStream, Returned), next @ ..] = rest {
@@ -333,8 +405,13 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         rest = next;
     }
     if terminal == Returned {
-        return *eligibility == Unrecognized
-            && streams > 0
+        if temporary && streams > 1 {
+            let [Call(OleTemporaryPass, Returned), next @ ..] = rest else {
+                return false;
+            };
+            rest = next;
+        }
+        return streams > 0
             && streams == survey
             && matches!(
                 rest,
@@ -394,6 +471,9 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
 }
 
 fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
+    if !ordered_children(steps) {
+        return false;
+    }
     let [
         Call(BeforeRawDispatch, Returned),
         Call(RawTypePrepare, Returned),
@@ -401,10 +481,7 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         Call(RawTypeFinish, Returned),
         Call(RawTypeDispatch, Unrecognized),
         Call(PdfHookPre, Returned),
-        Call(PdfInventory, Returned),
-        Call(PdfCrossReference, xref),
-        Call(PdfHookParsed, Returned),
-        body @ ..,
+        discovery @ ..,
         Call(PdfPrecedence, proof),
         Call(AfterRawDispatch, dispatch),
     ] = steps
@@ -414,13 +491,47 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     if *proof != terminal || *dispatch != terminal {
         return false;
     }
-    let mut objects = match (terminal, xref, body) {
-        (Returned, Returned, [objects @ .., Call(PdfHookEnd, Unrecognized)]) => objects,
-        (Stopped, Returned | Incomplete, objects) => objects,
+    let (encrypted, discovery) = match discovery {
+        [Call(PdfSecurity, Returned), next @ ..] => (true, next),
+        _ => (false, discovery),
+    };
+    let [
+        Call(PdfInventory, Returned),
+        Call(PdfCrossReference, xref),
+        Call(PdfHookParsed, Returned),
+        body @ ..,
+    ] = discovery
+    else {
+        return false;
+    };
+    let mut objects = match (terminal, encrypted, xref, body) {
+        (
+            Returned,
+            false,
+            Returned | Incomplete,
+            [objects @ .., Call(PdfHookEnd, Unrecognized)],
+        ) => objects,
+        (Returned, true, Returned, [objects @ .., Call(PdfHookEnd, Returned)]) => objects,
+        (Stopped, _, Returned, objects) | (Stopped, false, Incomplete, objects) => objects,
         _ => return false,
     };
-    while let [Call(PdfPhysicalObject, Unrecognized), rest @ ..] = objects {
-        objects = rest;
+    if let [
+        Call(PdfPackedDirectory, mode @ (Unrecognized | Returned)),
+        rest @ ..,
+    ] = objects
+    {
+        if encrypted || *xref != Returned {
+            return false;
+        }
+        objects = match (terminal, rest) {
+            (Returned, [next @ .., Call(PdfPackedMembers, members)]) if mode == members => next,
+            (Stopped, rest) => rest,
+            _ => return false,
+        };
+    } else {
+        while let [Call(PdfPhysicalObject, Unrecognized), rest @ ..] = objects {
+            objects = rest;
+        }
     }
     loop {
         let [Child(_), Call(PdfStream, outcome), rest @ ..] = objects else {

@@ -39,19 +39,25 @@ fn selects_temporary(entry: &Stream) -> bool {
 enum Prefix {
     Unknown,
     OnTheFly,
+    Workbook,
+    Word,
     Package,
+    PackageReturned,
     PowerPoint,
 }
 
 impl Prefix {
     fn select(directory: &Inventory, verified: bool, temporary: bool) -> Self {
         let streams = &directory.streams;
-        if !verified
-            || streams
-                .iter()
-                .any(|e| office::is_workbook(e) || named(e, &["fileheader"]))
-        {
+        if !verified || streams.iter().any(|e| named(e, &["fileheader"])) {
             return Self::Unknown;
+        }
+        if streams.iter().any(office::is_workbook) {
+            return if temporary {
+                Self::Unknown
+            } else {
+                Self::Workbook
+            };
         }
         if !temporary {
             return Self::OnTheFly;
@@ -76,12 +82,34 @@ impl Prefix {
                 Self::Unknown
             };
         }
+        if package.is_none() && streams.iter().any(|e| named(e, &["worddocument"])) {
+            return Self::Word;
+        }
         // All folders must be ancestors of the Package. This excludes sibling traversal order.
         let folders = directory.members.len() - streams.len();
         if package.is_some_and(|e| e.depth == folders + 1) && streams.iter().all(|e| e.size > 5) {
             Self::Package
         } else {
             Self::Unknown
+        }
+    }
+
+    fn temporary_return(self) -> bool {
+        matches!(self, Self::Word | Self::PackageReturned)
+    }
+
+    fn record_temporary_return(
+        self,
+        directory: &Inventory,
+        before: usize,
+        sink: &mut dyn ChildSink,
+    ) {
+        let expected = directory.streams.len() + usize::from(self == Self::PackageReturned);
+        if self.temporary_return()
+            && sink.recorded_limit().is_none()
+            && sink.files_scanned().checked_sub(before) == Some(expected)
+        {
+            sink.record_native_stage(Stage::OlePrecedence, StageOutcome::Returned);
         }
     }
 
@@ -147,7 +175,7 @@ fn visit_child(
     Ok(stopped)
 }
 
-fn payload(stream: Input, mut prefix: Prefix, sink: &mut dyn ChildSink) -> io::Result<bool> {
+fn payload(stream: Input, prefix: &mut Prefix, sink: &mut dyn ChildSink) -> io::Result<bool> {
     let total = stream.len();
     let mut input = BufReader::new(stream);
     if total < 4 {
@@ -155,6 +183,7 @@ fn payload(stream: Input, mut prefix: Prefix, sink: &mut dyn ChildSink) -> io::R
         return Ok(false);
     }
     let mut n = size(&mut input)?;
+    let framed = u64::from(n) == total - 4;
     if u64::from(n) <= total - 4 {
         let mut scratch = [0; 8];
         input.read_exact(&mut scratch[..2]).map_err(input::mark)?;
@@ -170,7 +199,8 @@ fn payload(stream: Input, mut prefix: Prefix, sink: &mut dyn ChildSink) -> io::R
         n = size(&mut input)?;
     }
     let declared_size = u64::from(n);
-    let mut bytes = declared_size.min(total - input.stream_position()?);
+    let available = total - input.stream_position()?;
+    let mut bytes = declared_size.min(available);
     let short_copy = bytes < declared_size;
     if short_copy {
         // Stock writes a block only after reading all of its requested bytes.
@@ -192,14 +222,19 @@ fn payload(stream: Input, mut prefix: Prefix, sink: &mut dyn ChildSink) -> io::R
         sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
         return Ok(stopped);
     }
-    visit_child(
+    let stopped = visit_child(
         input.take(bytes),
         declared_size,
         None,
         Stage::OleNativePayload,
-        &mut prefix,
+        prefix,
         sink,
-    )
+    )?;
+    // Require both size fields to account for all bytes, including the parsed header.
+    if !stopped && *prefix == Prefix::Package && framed && declared_size == available {
+        *prefix = Prefix::PackageReturned;
+    }
+    Ok(stopped)
 }
 
 fn raw(
@@ -299,7 +334,7 @@ fn native_payload(
     doc: &mut Document,
     directory: &Inventory,
     entry: &Stream,
-    prefix: Prefix,
+    prefix: &mut Prefix,
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
     let stream = Input::open(doc, directory, entry).inspect_err(|error| {
@@ -307,11 +342,9 @@ fn native_payload(
             sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
         }
     })?;
-    let prefix = if stream.len() == entry.size {
-        prefix
-    } else {
-        Prefix::Unknown
-    };
+    if stream.len() != entry.size {
+        *prefix = Prefix::Unknown;
+    }
     match payload(stream, prefix, sink) {
         Err(error) if input::malformed(&error) => {
             sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
@@ -390,7 +423,9 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         },
     );
     let mut prefix = Prefix::select(&directory, verified, temporary_pass);
-    if prefix == Prefix::OnTheFly && directory::possible_encryption(bytes) {
+    if matches!(prefix, Prefix::OnTheFly | Prefix::Workbook)
+        && directory::possible_encryption(bytes)
+    {
         prefix = Prefix::Unknown;
     }
     if let Some(flags) = hwp::header(&mut doc, &directory, sink)? {
@@ -406,6 +441,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         }
         return hwp::scan(&mut doc, &directory, flags, sink);
     }
+    let before = sink.files_scanned();
     if temporary_pass {
         // Root Package attachments precede the Office-specific passes.
         for entry in directory
@@ -414,7 +450,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             .rev()
             .filter(|e| e.depth == 1 && native(&e.name))
         {
-            if native_payload(&mut doc, &directory, entry, prefix, sink)? {
+            if native_payload(&mut doc, &directory, entry, &mut prefix, sink)? {
                 return Ok(Handling::Stopped);
             }
         }
@@ -435,6 +471,13 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         );
         match kind {
             office::Kind::Ordinary => {}
+            office::Kind::Unverified => prefix = Prefix::Unknown,
+            office::Kind::ModernWord => {
+                // Out-of-range WordBasic fields only justify the existing stop path.
+                if prefix.temporary_return() {
+                    prefix = Prefix::Unknown;
+                }
+            }
             office::Kind::Pictures => pictures = true,
             office::Kind::Unsupported => return Ok(Handling::Incomplete),
         }
@@ -445,7 +488,6 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             sink.record_native_handling(Stage::OleWorkbookPass, result);
             return Ok(result);
         }
-        let before = sink.files_scanned();
         for (preceding, entry) in directory.streams.iter().enumerate() {
             sink.check()?;
             if sink.ole_directory_limit(entry.depth, preceding) {
@@ -457,7 +499,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             }
         }
         // Each stream must admit exactly one child. The daemon checks its returned receipt.
-        if prefix == Prefix::OnTheFly
+        if matches!(prefix, Prefix::OnTheFly | Prefix::Workbook)
             && sink.recorded_limit().is_none()
             && sink.files_scanned().checked_sub(before) == Some(directory.streams.len())
             && directory.plain_root_streams(bytes)
@@ -467,9 +509,20 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         return Ok(Handling::Complete);
     }
     if pictures {
-        let result = temporary::scan(&mut doc, &directory, true, Prefix::Unknown, sink)?;
+        prefix = Prefix::Unknown;
+        let result = temporary::scan(&mut doc, &directory, true, &mut prefix, sink)?;
         sink.record_native_handling(Stage::OleTemporaryPass, result);
         return Ok(result);
+    }
+    // A verified temporary return covers only root streams with no presentation pass.
+    if prefix.temporary_return()
+        && (!directory.plain_root_streams(bytes)
+            || directory
+                .streams
+                .iter()
+                .any(|e| named(e, &["powerpoint document"])))
+    {
+        prefix = Prefix::Unknown;
     }
     let mut candidates = directory
         .streams
@@ -480,8 +533,12 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         return Ok(Handling::Complete);
     };
     if candidates.next().is_some() {
-        let result = temporary::scan(&mut doc, &directory, false, prefix, sink)?;
+        let eligible = prefix.temporary_return();
+        let result = temporary::scan(&mut doc, &directory, false, &mut prefix, sink)?;
         sink.record_native_handling(Stage::OleTemporaryPass, result);
+        if eligible && result == Handling::Complete {
+            prefix.record_temporary_return(&directory, before, sink);
+        }
         return Ok(result);
     }
     let Some(normalized) = normalized_name(&entry.name) else {
@@ -499,7 +556,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         if level > 1
             && level == entry.depth
             && native(&entry.name)
-            && native_payload(&mut doc, &directory, entry, prefix, sink)?
+            && native_payload(&mut doc, &directory, entry, &mut prefix, sink)?
         {
             return Ok(Handling::Stopped);
         }
@@ -519,6 +576,9 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         )? {
             return Ok(result);
         }
+    }
+    if directory.streams.len() == 1 && entry.depth == 1 {
+        prefix.record_temporary_return(&directory, before, sink);
     }
     Ok(Handling::Complete)
 }

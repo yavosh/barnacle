@@ -1,5 +1,5 @@
 //! Bounded proof of the ordinary qpdf 1.5 stream layout used by the PDF hook metadata.
-use super::Id;
+use super::{Id, Tokens};
 use flate2::{Decompress, FlushDecompress, Status};
 use std::{collections::HashMap, io, ops::Range};
 
@@ -74,12 +74,22 @@ fn number(input: &mut &[u8], prefix: &[u8]) -> Option<usize> {
     decimal(&rest[..end])
 }
 
-fn object_header(mut header: &[u8]) -> Option<(usize, usize, usize)> {
-    let length = number(&mut header, b"<< /Type /ObjStm /Length ")?;
+fn object_header(header: &[u8]) -> Option<(usize, usize, usize, bool)> {
+    let (mut header, compact) = if let Some(rest) = header.strip_prefix(b"<< /Type /ObjStm ") {
+        (rest, false)
+    } else {
+        let rest = header.strip_prefix(b"<< ")?;
+        let rest = rest
+            .strip_prefix(b" ")
+            .unwrap_or(rest)
+            .strip_prefix(b"/Type/ObjStm ")?;
+        (rest.strip_prefix(b" ").unwrap_or(rest), true)
+    };
+    let length = number(&mut header, b"/Length ")?;
     let count = number(&mut header, b" /Filter /FlateDecode /N ")?;
     let first = number(&mut header, b" /First ")?;
     (header == b" >>" && count > 0 && count < MAX_ENTRIES && first > 0)
-        .then_some((length, count, first))
+        .then_some((length, count, first, compact))
 }
 
 fn xref_header(mut header: &[u8]) -> Option<(usize, usize, usize, usize)> {
@@ -263,6 +273,7 @@ fn packed_directory(
     first: usize,
     stream: usize,
     entries: &[Entry],
+    compact: bool,
 ) -> Option<()> {
     let directory = bytes.get(..first)?.strip_suffix(b"\n")?;
     let body = bytes.get(first..)?;
@@ -296,8 +307,59 @@ fn packed_directory(
         if !dictionary.starts_with(b"<<") || !dictionary.ends_with(b">>") {
             return None;
         }
+        if compact {
+            passive_member(dictionary, stream, entries)?;
+        }
     }
     Some(())
+}
+
+// pdf_find_and_parse_objs_in_objstm appends compact members in directory
+// order. Permit only non-dumps and direct references to physical page streams.
+fn passive_member(data: &[u8], carrier: usize, entries: &[Entry]) -> Option<()> {
+    if memchr::memchr3(b'%', b'#', 0, data).is_some() {
+        return None;
+    }
+    let mut input = Tokens { data, pos: 0 };
+    let mut closing: Vec<&[u8]> = Vec::new();
+    let mut prior = [None, None];
+    let mut contents = false;
+    while let Some(token) = input.next() {
+        match token {
+            b"<<" => closing.push(b">>"),
+            b"[" => closing.push(b"]"),
+            b">>" | b"]" => {
+                if closing.pop()? != token || closing.is_empty() && input.pos != data.len() {
+                    return None;
+                }
+            }
+            b"R" => {
+                let [Some(id), Some(0)] = prior else {
+                    return None;
+                };
+                if id == 0 || id >= entries.len() {
+                    return None;
+                }
+            }
+            b"/Contents" if !contents && closing.len() == 1 => {
+                let (id, generation) = input.reference()?;
+                if generation != 0
+                    || id == carrier
+                    || id == entries.len() - 1
+                    || !matches!(entries.get(id)?, Entry::Physical(_))
+                    || !super::direct_contents(&data[input.pos..])
+                {
+                    return None;
+                }
+                contents = true;
+            }
+            b"/EmbeddedFile" | b"stream" | b"endstream" | b"endobj" => return None,
+            _ if super::passive_token(token) => (),
+            _ => return None,
+        }
+        prior = [prior[1], decimal(token)];
+    }
+    closing.is_empty().then_some(())
 }
 
 /// Prove the complete ordinary qpdf layout before granting any metadata exception.
@@ -365,13 +427,18 @@ pub(super) fn verify(
             continue;
         }
         let stream = require!(Stream::at(data, offset, id));
-        if let Some((length, count, first)) = object_header(stream.header) {
-            if object.is_some() {
+        if let Some((length, count, first, compact)) = object_header(stream.header) {
+            if object.is_some()
+                || compact
+                    && (!physical.is_empty() || memchr::memmem::find(data, b"/Encrypt").is_some())
+            {
                 return Ok(None);
             }
             let (range, end) = require!(stream.encoded(data, length, false));
             let bytes = require!(decoded(&data[range.clone()], &mut budget, &mut check)?);
-            require!(packed_directory(&bytes, count, first, id, &entries));
+            require!(packed_directory(
+                &bytes, count, first, id, &entries, compact
+            ));
             object = Some(stream.metadata(Kind::Object, range));
             next = end;
         } else {
@@ -395,6 +462,27 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_members_require_passive_dictionaries_and_resolved_streams() {
+        let entries = [
+            Entry::Free,
+            Entry::Physical(15),
+            Entry::Packed(1, 0),
+            Entry::Physical(260),
+            Entry::Physical(340),
+        ];
+        let accepted = |body: &[u8]| passive_member(body, 1, &entries).is_some();
+        assert!(accepted(b"<< /Type /Page /Contents 3 0 R >>"));
+        assert!(accepted(b"<< /Title (Monthly report) >>"));
+        assert!(!accepted(b"<< /Contents [] >>"));
+        assert!(!accepted(b"<< /Contents 1 0 R >>"));
+        assert!(!accepted(b"<< /Contents 2 0 R >>"));
+        assert!(!accepted(b"<< /Contents 3 1 R >>"));
+        assert!(!accepted(b"<< /Contents 4 0 R >>"));
+        assert!(!accepted(b"<< /Parent 5 0 R >>"));
+        assert!(!accepted(b"<< /Type /EmbeddedFile >>"));
+    }
 
     #[test]
     fn ordinary_qpdf_layouts() -> io::Result<()> {

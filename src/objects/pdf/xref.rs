@@ -5,8 +5,8 @@ use std::{collections::HashMap, io};
 
 const TRAILER_LOOKBACK: usize = 2048;
 
-// Only the bounded physical search can supply the actual table for an
-// immediate stop. Strict cross-reference coverage always uses startxref.
+// The physical search can supply the observed table for precedence checks.
+// Strict cross-reference coverage always uses the declared start and offsets.
 pub(super) fn verify_classic(
     data: &[u8],
     physical: &HashMap<Id, Option<usize>>,
@@ -125,6 +125,10 @@ fn free_list(mut free: HashMap<usize, usize>, sink: &mut dyn ChildSink) -> io::R
         next = link;
     }
     Ok(free.is_empty())
+}
+
+pub(super) fn declared_at(data: &[u8], observed: usize) -> bool {
+    classic_table(data).is_some_and(|(declared, _)| declared == observed)
 }
 
 // Stock looks for the last EOF and startxref within the final 2048 bytes.

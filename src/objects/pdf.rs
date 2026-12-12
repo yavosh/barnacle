@@ -980,14 +980,26 @@ pub(super) fn extract(
                 .map(|obj| obj.id),
         )
     });
-    let passive = if start == 0
+    // The qpdf verifier checks every physical Flate stream, the directory,
+    // its xref rows and the exact startxref before any child can win.
+    let ordinary_packed = cross_reference_verified
+        && pdf.packed_carriers == 1
+        && pdf.objects.first().is_some_and(|obj| obj.object_stream)
+        && pdf.undumped_objects == Some(0)
+        && pdf.security.is_none()
+        && !pdf.locked
+        && memchr::memmem::find(data, b"/Encrypt").is_none()
+        && hooks.as_ref().is_none_or(Hooks::end_excluded);
+    let (passive, exact_startxref) = if ordinary_packed {
+        (Some(0), true)
+    } else if start == 0
         && hooks.as_ref().is_none_or(Hooks::continued)
         && let Some((table, count)) = precedence::inventory(data, &pdf)
         && xref::verify_classic(data, &pdf.object_ids, Some(table), sink)?
     {
-        Some(count)
+        (Some(count), xref::declared_at(data, table))
     } else {
-        None
+        (None, false)
     };
     let mut verified = passive.is_some();
     let mut text_complete = true;
@@ -1121,13 +1133,10 @@ pub(super) fn extract(
                         return Ok(incomplete_physical_object(sink));
                     }
                     // The decoded carrier continues through the unencrypted object-stream path.
-                    match handler.decode(
-                        &obj,
-                        name,
-                        stream.bytes,
-                        filters::Retain::Carrier,
-                        sink,
-                    )? {
+                    match handler
+                        .decode(&obj, name, stream.bytes, filters::Retain::Carrier, sink)?
+                        .0
+                    {
                         Output::Decoded(file) => decoded = Some(file),
                         Output::StageLimit(0, required) => {
                             sink.skip_declared_size(required);
@@ -1141,7 +1150,7 @@ pub(super) fn extract(
                 } else if obj.filters.contains(&Filter::Lzw) {
                     // Decrypt first, then decode the plaintext with the unencrypted LZW rules.
                     let chain = std::mem::take(&mut obj.filters);
-                    let plain =
+                    let (plain, _) =
                         handler.decode(&obj, name, stream.bytes, filters::Retain::Carrier, sink)?;
                     obj.filters = chain;
                     let Output::Decoded(plain) = plain else {
@@ -1156,45 +1165,56 @@ pub(super) fn extract(
                     };
                     let mut truncated_filters = false;
                     let outcome = loop {
-                        let outcome =
-                            match handler.decode(&obj, name, stream.bytes, retain, sink)? {
-                                Output::Decoded(file) => file.with_bytes(|b| {
-                                    visit_stream(b, content, hooks.as_ref(), sink)
-                                })?,
-                                Output::Counted(_) if retain == filters::Retain::Verify => {
-                                    retain = filters::Retain::Keep;
+                        let (output, complete) =
+                            handler.decode(&obj, name, stream.bytes, retain, sink)?;
+                        let outcome = match output {
+                            Output::Decoded(file) => file.with_bytes(|b| {
+                                verified_stream = verified
+                                    && cross_reference_verified
+                                    && complete
+                                    && !truncated_filters
+                                    && sink.child_limit().is_none()
+                                    && b.len() as u64 <= sink.remaining()
+                                    && precedence::bounded(b, content);
+                                let (outcome, text) =
+                                    visit_stream_stages(b, content, hooks.as_ref(), sink)?;
+                                text_complete &= !content || text == Some(Handling::Complete);
+                                Ok(outcome)
+                            })?,
+                            Output::Counted(_) if retain == filters::Retain::Verify => {
+                                retain = filters::Retain::Keep;
+                                continue;
+                            }
+                            Output::Counted(size) => record_unretained_stream(size, sink),
+                            Output::TooLarge(size) => {
+                                sink.skip_declared_size(size);
+                                sink.record_native_stage(
+                                    Stage::PdfStream,
+                                    StageOutcome::Incomplete,
+                                );
+                                Handling::Incomplete
+                            }
+                            Output::StageLimit(index, required) => {
+                                sink.skip_declared_size(required);
+                                if index == 0 {
+                                    let fallback = physical_stream(
+                                        &bytes[..end],
+                                        content,
+                                        hooks.as_ref(),
+                                        sink,
+                                    )?;
+                                    after_denied_decode(fallback)
+                                } else {
+                                    // The last successful filter output becomes the child on an allocation failure.
+                                    obj.filters.truncate(index);
+                                    truncated_filters = true;
                                     continue;
                                 }
-                                Output::Counted(size) => record_unretained_stream(size, sink),
-                                Output::TooLarge(size) => {
-                                    sink.skip_declared_size(size);
-                                    sink.record_native_stage(
-                                        Stage::PdfStream,
-                                        StageOutcome::Incomplete,
-                                    );
-                                    Handling::Incomplete
-                                }
-                                Output::StageLimit(index, required) => {
-                                    sink.skip_declared_size(required);
-                                    if index == 0 {
-                                        let fallback = physical_stream(
-                                            &bytes[..end],
-                                            content,
-                                            hooks.as_ref(),
-                                            sink,
-                                        )?;
-                                        after_denied_decode(fallback)
-                                    } else {
-                                        // The last successful filter output becomes the child on an allocation failure.
-                                        obj.filters.truncate(index);
-                                        truncated_filters = true;
-                                        continue;
-                                    }
-                                }
-                                Output::Malformed | Output::UseInput => {
-                                    return Ok(incomplete_physical_object(sink));
-                                }
-                            };
+                            }
+                            Output::Malformed | Output::UseInput => {
+                                return Ok(incomplete_physical_object(sink));
+                            }
+                        };
                         break if truncated_filters {
                             after_denied_decode(outcome)
                         } else {
@@ -1319,22 +1339,34 @@ pub(super) fn extract(
                     hooks.flate_decoded(start);
                 }
             }
-            let (retain, skipped) =
-                if let (Some(directory), Some(packed)) = (directory, packed.as_mut()) {
-                    let retain = packed.inspect(
-                        directory,
-                        directories == 1,
-                        &source,
-                        &mut pdf,
-                        hooks.as_mut(),
-                        sink,
-                    )?;
+            let (retain, skipped) = if let (Some(directory), Some(packed)) =
+                (directory, packed.as_mut())
+            {
+                let inspection = packed.inspect(
+                    directory,
+                    directories == 1,
+                    &source,
+                    &mut pdf,
+                    hooks.as_mut(),
+                    sink,
+                )?;
+                verified &= !ordinary_packed || inspection.passive;
+                uninspected_carriers -= 1;
+                (
+                    inspection.retain,
+                    sink.skip_declared_size(data.len() as u64),
+                )
+            } else {
+                if ordinary_packed && obj.object_stream && obj.directory.is_none() {
+                    // Stock's pdf_getdict searches for the contiguous
+                    // /Type/ObjStm bytes. A spaced carrier is only a dump.
+                    sink.record_native_stage(Stage::PdfPackedDirectory, StageOutcome::Unrecognized);
                     uninspected_carriers -= 1;
-                    (retain, sink.skip_declared_size(data.len() as u64))
-                } else {
-                    (false, false)
-                };
+                }
+                (false, false)
+            };
             verified_stream = verified
+                && uninspected_carriers == 0
                 && !skipped
                 && sink.child_limit().is_none()
                 && data.len() as u64 <= sink.remaining()
@@ -1362,14 +1394,20 @@ pub(super) fn extract(
         sink.record_native_handling(Stage::PdfPhysicalObject, outcome);
         verified = verified_stream
             && sink.recorded_limit().is_none()
-            && hooks.as_ref().is_none_or(Hooks::continued);
+            && hooks.as_ref().is_none_or(|hooks| {
+                if ordinary_packed {
+                    hooks.end_excluded()
+                } else {
+                    hooks.continued()
+                }
+            });
         if outcome == Handling::Stopped {
             if verified {
                 sink.record_native_stage(Stage::PdfPrecedence, StageOutcome::Stopped);
             }
             return Ok(Handling::Stopped);
         }
-        verified &= outcome == Handling::Complete;
+        verified &= outcome == Handling::Complete && text_complete;
         accounted += 1;
     }
     if accounted != pdf.count {
@@ -1378,6 +1416,9 @@ pub(super) fn extract(
     // A successful stream dump can still leave its packed directory unread.
     for _ in 0..uninspected_carriers {
         sink.record_native_stage(Stage::PdfPackedDirectory, StageOutcome::Incomplete);
+    }
+    if ordinary_packed && uninspected_carriers == 0 && packed.is_none() {
+        sink.record_native_stage(Stage::PdfPackedMembers, StageOutcome::Unrecognized);
     }
     if let Some(packed) = packed {
         if packed.obfuscated_name
@@ -1402,16 +1443,24 @@ pub(super) fn extract(
     {
         return Ok(Handling::Stopped);
     }
-    // A later sibling may win only after every physical object and applicable
-    // text child returned. Unlike a stop, this requires an exact classic xref.
+    // Stock's xrefCheck checks the table marker. pdf_findobj and read-only
+    // hook queries use physical positions. A stale row still needs a verified
+    // header, an exact table start and the complete zero-flag hook sequence.
     if verified
-        && cross_reference_verified
+        && exact_startxref
+        && (cross_reference_verified || hooks.is_some())
         && accounted == pdf.count
         && text_complete
         && sink.recorded_limit().is_none()
-        && hooks.as_ref().is_none_or(Hooks::end_excluded)
+        && hooks.as_ref().is_none_or(|hooks| {
+            if pdf.security.is_some() {
+                hooks.end_returned()
+            } else {
+                hooks.end_excluded()
+            }
+        })
     {
-        if hooks.is_some() {
+        if hooks.is_some() && pdf.security.is_none() {
             sink.record_native_stage(Stage::PdfHookEnd, StageOutcome::Unrecognized);
         }
         sink.record_native_stage(Stage::PdfPrecedence, StageOutcome::Returned);

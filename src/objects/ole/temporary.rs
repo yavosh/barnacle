@@ -14,6 +14,7 @@ struct Layout {
     presentations: HashMap<usize, usize>,
     workbooks: HashMap<usize, usize>,
     folders: HashMap<String, usize>,
+    unique_names: bool,
 }
 
 impl Layout {
@@ -29,6 +30,7 @@ impl Layout {
             presentations: HashMap::new(),
             workbooks: HashMap::new(),
             folders: HashMap::new(),
+            unique_names: true,
         };
         let mut counts = HashMap::new();
         // The names and insertion order affect readdir. File contents stay in the source CFB.
@@ -51,6 +53,7 @@ impl Layout {
                     };
                     let count = counts.entry(normalized.clone()).or_insert(0);
                     *count += 1;
+                    layout.unique_names &= *count == 1;
                     let name = temp_name(&normalized, *count);
                     fs::File::create_new(
                         root.join(directory.temporary_path(entry.parent))
@@ -84,7 +87,11 @@ impl Layout {
         for file in fs::read_dir(path)? {
             sink.check()?;
             let file = file?;
-            if file.file_type()?.is_dir() {
+            let kind = file.file_type()?;
+            if !kind.is_file() && prefix.temporary_return() {
+                *prefix = Prefix::Unknown;
+            }
+            if kind.is_dir() {
                 if let Some(result) =
                     self.raw_walk(&file.path(), doc, directory, prefix, seen, sink)?
                 {
@@ -95,7 +102,7 @@ impl Layout {
                 .to_str()
                 .and_then(|n| self.files.get_key_value(n))
             {
-                if *prefix == Prefix::Package && !seen.insert(id) {
+                if (*prefix == Prefix::Package || prefix.temporary_return()) && !seen.insert(id) {
                     *prefix = Prefix::Unknown;
                 }
                 let stream = &directory.streams[id];
@@ -125,7 +132,7 @@ impl Layout {
             && let Some(files) = self.native.get(&folder)
         {
             for &id in files.iter().rev() {
-                if native_payload(doc, directory, &directory.streams[id], *prefix, sink)? {
+                if native_payload(doc, directory, &directory.streams[id], prefix, sink)? {
                     return Ok(Some(Handling::Stopped));
                 }
             }
@@ -147,7 +154,7 @@ impl Layout {
         }
         // In a single storage chain the folder index equals its depth.
         // Each earlier walk must return every stream in its subtree exactly once.
-        if *prefix == Prefix::Package
+        if (*prefix == Prefix::Package || prefix.temporary_return())
             && directory
                 .streams
                 .iter()
@@ -170,19 +177,45 @@ impl Layout {
     }
 }
 
+// Every raw stream must fit in any order. Reserve one additional map for a
+// transient normalized view, which can be as large as its source.
+fn fits_in_any_order(directory: &Inventory, sink: &dyn ChildSink) -> bool {
+    let count = directory.streams.len();
+    let mut total = 0u64;
+    let mut largest = 0;
+    for stream in &directory.streams {
+        let Some(next) = total.checked_add(stream.size) else {
+            return false;
+        };
+        total = next;
+        largest = largest.max(stream.size);
+    }
+    (sink.max_files() == 0 || count < sink.max_files().saturating_sub(sink.files_scanned()))
+        && total
+            .checked_add(largest)
+            .is_some_and(|budget| budget <= sink.remaining())
+}
+
 pub(super) fn scan(
     doc: &mut Document,
     directory: &Inventory,
     pictures: bool,
-    mut prefix: Prefix,
+    prefix: &mut Prefix,
     sink: &mut dyn ChildSink,
 ) -> io::Result<Handling> {
     let scratch = tempfile::tempdir_in(sink.temporary_directory())?;
     let Some(layout) = Layout::create(scratch.path(), directory, pictures, sink)? else {
         return Ok(Handling::Incomplete);
     };
+    if prefix.temporary_return()
+        && (!layout.unique_names
+            || layout.files.len() != directory.streams.len()
+            || !fits_in_any_order(directory, sink))
+    {
+        *prefix = Prefix::Unknown;
+    }
     Ok(layout
-        .visit(scratch.path(), 0, doc, directory, &mut prefix, sink)?
+        .visit(scratch.path(), 0, doc, directory, prefix, sink)?
         .unwrap_or(Handling::Complete))
 }
 

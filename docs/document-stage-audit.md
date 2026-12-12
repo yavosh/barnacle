@@ -57,6 +57,7 @@ The [ledger](../src/objects/coverage.rs) keeps call order separately from groupe
 A map records its allowlist result before matching. Each child links to its own earlier receipt in postorder.
 The ledger reserves at most 16,384 steps per scan. Reaching that bound disables document publication.
 The gate checks every earlier map and requires each parent to propagate the last child's stop.
+PDF, compound and ZIP scans require distinct child receipts in scan order.
 It rejects suppressed maps, uncertain classification changes, omitted objects, unrecognized paths, deferred findings and limits.
 The approved paths include ordinary text and its normalized view, binary data, JPEG and executable maps.
 They also cover the installer and cabinet calls used by the Debian comparison.
@@ -72,13 +73,26 @@ The [PDF proof](../src/objects/pdf/precedence.rs) compares decimal object header
 Stock [discovers objects in physical order](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3592-L3655).
 The pinned bytecode programs use [read-only PDF APIs](../src/bytecode/program/pdf.rs).
 A verified physical stop can therefore precede an unresolved later object.
-A stale classic table still records an incomplete cross-reference check. Only this diagnostic can accompany a proved immediate PDF stop.
+A stale classic table still records an incomplete cross-reference check. The gate permits this diagnostic only with independent physical evidence.
 The [table validator](../src/objects/pdf/xref.rs) must independently confirm the trailer, active objects, generations and free list.
 The declared table position must fall within the table header or the first subsection header.
 Each shifted row must still identify its object header or the whitespace immediately before it.
 Missing table pointers, unresolved references and unrelated offsets block the stop proof.
 The proof bounds the input and each decoded stream to 64 KiB.
-It excludes encrypted, packed, image and incremental paths. No cross-reference exception applies to a clean verdict.
+Image and incremental paths remain unqualified. No cross-reference exception applies to a clean verdict.
+
+The [standard security handler](../src/objects/pdf/security.rs) supplies access evidence for openable, classic AES PDFs.
+The gate requires a direct Standard dictionary, an exact cross-reference table and one complete Flate stream per dump.
+Both the AES padding and the compressed input length must agree with the decoded output.
+The filter must precede any supported nested attachment metadata.
+A successful return also requires the encrypted document's end hook.
+An unsupported hook query fails the scan. Locked documents and encrypted object streams remain unqualified.
+
+The [qpdf verifier](../src/objects/pdf/hooks/ordinary.rs) checks the first carrier, every physical stream and the complete cross-reference stream.
+Stock [searches for a contiguous object stream marker](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L2497-L2513).
+With a space between the names, the carrier produces a physical dump only.
+With contiguous names, every packed member must be passive. Direct page references must resolve to physical streams.
+Both forms require matching directory and member decisions on return. Deferred member dumps remain unqualified.
 
 The [compound proof](../src/objects/ole.rs) checks admission and exact consumption of each relevant version 3 stream.
 Version 4 remains unqualified. Stock [reads 128 allocation entries](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L452-L469) even with larger sectors.
@@ -102,21 +116,37 @@ A returned document can establish precedence for a later finding. It cannot auth
 
 | Earlier document | Evidence needed before publishing a later sibling |
 | --- | --- |
-| PDF | Verify exact classic offsets, account for every physical object and complete all streams and applicable page-text children. Confirm zero flags at the end of extraction. |
+| PDF | Verify the table start and every physical object. Complete each applicable stream, page-text child and hook. |
 | DOCX, XLSX, PPTX | Finish the catalog, primary members and raw matching. Account for the offset-zero header and each additional single-member ZIP pass. |
-| Compound document | Complete every ordinary version 3 root stream and the following raw scan. Reconcile one child per stream with the Office survey. |
+| Compound document | Complete every eligible version 3 root stream and the following raw scan. Check the Office survey and any temporary pass. |
 
 Stock [runs the PDF end hook only for nonzero flags after successful extraction](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3870-L3894).
-The [PDF checks](../tests/coverage_gate_pdf_text.rs) reject stale offsets, pending inline content and missing or denied text children.
+The [PDF checks](../tests/coverage_gate_pdf_text.rs) require an exact table start for a classic return.
+A stale row needs the same object header, a verified physical traversal and a known zero flag word.
+An out-of-range row, pending inline content or denied page text blocks the return.
 The ordinary font resource names have no [stock action](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1911-L1970).
 The gate still requires the preceding hooks and all post-dump calls.
 
 The [raw ZIP dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L3583-L3604) can scan a local header again inside an Office package.
-Each returned suffix needs its own ZIP receipt, applicable metadata, a complete local header and an admitted child.
+Each suffix must match its primary header offset and descriptor flag.
+The primary pass verifies each admitted child and its checksum.
+An ordinary suffix requires another admitted child after the local metadata checks.
+For a [streaming descriptor](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/unzip.c#L665-L703), stock checks metadata and returns without extracting another child.
+An unrecognized header alone cannot prove this exclusion.
 The [policy tests](../src/daemon/engine/precedence/documents/tests.rs) reject skipped calls, duplicate calls and an unrelated child.
-A descriptor-only suffix stays unqualified.
 
-The [compound checks](../tests/coverage_gate_ole_payloads.rs) exclude storage trees, extended allocation tables, temporary passes, workbooks and MSO decoding from this return proof.
+The [compound checks](../tests/coverage_gate_ole_payloads.rs) exclude storage trees, extended allocation tables and MSO decoding from this return proof.
+The [workbook survey](../src/objects/ole/office.rs) requires complete BIFF5 or BIFF8 records and matching worksheet offsets.
+Encryption, XLM sheets or a drawing pass prevent a workbook return.
+A Word stream needs a readable header with zero WordBasic length. A missing declared section leaves the scan incomplete.
+A Package requires both size fields to agree with the complete stream and attachment.
+The scanner checks the attachment before the raw temporary file.
+A VBA project or a directory that needs macro processing still blocks a later finding.
+
+For [multiple temporary files](../src/objects/ole/temporary.rs), the gate requires distinct names and exactly one visit per stream.
+The candidate reserves space for the largest temporary view and one additional file slot.
+Only ordinary text and binary children may complete this pass.
+This establishes a return in any enumeration order. A winner that depends on file order remains unqualified.
 The [stock encryption check](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L2567-L2575) runs independently of the stream names.
 Possible encrypted on-the-fly handling excludes both a stream stop and a completed return.
 
@@ -206,6 +236,7 @@ The ignored qualification artifact directory contains the raw logs under `revisi
 The PDF page contains ordinary text in a Flate-compressed stream.
 The [PDF matrix](../tests/coverage_gate_pdf_text.rs) compares decoded and normalized text rules, parser options, and scan-size boundaries.
 The original 24 comparisons produced 12 exact findings and 12 incomplete replies.
+The current policy produced four exact findings on direct inputs and 20 incomplete replies.
 The decoded stream finding wins when both rules match.
 One byte below the decoded stream budget, stock reports the size-limit alert and Barnacle returns incomplete.
 At the exact page-text budget, stock rejects the decoded stream's mapped script view and then reports the page-text finding.
@@ -311,13 +342,13 @@ The ledger also observes these native document calls.
 
 | Native stage | Observed boundary |
 | --- | --- |
-| `PdfPrecedence` | A verified physical stop or a completed physical traversal with exact cross-references. |
+| `PdfPrecedence` | A verified physical stop or a completed traversal with independent object, cross-reference and hook evidence. |
 | `PdfInventory` | The PDF parser returns its inventory or reports incomplete processing. |
 | `PdfCrossReference` | The classic table or bounded qpdf stream layout reconciles with the discovered physical object IDs and positions. Unverified layouts record `Incomplete`. |
 | `PdfSecurity` | The document security handler returns an access outcome. |
 | `PdfStream` | The recovered stream enters child scanning, produces a stop, is too short to scan, or is denied admission. |
-| `PdfPackedDirectory` | An inspected carrier needs the declared member count, nonempty bodies, and a consumed numeric index. Its IDs must be distinct from all discovered physical objects and previously inspected packed members. An uninspected carrier records `Incomplete` on normal return. |
-| `PdfPackedMembers` | The deferred member pass records its outcome. A denied member or page-text view records `Incomplete`, even if the pass can continue. |
+| `PdfPackedDirectory` | An inspected carrier needs the declared member count, nonempty bodies, and a consumed numeric index. Its IDs must be distinct from all discovered physical objects and previously inspected packed members. A verified spaced qpdf carrier records `Unrecognized`. Other uninspected carriers record `Incomplete` on normal return. |
+| `PdfPackedMembers` | The deferred member pass records its outcome or the verified exclusion for a spaced carrier. A denied member or page-text view records `Incomplete`, even if the pass can continue. |
 | `PdfPhysicalObject` | Each accounted physical object records its dump or exclusion outcome on the enclosing PDF. A denied selected view, unresolved exclusion, or inventory discrepancy records `Incomplete`. |
 | `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |
 | `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. A verified zero flag word records the end hook as `Unrecognized`. |
@@ -331,8 +362,8 @@ The ledger also observes these native document calls.
 | `ZipMember` | The parent package records member admission, a confirmed short result, a finding, or incomplete processing. An admitted child has its own receipt. |
 | `OlePrecedence` | A verified stream or attachment stop, or a full pass over eligible ordinary root streams. |
 | `OleInventory` | The compound directory walk finishes, or records incomplete for a failed or partial inventory. |
-| `OleVbaEligibility` | The compound records an exclusion only after the supported inventory shows no stream name that enables stock VBA dispatch. A candidate or uncertain inventory records `Incomplete`. |
-| `OleWorkbookSurvey` | Each inspected Book or Workbook stream records whether its BIFF survey reached the exact declared stream boundary. This covers headers, sheet-type prefixes, and declared body spans. The HWP path records incomplete coverage for workbook candidates it skips. |
+| `OleVbaEligibility` | The compound records an exclusion only after the supported inventory shows no stream name that enables stock VBA dispatch. A verified selector records `Returned`. An uncertain inventory records `Incomplete`. |
+| `OleWorkbookSurvey` | Each inspected Book or Workbook stream records whether its BIFF survey reached the exact declared stream boundary. This covers headers, sheet-type prefixes and the complete record bodies. The HWP path records incomplete coverage for workbook candidates it skips. |
 | `OleOfficeKind` | Stream classification returns. |
 | `OleStream`, `OleNativePayload` | The parent records whether all declared bytes reached an admitted child. A short Package copy records `Incomplete` even if an earlier retained block matches. |
 | `OleMso` | The parent records MSO decoding and child admission. Complete evidence requires decoder completion, exact compressed input consumption, and agreement with the declared output length. |
@@ -366,7 +397,9 @@ Barnacle records directory enumeration and deferred member scanning on the enclo
 An early physical finding can stop before deferred members run.
 The local controls cover stored and decoded carriers, mixed directory outcomes, and file-count denials before and after the deferred member dump.
 The [paired controls](../tests/object_pdf_streams.rs) compare ordinary packed pages and an earlier cross-reference finding on both pinned feeds.
-All 14 comparisons produced the expected replies, with eight exact findings and six incomplete replies.
+Stock reported eight signature matches, two file-count alerts and four clean replies.
+Barnacle returned incomplete in all 14 cases because these tests add local rules.
+Separate local-only checks verify the deferred page, competing physical stream and exact file count on both engines.
 
 ```sh
 cargo test --locked --test object_pdf_streams packed_receipts_account_for_directories_and_deferred_members
@@ -379,9 +412,9 @@ An object identity outside the reference engine's representation leaves incomple
 A repeated packed identity leaves its directory incomplete even when the member count matches.
 Valid incremental controls repeat an identity across carriers and across physical and packed objects.
 They cover a physical font omitted from dumping, competing findings, and the packed carrier's file-count limit.
-Barnacle reproduced all 14 expected replies on the host using both verified archives.
-The paired stock run on the cross-reference revision produced ten exact findings and four expected incomplete replies.
-The ignored qualification artifact directory has logs under `revision-pdf-shared-identity/` and `revision-pdf-packed-receipts/`.
+Stock reported ten signature matches, two file-count alerts and two clean replies.
+Barnacle returned incomplete in all 14 cases under the mixed database profile.
+Local-only checks verify the original and revised carrier winners, earlier page text and exact file count.
 
 ```sh
 cargo test --locked --test object_pdf_streams packed_receipts_account_for_identity_across_revisions
@@ -675,6 +708,7 @@ cargo test --release --locked --features qualification --test coverage_gate_ole_
 The [pinned OLE matrix](../tests/coverage_gate_ole_payloads.rs) compares ordinary raw streams, Package attachments, and PowerPoint attachments on both signed feeds.
 It covers competing envelope hashes, unrelated streams, disabled OLE parsing, and exact and one-byte-short scan budgets.
 At `ced3836`, all 38 comparisons passed with 22 exact findings and 16 expected incomplete replies.
+The current 38 comparisons produced four exact findings and 34 incomplete replies.
 The separate Package copy matrix passed all six pairs on the pinned feeds.
 The partial preflight matched the saved report byte for byte.
 The ignored qualification directory contains these results under `revision-ole-package-copy/`.
@@ -682,7 +716,7 @@ The local controls cover a complete attachment, a short first block, and a retai
 The [legacy Office stage matrix](../tests/coverage_gate_legacy_stages.rs) passed all 28 comparisons on the two signed feeds.
 It checks the presentation stream and an ordinary arithmetic workbook's embedded image.
 It also checks an unrelated rule, disabled OLE parsing, and child precedence over the container hash.
-Barnacle reported 14 exact findings and 14 incomplete replies.
+Barnacle reported six exact findings on direct inputs and 22 incomplete replies with the current publication policy.
 The native controls check parent receipts for child admission, short declared lengths, partial inventories, and early raw-pass limits.
 The Office selection controls compare a macro-free PPT, a Package attachment, an ordinary XLS, and compound text streams.
 An ordinary PPT or Package can enable a stock VBA pass based on its inventory alone.

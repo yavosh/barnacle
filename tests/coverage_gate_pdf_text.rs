@@ -135,8 +135,23 @@ fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
     let open = include_bytes!("fixtures/pdf/open/ordinary.pdf");
     let orphan = document(&[b"<< /Parent 9 0 R >>", direct])?;
     let page = ORDINARY_PAGE_CONTENT;
+    let encrypted = include_bytes!("fixtures/pdf/open/r6.pdf");
     for (profile, file, target, proved, xref) in [
         ("direct length", &plain[..], &note[..], true, true),
+        (
+            "second attachment",
+            include_bytes!("fixtures/pdf/open/two.pdf"),
+            b"Quarterly statement from accounting.",
+            true,
+            true,
+        ),
+        (
+            "encrypted attachment",
+            &encrypted[..],
+            b"Quarterly statement from accounting.",
+            true,
+            true,
+        ),
         ("indirect length", &length, note, true, true),
         ("earlier inline contents", &earlier, note, false, true),
         ("later inline contents", &later, note, true, true),
@@ -226,7 +241,7 @@ fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
 }
 
 #[test]
-fn returned_pdf_requires_exact_offsets_and_completed_children() -> io::Result<()> {
+fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Result<()> {
     use barnacle::bytecode::Program;
     use barnacle::objects::{
         Options, PdfHooks, ScanRules, Stage, StageOutcome, StageScope, Verdict,
@@ -253,7 +268,15 @@ fn returned_pdf_requires_exact_offsets_and_completed_children() -> io::Result<()
     let page = flate_page(ORDINARY_PAGE_CONTENT)?;
     let mut stale = simple.clone();
     let row = stale.windows(10).position(|w| w == b"0000000015").unwrap();
-    stale[row + 9] = b'4';
+    stale[row + 9] += 1;
+    let mut wrong_generation = stale.clone();
+    wrong_generation[row + 15] = b'1';
+    let mut outside_header = stale.clone();
+    outside_header[row + 8] = b'4';
+    let table = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap();
+    let marker = stale.windows(9).position(|w| w == b"startxref").unwrap();
+    let mut shifted = stale[..marker].to_vec();
+    shifted.extend_from_slice(format!("startxref\n{}\n%%EOF\n", table + 1).as_bytes());
     let pending = document(&[stream, b"<< /Contents <FEFF> >>"])?;
     let tiny_text = document(&[
         b"<< /Type /Page /Contents 2 0 R >>",
@@ -264,7 +287,53 @@ fn returned_pdf_requires_exact_offsets_and_completed_children() -> io::Result<()
         ("no hooks", &simple, false, 0, true),
         ("stream and text", ordinary, true, 0, true),
         ("page font", &page, true, 0, true),
-        ("stale offset", &stale, true, 0, false),
+        ("stale row", &stale, true, 0, true),
+        (
+            "encrypted R4",
+            include_bytes!("fixtures/pdf/open/r4.pdf"),
+            false,
+            0,
+            true,
+        ),
+        (
+            "encrypted R5",
+            include_bytes!("fixtures/pdf/open/r5.pdf"),
+            false,
+            0,
+            true,
+        ),
+        (
+            "encrypted R6",
+            include_bytes!("fixtures/pdf/open/r6.pdf"),
+            false,
+            0,
+            true,
+        ),
+        (
+            "encrypted limited",
+            include_bytes!("fixtures/pdf/open/r6.pdf"),
+            false,
+            2,
+            false,
+        ),
+        (
+            "locked",
+            include_bytes!("fixtures/pdf/open/locked.pdf"),
+            false,
+            0,
+            false,
+        ),
+        (
+            "stored",
+            include_bytes!("fixtures/pdf/open/stored.pdf"),
+            false,
+            0,
+            false,
+        ),
+        ("stale row without hooks", &stale, false, 0, false),
+        ("wrong generation", &wrong_generation, true, 0, false),
+        ("outside header", &outside_header, true, 0, false),
+        ("shifted table", &shifted, true, 0, false),
         ("unvisited inline contents", &pending, false, 0, false),
         ("tiny text", &tiny_text, false, 0, false),
         ("last text denied", ordinary, true, 3, false),
@@ -302,17 +371,28 @@ fn returned_pdf_requires_exact_offsets_and_completed_children() -> io::Result<()
             u64::from(proved),
             "{profile}"
         );
+        let opened = count(Stage::PdfSecurity, StageOutcome::Returned) == 1;
         assert_eq!(
             count(Stage::PdfHookEnd, StageOutcome::Unrecognized),
-            u64::from(proved && enabled),
+            u64::from(proved && enabled && !opened),
             "{profile}"
         );
+        if file == stale {
+            assert_eq!(count(Stage::PdfCrossReference, StageOutcome::Incomplete), 1);
+            assert_eq!(
+                count(Stage::PdfHookPostDump, StageOutcome::Returned),
+                u64::from(enabled)
+            );
+        }
         if proved {
             assert_eq!(result.verdict, Verdict::Miss, "{profile}");
-            assert_eq!(count(Stage::PdfHookEnd, StageOutcome::Returned), 0);
+            assert_eq!(
+                count(Stage::PdfHookEnd, StageOutcome::Returned),
+                u64::from(opened && enabled)
+            );
             assert_eq!(
                 count(Stage::PdfText, StageOutcome::Returned),
-                u64::from(file == ordinary || file == page)
+                u64::from(opened || file == ordinary || file == page)
             );
         }
     }

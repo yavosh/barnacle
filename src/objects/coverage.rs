@@ -285,9 +285,16 @@ pub struct ReceiptCount {
 /// Order within one map. Child indices refer to earlier entries in postorder.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReceiptStep {
-    Map { allowlisted: bool },
+    Map {
+        allowlisted: bool,
+    },
     Call(ReceiptStage, StageOutcome),
     Child(u16),
+    /// The same Office header can appear in the directory pass and a raw ZIP suffix.
+    ZipHeader {
+        offset: u32,
+        descriptor: bool,
+    },
 }
 
 /// A single occurrence of a grouped receipt, including its direct children.
@@ -495,6 +502,10 @@ impl StageEvidence {
             self.order_steps += 1;
             frame.steps.push(step);
         }
+    }
+
+    pub(super) fn zip_header(&mut self, offset: u32, descriptor: bool) {
+        self.step(ReceiptStep::ZipHeader { offset, descriptor });
     }
 
     pub(super) fn map_policy(&mut self, allowlisted: bool) {

@@ -23,3 +23,15 @@ pub fn package_document_with_size(note: &[u8], declared_size: u32) -> io::Result
     stream.extend(native);
     compound(&[("/\x01Ole10Native", &stream)])
 }
+
+pub fn ordinary_workbook() -> Vec<u8> {
+    // BIFF8 workbook globals, followed by an empty worksheet.
+    let mut globals = vec![
+        9, 8, 16, 0, 0, 6, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0,
+    ];
+    let mut sheet = globals.clone();
+    sheet[6] = 0x10;
+    globals.splice(20..20, [0x85, 0, 9, 0, 37, 0, 0, 0, 0, 0, 1, 0, b'A']);
+    globals.extend(sheet);
+    globals
+}

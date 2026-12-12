@@ -10,6 +10,8 @@ mod document_precedence;
 mod ole_mso;
 #[path = "../../../tests/common/ole_package.rs"]
 mod ole_package;
+#[path = "../../../tests/common/pdf_page.rs"]
+mod pdf_page;
 #[path = "../../../tests/common/pe.rs"]
 pub(super) mod pe;
 #[path = "../../../tests/common/pe_import.rs"]

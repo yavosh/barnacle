@@ -5,6 +5,9 @@ mod coverage_gate;
 mod pdf_page;
 #[path = "common/pdf_text.rs"]
 mod pdf_text;
+#[allow(dead_code)]
+#[path = "bytecode_reference/scalar.rs"]
+mod scalar;
 #[path = "common/zip.rs"]
 mod zip;
 use coverage_gate::daemon;
@@ -429,6 +432,73 @@ fn compare(stock: bool) -> io::Result<()> {
         }
         Ok(())
     };
+    // Keep exact winner checks for the same local rules used by the signed
+    // overlay tests. The signed publication profile excludes local overlays.
+    let revised = revised_pdfs()?;
+    let revisions =
+        hash(&revised.info_carrier, "RevisedInfo") + &hash(&revised.font_carrier, "RevisedFont");
+    let competing = revisions.clone()
+        + &hash(&revised.original.directory, "OriginalInfo")
+        + &hash(pdf_page::ORDINARY_PAGE_TEXT, "OriginalText");
+    check(
+        "Bytecode no\nScanHTML no",
+        &revisions,
+        "",
+        &[
+            ("packed info", &revised.repacked_info, Some("RevisedInfo")),
+            ("packed font", &revised.repacked_font, Some("RevisedFont")),
+        ],
+    )?;
+    check(
+        "Bytecode no\nScanHTML no",
+        &competing,
+        "",
+        &[
+            (
+                "earlier carrier",
+                &revised.repacked_info,
+                Some("OriginalInfo"),
+            ),
+            ("earlier page", &revised.repacked_font, Some("OriginalText")),
+        ],
+    )?;
+    check(
+        "Bytecode no\nScanHTML no\nMaxFiles 4\nAlertExceedsMax yes",
+        &revisions,
+        "",
+        &[(
+            "exact file count",
+            &revised.repacked_font,
+            Some("RevisedFont"),
+        )],
+    )?;
+    let stored_empty = sample(true, false, "[]", [8, 6, 7])?;
+    let deferred = hash(&empty.page_dict, "DeferredPage");
+    check(
+        "ScanHTML no",
+        &deferred,
+        "",
+        &[
+            ("compact Flate", &empty.file, Some("DeferredPage")),
+            ("compact stored", &stored_empty.file, Some("DeferredPage")),
+        ],
+    )?;
+    check(
+        "ScanHTML no\nMaxFiles 6\nAlertExceedsMax yes",
+        &deferred,
+        "",
+        &[(
+            "exact deferred file count",
+            &empty.file,
+            Some("DeferredPage"),
+        )],
+    )?;
+    check(
+        "ScanHTML no",
+        &(deferred + &hash(&empty.xref, "PhysicalXref")),
+        "",
+        &[("competing physical xref", &empty.file, Some("PhysicalXref"))],
+    )?;
     let escaped_name = with_member(
         true,
         true,
@@ -1023,29 +1093,29 @@ fn signed_packed_directory_and_deferred_member_match_stock() -> io::Result<()> {
             &page_rule,
             "ScanHTML no\n",
             &[
-                ("compact Flate", &compact.file, PAGE_FINDING, PAGE_FINDING),
-                ("compact stored", &stored.file, PAGE_FINDING, PAGE_FINDING),
-                ("spaced", &spaced.file, MISS, INCOMPLETE),
-                ("resolved page", &resolved.file, MISS, INCOMPLETE),
+                ("compact Flate", &compact.file, PAGE_FINDING),
+                ("compact stored", &stored.file, PAGE_FINDING),
+                ("spaced", &spaced.file, MISS),
+                ("resolved page", &resolved.file, MISS),
             ][..],
         ),
         (
             "competing physical xref",
             &competing_rules,
             "ScanHTML no\n",
-            &[("compact Flate", &compact.file, XREF_FINDING, XREF_FINDING)],
+            &[("compact Flate", &compact.file, XREF_FINDING)],
         ),
         (
             "exact deferred file count",
             &page_rule,
             "ScanHTML no\nMaxFiles 6\nAlertExceedsMax yes\n",
-            &[("compact Flate", &compact.file, PAGE_FINDING, PAGE_FINDING)],
+            &[("compact Flate", &compact.file, PAGE_FINDING)],
         ),
         (
             "one fewer file slot",
             &page_rule,
             "ScanHTML no\nMaxFiles 5\nAlertExceedsMax yes\n",
-            &[("compact Flate", &compact.file, FILE_LIMIT, INCOMPLETE)],
+            &[("compact Flate", &compact.file, FILE_LIMIT)],
         ),
     ];
     let mut pairs = 0;
@@ -1053,19 +1123,14 @@ fn signed_packed_directory_and_deferred_member_match_stock() -> io::Result<()> {
         for (profile, rules, options, cases) in profiles {
             let context = format!("{generation} {profile}");
             fs::write(db.join("packed-page.hdb"), rules)?;
-            let inputs: Vec<_> = cases
-                .iter()
-                .map(|(_, file, _, _)| file.as_slice())
-                .collect();
+            let inputs: Vec<_> = cases.iter().map(|(_, file, _)| file.as_slice()).collect();
             let results = paired_scan(root.path(), &db, version, &context, options, &inputs)?;
             assert_eq!(results.len(), cases.len());
-            for ((label, _, stock_expected, candidate_expected), (stock, candidate)) in
-                cases.iter().zip(results)
-            {
+            for ((label, _, stock_expected), (stock, candidate)) in cases.iter().zip(results) {
                 pairs += 1;
                 eprintln!("{context} {label}: stock {stock:?}, candidate {candidate:?}");
                 assert_eq!(stock, *stock_expected, "{context} {label}");
-                assert_eq!(candidate, *candidate_expected, "{context} {label}");
+                assert_eq!(candidate, INCOMPLETE, "{context} {label}");
             }
         }
     }
@@ -1100,9 +1165,9 @@ fn signed_pdf_revisions_keep_stock_precedence() -> io::Result<()> {
             &rules,
             OPTIONS.to_owned(),
             &[
-                ("packed info", &pdfs.repacked_info, INFO, INFO),
-                ("physical info", &pdfs.physical_info, MISS, INCOMPLETE),
-                ("packed font", &pdfs.repacked_font, FONT, FONT),
+                ("packed info", &pdfs.repacked_info, INFO),
+                ("physical info", &pdfs.physical_info, MISS),
+                ("packed font", &pdfs.repacked_font, FONT),
             ][..],
         ),
         (
@@ -1110,21 +1175,21 @@ fn signed_pdf_revisions_keep_stock_precedence() -> io::Result<()> {
             &competing,
             OPTIONS.to_owned(),
             &[
-                ("packed info", &pdfs.repacked_info, EARLIER, EARLIER),
-                ("packed font", &pdfs.repacked_font, PAGE_TEXT, PAGE_TEXT),
+                ("packed info", &pdfs.repacked_info, EARLIER),
+                ("packed font", &pdfs.repacked_font, PAGE_TEXT),
             ],
         ),
         (
             "exact file count",
             &rules,
             format!("{OPTIONS}MaxFiles 4\nAlertExceedsMax yes\n"),
-            &[("packed font", &pdfs.repacked_font, FONT, FONT)],
+            &[("packed font", &pdfs.repacked_font, FONT)],
         ),
         (
             "one fewer slot",
             &rules,
             format!("{OPTIONS}MaxFiles 3\nAlertExceedsMax yes\n"),
-            &[("packed font", &pdfs.repacked_font, FILE_LIMIT, INCOMPLETE)],
+            &[("packed font", &pdfs.repacked_font, FILE_LIMIT)],
         ),
     ];
     let mut pairs = 0;
@@ -1132,24 +1197,194 @@ fn signed_pdf_revisions_keep_stock_precedence() -> io::Result<()> {
         for (profile, rules, options, cases) in &profiles {
             let context = format!("{generation} {profile}");
             fs::write(db.join("pdf-revision.hdb"), rules)?;
-            let inputs: Vec<_> = cases
-                .iter()
-                .map(|(_, file, _, _)| file.as_slice())
-                .collect();
+            let inputs: Vec<_> = cases.iter().map(|(_, file, _)| file.as_slice()).collect();
             let results = paired_scan(root.path(), &db, version, &context, options, &inputs)?;
             assert_eq!(results.len(), cases.len());
-            for ((label, _, stock_expected, candidate_expected), (stock, candidate)) in
-                cases.iter().zip(results)
-            {
+            for ((label, _, stock_expected), (stock, candidate)) in cases.iter().zip(results) {
                 pairs += 1;
                 eprintln!("{context} {label}: stock {stock:?}, candidate {candidate:?}");
                 assert_eq!(stock, *stock_expected, "{context} {label}");
-                assert_eq!(candidate, *candidate_expected, "{context} {label}");
+                assert_eq!(candidate, INCOMPLETE, "{context} {label}");
             }
         }
     }
     assert_eq!(pairs, 14);
     eprintln!("PDF revision matrix: {pairs} paired observations");
+    Ok(())
+}
+
+#[test]
+fn qpdf_precedence_follows_physical_order_and_directory_spelling() -> io::Result<()> {
+    use StageOutcome::{Returned, Stopped, Unrecognized};
+    use barnacle::bytecode::Program;
+    use barnacle::objects::{
+        Options, PdfHooks, ScanRules, Stage, StageOutcome, StageScope, Verdict,
+        scan_with_file_magic_result,
+    };
+
+    let scratch = tempfile::tempdir()?;
+    let hook = Program::compile(
+        scalar::pdf_ordinary_metadata().as_bytes(),
+        u64::from(barnacle::PINNED_FLEVEL),
+    )?
+    .unwrap();
+    let hooks = PdfHooks {
+        programs: &[(None, hook)],
+        debug: false,
+        timeout: std::time::Duration::from_secs(1),
+    };
+    let first = include_bytes!("fixtures/pdf/qpdf-object-stream.pdf").as_slice();
+    let second = include_bytes!("fixtures/pdf/qpdf-object-stream-generated.pdf").as_slice();
+    let mut compact = first.to_vec();
+    let marker = b" /Type /ObjStm";
+    let at = compact
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    // Keep every physical offset unchanged.
+    compact[at..at + marker.len()].copy_from_slice(b"  /Type/ObjStm");
+    let mut stale = first.to_vec();
+    let startxref = b"startxref\n";
+    let at = stale
+        .windows(startxref.len())
+        .rposition(|w| w == startxref)
+        .unwrap();
+    stale[at + startxref.len()] = b'0';
+    let unsupported = sample(true, true, "[]", [8, 6, 7])?;
+    for (profile, file, enabled, target, max_files, proof, returned) in [
+        (
+            "page first",
+            first,
+            true,
+            Some(ATTACHMENT),
+            0,
+            Some(Stopped),
+            2,
+        ),
+        (
+            "attachment first",
+            second,
+            true,
+            Some(ATTACHMENT),
+            0,
+            Some(Stopped),
+            1,
+        ),
+        ("spaced", first, true, Some(TEXT), 0, Some(Returned), 4),
+        ("no hooks", second, false, None, 0, Some(Returned), 4),
+        ("compact", &compact, true, Some(TEXT), 0, Some(Stopped), 2),
+        (
+            "compact without hooks",
+            &compact,
+            false,
+            Some(TEXT),
+            0,
+            Some(Stopped),
+            2,
+        ),
+        ("compact return", &compact, true, None, 0, Some(Returned), 4),
+        ("stale xref", &stale, false, None, 0, None, 4),
+        ("limit", first, false, None, 4, None, 3),
+        (
+            "raw xref",
+            &unsupported.file,
+            false,
+            Some(ATTACHMENT),
+            0,
+            None,
+            2,
+        ),
+    ] {
+        let result = scan_with_file_magic_result(
+            file,
+            &Options {
+                scan_html: false,
+                max_files,
+                ..Options::default()
+            },
+            scratch.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: enabled.then_some(hooks),
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |object, _| {
+                Ok(if Some(object.bytes) == target {
+                    Verdict::Found("Packed.Control".into())
+                } else {
+                    Verdict::Miss
+                })
+            },
+            || Ok(()),
+        )?;
+        assert!(result.stage_evidence.receipts_accounted(), "{profile}");
+        assert_eq!(result.limit_reached, max_files != 0, "{profile}");
+        let count = |stage, outcome| {
+            result
+                .stage_evidence
+                .count(StageScope::Object("CL_TYPE_PDF"), stage, outcome)
+        };
+        for outcome in [Stopped, Returned] {
+            assert_eq!(
+                count(Stage::PdfPrecedence, outcome),
+                u64::from(proof == Some(outcome)),
+                "{profile}"
+            );
+        }
+        assert_eq!(count(Stage::PdfStream, Returned), returned, "{profile}");
+        if file == stale {
+            assert_eq!(
+                count(Stage::PdfPackedDirectory, StageOutcome::Incomplete),
+                1
+            );
+            assert_eq!(count(Stage::PdfCrossReference, StageOutcome::Incomplete), 1);
+        }
+        if let Some(proof) = proof {
+            let packed = if file == compact {
+                Returned
+            } else {
+                Unrecognized
+            };
+            assert_eq!(count(Stage::PdfPackedDirectory, packed), 1, "{profile}");
+            assert_eq!(
+                count(Stage::PdfPackedMembers, packed),
+                u64::from(proof == Returned),
+                "{profile}"
+            );
+            assert_eq!(
+                count(Stage::PdfHookEnd, Unrecognized),
+                u64::from(enabled && proof == Returned),
+                "{profile}"
+            );
+            assert_eq!(
+                count(Stage::PdfText, proof),
+                u64::from(file == compact),
+                "{profile}"
+            );
+            assert_eq!(
+                count(Stage::PdfHookPostDump, Returned),
+                u64::from(enabled) * returned,
+                "{profile}"
+            );
+            assert_eq!(
+                result.verdict,
+                if proof == Returned {
+                    Verdict::Miss
+                } else {
+                    Verdict::Found("Packed.Control".into())
+                },
+                "{profile}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1201,7 +1436,7 @@ fn packed_receipts_account_for_identity_across_revisions() -> io::Result<()> {
             1,
             1,
         ),
-        ("verified qpdf layout", qpdf, None, 0, 1),
+        ("verified qpdf layout", qpdf, None, 0, 0),
     ] {
         let result = scan_with_file_magic_result(
             file,

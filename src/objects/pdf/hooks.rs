@@ -142,6 +142,11 @@ impl<'a> Hooks<'a> {
         self.continued() && self.flags == Some(0) && !self.known_nonzero
     }
 
+    // Called after finish. A nonzero flag requires END even if other flags are unknown.
+    pub fn end_returned(&self) -> bool {
+        self.continued() && self.known_nonzero
+    }
+
     pub fn parent_phase(
         &self,
         phase: PdfPhase,

@@ -221,6 +221,7 @@ pub(super) enum Access {
 }
 
 pub(super) struct Security {
+    pub(super) dictionary_id: Id,
     state: EncryptionState,
     streams: Arc<dyn CryptFilter>,
     attachments: Arc<dyn CryptFilter>,
@@ -317,12 +318,14 @@ impl Security {
             Err(_) => streams.clone(),
         };
         Some(Access::Open(Box::new(Self {
+            dictionary_id: (id.0 as usize, usize::from(id.1)),
             state,
             streams,
             attachments,
         })))
     }
 
+    /// The second result certifies that one Flate stage consumed the entire AES plaintext.
     pub(super) fn decode(
         &self,
         obj: &super::Object,
@@ -330,12 +333,12 @@ impl Security {
         bytes: &[u8],
         retain: Retain,
         sink: &mut dyn ChildSink,
-    ) -> io::Result<Output> {
+    ) -> io::Result<(Output, bool)> {
         let filters = &obj.filters;
         let id = obj.id;
         let filter = if let Some(name) = explicit {
             let Some(filter) = self.state.crypt_filters().get(name) else {
-                return Ok(Output::Malformed);
+                return Ok((Output::Malformed, false));
             };
             filter
         } else if obj.embedded {
@@ -344,24 +347,36 @@ impl Security {
             &self.streams
         };
         if filter.method() == b"Identity" || obj.metadata && !self.state.encrypt_metadata() {
-            return super::filters::chain(bytes, filters, retain, sink);
+            return Ok((super::filters::chain(bytes, filters, retain, sink)?, false));
         }
         let (Ok(n), Ok(generation)) = (id.0.try_into(), id.1.try_into()) else {
-            return Ok(Output::Malformed);
+            return Ok((Output::Malformed, false));
         };
         let Ok(key) = filter.compute_key(self.state.file_encryption_key(), (n, generation)) else {
-            return Ok(Output::Malformed);
+            return Ok((Output::Malformed, false));
         };
-        match filter.method() {
-            b"AESV2" => {
-                aes_filters::<cbc::Decryptor<aes::Aes128>>(&key, bytes, filters, retain, sink)
-            }
-            b"AESV3" => {
-                aes_filters::<cbc::Decryptor<aes::Aes256>>(&key, bytes, filters, retain, sink)
-            }
+        let mut complete = false;
+        let output = match filter.method() {
+            b"AESV2" => aes_filters::<cbc::Decryptor<aes::Aes128>>(
+                &key,
+                bytes,
+                filters,
+                retain,
+                sink,
+                &mut complete,
+            ),
+            b"AESV3" => aes_filters::<cbc::Decryptor<aes::Aes256>>(
+                &key,
+                bytes,
+                filters,
+                retain,
+                sink,
+                &mut complete,
+            ),
             b"V2" => super::filters::chain(Rc4Input::new(bytes, &key), filters, retain, sink),
             _ => Ok(Output::Malformed),
-        }
+        }?;
+        Ok((output, complete))
     }
 }
 
@@ -439,6 +454,7 @@ fn aes_filters<D: BlockModeDecrypt<BlockSize = U16> + KeyIvInit>(
     filters: &[Filter],
     retain: Retain,
     sink: &mut dyn ChildSink,
+    complete: &mut bool,
 ) -> io::Result<Output> {
     if bytes.len() < 32 || !bytes.len().is_multiple_of(16) {
         return Ok(Output::Malformed);
@@ -518,6 +534,7 @@ fn aes_filters<D: BlockModeDecrypt<BlockSize = U16> + KeyIvInit>(
                 if zlib.total_out() > limit && !carrier {
                     return Ok(Output::TooLarge(zlib.total_out()));
                 }
+                *complete = final_chunk && zlib.total_in() == (bytes.len() - 16 - padding) as u64;
                 return Ok(output.map_or(Output::Counted(zlib.total_out()), Output::Decoded));
             }
             let used = (zlib.total_in() - before_in) as usize;

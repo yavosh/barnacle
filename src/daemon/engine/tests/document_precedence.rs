@@ -2,16 +2,37 @@ use super::*;
 
 #[path = "../../../../tests/common/office_headers.rs"]
 mod office_headers;
-#[path = "../../../../tests/common/pdf_page.rs"]
-mod pdf_page;
 
 const EICAR: &[u8] = br"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+
+const PACKED: &[u8] = include_bytes!("../../../../tests/fixtures/pdf/qpdf-object-stream.pdf");
+
+fn compact_pdf() -> Vec<u8> {
+    let mut compact = PACKED.to_vec();
+    let marker = b" /Type /ObjStm";
+    let at = compact
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    compact[at..at + marker.len()].copy_from_slice(b"  /Type/ObjStm");
+    compact
+}
 
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_office_member_precedence() -> io::Result<()> {
     let later = later_daily_from_env()?;
-    let mut cases = vec![("CL_TYPE_MSOLE2", ole_package::package_document(EICAR)?)];
+    use std::io::{Cursor, Write};
+    let package = ole_package::package_document(EICAR)?;
+    let mut project = cfb::CompoundFile::open(Cursor::new(package.clone()))?;
+    // The attachment wins before VBA selection. The project stream contains ordinary text.
+    project
+        .create_stream("/_VBA_PROJECT")?
+        .write_all(b"Ordinary stream record from the supply office.")?;
+    let mut cases = vec![
+        ("CL_TYPE_MSOLE2", package),
+        ("CL_TYPE_MSOLE2", project.into_inner().into_inner()),
+    ];
     for (kind, part) in [
         ("CL_TYPE_OOXML_WORD", "word/document.xml"),
         ("CL_TYPE_OOXML_XL", "xl/workbook.xml"),
@@ -87,7 +108,19 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
     let xls = include_bytes!("../../../../tests/fixtures/xls/arithmetic.xls");
     let image = include_bytes!("../../../../tests/fixtures/xls/dots.png");
     let note = b"Quarterly statement from accounting.";
+    let encrypted = include_bytes!("../../../../tests/fixtures/pdf/open/r6.pdf");
+    let two = include_bytes!("../../../../tests/fixtures/pdf/open/two.pdf");
+    let compact = compact_pdf();
+    let sheet = ole_package::ordinary_workbook();
+    let book = ole_package::compound(&[("/Workbook", &sheet)])?;
     let rules = rule(pdf, "PdfEnvelope")
+        + &rule(
+            b"Dispatch note for seven boxes of stationery.\n",
+            "Dispatch",
+        )
+        + &rule(b"quarterly report", "PdfPageText")
+        + &rule(&book, "WorkbookEnvelope")
+        + &rule(&sheet, "WorkbookStream")
         + &rule(note, "PdfNote")
         + &rule(docx, "WordEnvelope")
         + &rule(xls, "XlsEnvelope")
@@ -95,6 +128,11 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         + "6f8e0cdd2d9acee8886fe702cf9d6a81:2666:WordXml\n";
     let cases: &[(&[u8], &str)] = &[
         (pdf, "PdfEnvelope.UNOFFICIAL"),
+        (encrypted, "PdfNote.UNOFFICIAL"),
+        (two, "Dispatch.UNOFFICIAL"),
+        (PACKED, "PdfNote.UNOFFICIAL"),
+        (&compact, "PdfPageText.UNOFFICIAL"),
+        (&book, "WorkbookStream.UNOFFICIAL"),
         (docx, "WordXml.UNOFFICIAL"),
         (xls, "Image.UNOFFICIAL"),
     ];
@@ -462,6 +500,8 @@ fn signed_document_siblings() -> io::Result<()> {
     let row = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap()
         + b"xref\n0 4\n0000000000 65535 f \n".len();
     stale[row + 9] += 1;
+    let mut invalid = stale.clone();
+    invalid[row..row + 10].copy_from_slice(b"0000000000");
     let page = flate_page(ORDINARY_PAGE_CONTENT)?;
     let compound = ole_package::compound(&[
         ("/Notes", ORDINARY_PAGE_TEXT),
@@ -472,10 +512,17 @@ fn signed_document_siblings() -> io::Result<()> {
     // keep the later finding incomplete even if the internal matcher reports it.
     let mut cases = vec![
         ("report.pdf", "CL_TYPE_PDF", pdf, Some(1)),
-        ("stale.pdf", "CL_TYPE_PDF", stale, None),
+        ("stale.pdf", "CL_TYPE_PDF", stale, Some(1)),
+        ("invalid.pdf", "CL_TYPE_PDF", invalid, None),
+        (
+            "short.ole",
+            "CL_TYPE_MSOLE2",
+            ole_package::package_document_with_size(ORDINARY_PAGE_TEXT, 30)?,
+            None,
+        ),
         ("page.pdf", "CL_TYPE_PDF", page, Some(1)),
         ("notes.ole", "CL_TYPE_MSOLE2", compound, Some(1)),
-        ("package.ole", "CL_TYPE_MSOLE2", package, None),
+        ("package.ole", "CL_TYPE_MSOLE2", package, Some(1)),
         (
             "ordinary.pdf",
             "CL_TYPE_PDF",
@@ -483,6 +530,65 @@ fn signed_document_siblings() -> io::Result<()> {
             Some(1),
         ),
     ];
+    for (name, expected) in [
+        ("r4.pdf", Some(1)),
+        ("r5.pdf", Some(1)),
+        ("r6.pdf", Some(1)),
+        ("two.pdf", Some(1)),
+        ("stored.pdf", None),
+        ("locked.pdf", None),
+        ("r6-packed.pdf", None),
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pdf/open")
+            .join(name);
+        cases.push((name, "CL_TYPE_PDF", fs::read(path)?, expected));
+    }
+    cases.push(("packed.pdf", "CL_TYPE_PDF", PACKED.to_vec(), Some(1)));
+    let compact = compact_pdf();
+    cases.push(("compact.pdf", "CL_TYPE_PDF", compact, Some(1)));
+    cases.push((
+        "project.ole",
+        "CL_TYPE_MSOLE2",
+        ole_package::compound(&[(
+            "/_VBA_PROJECT",
+            b"Ordinary stream record from the supply office.",
+        )])?,
+        None,
+    ));
+    let workbook = ole_package::ordinary_workbook();
+    let word = [0; 0x120];
+    for (name, entries) in [
+        ("book.xls", vec![("/Book", workbook.as_slice())]),
+        (
+            "worksheet.xls",
+            vec![("/Workbook", &workbook), ("/Notes", ORDINARY_PAGE_TEXT)],
+        ),
+        ("word.doc", vec![("/WordDocument", &word)]),
+        (
+            "notes.doc",
+            vec![
+                ("/WordDocument", &word),
+                ("/Notes", ORDINARY_PAGE_TEXT),
+                ("/Agenda", b"ordinary report"),
+            ],
+        ),
+        (
+            "agenda.doc",
+            vec![
+                ("/Agenda", b"ordinary report"),
+                ("/Notes", ORDINARY_PAGE_TEXT),
+                ("/WordDocument", &word),
+            ],
+        ),
+    ] {
+        cases.push((
+            name,
+            "CL_TYPE_MSOLE2",
+            ole_package::compound(&entries)?,
+            Some(1),
+        ));
+    }
     for (name, kind, part, count, descriptor) in [
         (
             "report.docx",
@@ -520,6 +626,20 @@ fn signed_document_siblings() -> io::Result<()> {
             false,
         ),
         (
+            "descriptor.docx",
+            "CL_TYPE_OOXML_WORD",
+            "word/document.xml",
+            3,
+            true,
+        ),
+        (
+            "descriptor.xlsx",
+            "CL_TYPE_OOXML_XL",
+            "xl/workbook.xml",
+            2,
+            true,
+        ),
+        (
             "descriptor.pptx",
             "CL_TYPE_OOXML_PPT",
             "ppt/presentation.xml",
@@ -537,7 +657,7 @@ fn signed_document_siblings() -> io::Result<()> {
             name,
             kind,
             office,
-            (!descriptor).then_some((count - 1) as u64),
+            Some(if descriptor { 0 } else { (count - 1) as u64 }),
         ));
     }
     let mut archives = Vec::new();
@@ -577,11 +697,12 @@ fn signed_document_siblings() -> io::Result<()> {
                 bytes.as_slice(),
                 || Ok(()),
                 |r| {
-                    assert_eq!(
-                        r.verdict,
-                        Verdict::Found("Eicar-Test-Signature".into()),
-                        "{name}"
-                    );
+                    let winner = if first && name == "project.ole" {
+                        Verdict::Incomplete
+                    } else {
+                        Verdict::Found("Eicar-Test-Signature".into())
+                    };
+                    assert_eq!(r.verdict, winner, "{name}");
                     assert_eq!(r.encountered_types.contains(&kind), first, "{name}");
                     if first {
                         use objects::{Stage, StageOutcome::Returned, StageScope::Object};
@@ -590,11 +711,8 @@ fn signed_document_siblings() -> io::Result<()> {
                             "CL_TYPE_PDF" => (kind, Stage::PdfPrecedence),
                             _ => ("CL_TYPE_ZIP", Stage::ZipLocalHeader),
                         };
-                        assert_eq!(
-                            r.stage_evidence.count(Object(scope), stage, Returned),
-                            expected.unwrap_or(0),
-                            "{name}"
-                        );
+                        let count = r.stage_evidence.count(Object(scope), stage, Returned);
+                        assert_eq!(count, expected.unwrap_or(0), "{name}");
                     }
                 },
             )?;

@@ -10,7 +10,7 @@ Report a finding only after the production scanner selects it.
 The [publication gate](../src/daemon/engine/precedence.rs) checks common dispatch calls on each receipt through the winning object.
 Consumed stops and missing stage evidence keep the reply incomplete.
 The [document gate](document-stage-audit.md#immediate-findings-from-signed-generations) also checks ordered calls and child visits.
-It rejects incomplete stages except for an independently verified PDF stream stop with a stale cross-reference table.
+It rejects incomplete stages except for a stale PDF cross-reference diagnostic with independent evidence of physical order.
 This exception applies only to immediate findings.
 XDP, HWPML, HWP-wrapped OLE, Word 2003 XML and SpreadsheetML remain outside this policy.
 The [signed controls](../src/daemon/engine/tests/document_precedence.rs) check internal winners separately from public replies.
@@ -290,8 +290,9 @@ The previous local hash controls produced 12 exact findings and two incomplete r
 The updated gate withholds all 14 document findings.
 
 The [internal comparisons](../src/daemon/engine/tests/document_precedence.rs) use daily 28187 CVD and 28197 CLD.
-The internal winner matched stock in all 52 paired cases across both generations.
-The cases cover six competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
+The internal winner matched stock in all 62 paired cases across both generations.
+The cases cover 16 competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
+The additional competitions cover encrypted attachments, packed page text and a BIFF workbook stream.
 The header checks include generic ZIP rules alone and with competing whole-file hashes.
 The remaining 18 cases check XML attachments and both orders of ZIP siblings.
 
@@ -303,14 +304,27 @@ All internal names matched stock. The overlays kept all 28 public replies incomp
 
 The [Debian checks](compatibility/test-corpora.md#debian-corpus-parity) separately compare the four previously withheld signatures on each feed.
 They require the exact internal and public name, including two nested OLE proofs for the PowerPoint case.
-Four more controls use the standard EICAR test string in a Package attachment and three Office ZIP packages.
+Five controls use the standard EICAR test string in two Package attachments and three Office ZIP packages.
+One Package also contains an inert VBA project selector. Stock scans the attachment first.
 Each ZIP control visits an ordinary member before the test string.
-Enabling the cache withholds all four findings on each feed.
-The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 12 documents before and after the standard EICAR control.
-It covers four PDFs, two compound documents and six Office ZIP packages on each feed.
-Stock selected the EICAR signature in all 48 cases. Barnacle selected the same internal name in every case.
-Barnacle published 42 findings and withheld six.
-The earlier document blocked publication for a stale PDF table, a temporary Package pass and an Office data descriptor.
+Enabling the cache withholds all five findings on each feed.
+
+The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 31 documents before and after the standard EICAR control.
+It covers 14 PDFs, nine compound documents and eight Office ZIP packages on each feed.
+Stock selected EICAR in all 124 cases. Barnacle published 112 matching findings and withheld 12.
+The original 48 cases now all publish the stock finding.
+Six earlier documents on each feed still prevent publication.
+
+| Earlier input | Reason for withholding |
+| --- | --- |
+| Invalid PDF row | The row points outside its object's header and leading whitespace. |
+| Stored encrypted PDF | The scanner lacks a verified Flate stage for the stored stream. |
+| Locked PDF | The security handler cannot establish access. |
+| Encrypted packed PDF | The packed layout has no verified encrypted directory. |
+| Short Package | The attachment length exceeds the available bytes. |
+| VBA project selector | Macro processing remains unresolved. Traversal stops before the later finding. |
+
+In the other five withheld cases per feed, the internal matcher selected EICAR.
 Reversing the order published the finding before the unqualified document was visited.
 The [stage audit](document-stage-audit.md#earlier-document-siblings) lists the evidence for each completed document.
 These checks apply to finding precedence only. Signed misses remain incomplete.
