@@ -774,7 +774,9 @@ fn parse<'a>(
         if let Some(hooks) = hooks.as_deref_mut() {
             hooks.physical(obj.id, obj.start, input.pos, sink)?;
         }
-        let mut ordinary_metadata = false;
+        let ordinary_metadata = hooks
+            .as_ref()
+            .is_some_and(|hooks| hooks.ordinary_stream(&obj));
         if saw_filter
             && obj.filters.as_slice() == [Filter::Flate]
             && let Some(encoded) = obj.stream_bytes()
@@ -782,12 +784,9 @@ fn parse<'a>(
                 || lone_cr_opening
                 || filters::invalid_zlib_header(encoded))
         {
-            let known = hooks
-                .as_ref()
-                .and_then(|hooks| hooks.ordinary_flate_start(&obj, encoded));
-            ordinary_metadata = known.is_some();
-            obj.flate_start =
-                known.or_else(|| hooks::flate_start(&data[obj.start..input.pos - 6], encoded));
+            obj.flate_start = ordinary_metadata
+                .then_some(FlateStart::DIRECT)
+                .or_else(|| hooks::flate_start(&data[obj.start..input.pos - 6], encoded));
         }
         if let Some(hooks) = hooks.as_deref_mut() {
             if saw_filter && (obj.flate_start.is_none() || !hooks.can_verify_object()) {
@@ -980,7 +979,7 @@ pub(super) fn extract(
                 .map(|obj| obj.id),
         )
     });
-    // The qpdf verifier checks every physical Flate stream, the directory,
+    // The packed verifier checks every physical stream, the directory,
     // its xref rows and the exact startxref before any child can win.
     let ordinary_packed = cross_reference_verified
         && pdf.packed_carriers == 1
@@ -1023,7 +1022,7 @@ pub(super) fn extract(
             if obj.object_stream
                 && obj.directory.is_none()
                 && let Some(hooks) = &mut hooks
-                && !hooks.ordinary_object(&obj)
+                && !hooks.ordinary_stream(&obj)
             {
                 hooks.unknown_objects();
             }

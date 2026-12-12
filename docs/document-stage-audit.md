@@ -90,7 +90,10 @@ The filter must precede any supported nested attachment metadata.
 A successful return also requires the encrypted document's end hook.
 An unsupported hook query fails the scan. Locked documents and encrypted object streams remain unqualified.
 
-The [qpdf verifier](../src/objects/pdf/hooks/ordinary.rs) checks the first carrier, every physical stream and the complete cross-reference stream.
+The [packed PDF verifier](../src/objects/pdf/hooks/ordinary.rs) checks the first carrier, every physical stream and the complete cross-reference stream.
+The [unfiltered cross-reference layout](../src/objects/pdf/hooks/ordinary/raw.rs) requires direct lengths and seven-byte rows with widths `[1 4 2]`.
+Each physical offset must match the next object in file order. The first object must contain the packed directory.
+The directory can use stored or Flate data. Every packed row must identify the matching carrier and member index.
 Stock [searches for a contiguous object stream marker](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L2497-L2513).
 With a space between the names, the carrier produces a physical dump only.
 With contiguous names, every packed member must be passive. Direct page references must resolve to physical streams.
@@ -139,16 +142,22 @@ The [policy tests](../src/daemon/engine/precedence/documents/tests.rs) reject sk
 
 The [compound checks](../tests/coverage_gate_ole_payloads.rs) exclude storage trees, extended allocation tables and MSO decoding from this return proof.
 The [workbook survey](../src/objects/ole/office.rs) requires complete BIFF5 or BIFF8 records and matching worksheet offsets.
-Encryption, XLM sheets or a drawing pass prevent a workbook return.
+The survey must finish before a raw workbook finding can win.
+Encryption, XLM sheets or a drawing pass prevent a verified workbook return.
 A Word stream needs a readable header with zero WordBasic length. A missing declared section leaves the scan incomplete.
 A Package requires both size fields to agree with the complete stream and attachment.
 The scanner checks the attachment before the raw temporary file.
-A VBA project or a directory that needs macro processing still blocks a later finding.
+A sole root `_VBA_PROJECT` stream can return or stop after the scanner excludes both VBA readers.
+The [project reader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L1381-L1425) requires a 34-byte header and a binary marker.
+Barnacle requires at least 34 bytes and checks the entire stream for plain ASCII text.
+A companion [directory stream](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L1606-L1631) or an actual VBA project still blocks a later finding.
 
 For [multiple temporary files](../src/objects/ole/temporary.rs), the gate requires distinct names and exactly one visit per stream.
 The candidate reserves space for the largest temporary view and one additional file slot.
 Only ordinary text and binary children may complete this pass.
-This establishes a return in any enumeration order. A winner that depends on file order remains unqualified.
+A raw finding can win only after all other streams and any earlier Package payload have returned.
+The [paired checks](../src/daemon/engine/tests/document_precedence.rs) vary the note name and insertion order.
+An earlier stop leaves an unvisited stream and keeps the finding incomplete.
 The [stock encryption check](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L2567-L2575) runs independently of the stream names.
 Possible encrypted on-the-fly handling excludes both a stream stop and a completed return.
 
@@ -346,10 +355,10 @@ The ledger also observes these native document calls.
 | --- | --- |
 | `PdfPrecedence` | A verified physical stop or a completed traversal with independent object, cross-reference and hook evidence. |
 | `PdfInventory` | The PDF parser returns its inventory or reports incomplete processing. |
-| `PdfCrossReference` | The classic table or bounded qpdf stream layout reconciles with the discovered physical object IDs and positions. Unverified layouts record `Incomplete`. |
+| `PdfCrossReference` | The classic table or bounded stream layout reconciles with the discovered physical object IDs and positions. Unverified layouts record `Incomplete`. |
 | `PdfSecurity` | The document security handler returns an access outcome. |
 | `PdfStream` | The recovered stream enters child scanning, produces a stop, is too short to scan, or is denied admission. |
-| `PdfPackedDirectory` | An inspected carrier needs the declared member count, nonempty bodies, and a consumed numeric index. Its IDs must be distinct from all discovered physical objects and previously inspected packed members. A verified spaced qpdf carrier records `Unrecognized`. Other uninspected carriers record `Incomplete` on normal return. |
+| `PdfPackedDirectory` | An inspected carrier needs the declared member count, nonempty bodies, and a consumed numeric index. Its IDs must be distinct from all discovered physical objects and previously inspected packed members. A verified spaced carrier records `Unrecognized`. Other uninspected carriers record `Incomplete` on normal return. |
 | `PdfPackedMembers` | The deferred member pass records its outcome or the verified exclusion for a spaced carrier. A denied member or page-text view records `Incomplete`, even if the pass can continue. |
 | `PdfPhysicalObject` | Each accounted physical object records its dump or exclusion outcome on the enclosing PDF. A denied selected view, unresolved exclusion, or inventory discrepancy records `Incomplete`. |
 | `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |
@@ -365,8 +374,9 @@ The ledger also observes these native document calls.
 | `OlePrecedence` | A verified stream or attachment stop, or a full pass over eligible ordinary root streams. |
 | `OleInventory` | The compound directory walk finishes, or records incomplete for a failed or partial inventory. |
 | `OleVbaEligibility` | The compound records an exclusion only after the supported inventory shows no stream name that enables stock VBA dispatch. A verified selector records `Returned`. An uncertain inventory records `Incomplete`. |
+| `OleVbaProject` | A sole, verified plain-text project records `Unrecognized`. A short header, binary data or an unresolved VBA directory records `Incomplete`. |
 | `OleWorkbookSurvey` | Each inspected Book or Workbook stream records whether its BIFF survey reached the exact declared stream boundary. This covers headers, sheet-type prefixes and the complete record bodies. The HWP path records incomplete coverage for workbook candidates it skips. |
-| `OleOfficeKind` | Stream classification returns. |
+| `OleOfficeKind` | Stream classification returns or excludes a sole plain-text project. |
 | `OleStream`, `OleNativePayload` | The parent records whether all declared bytes reached an admitted child. A short Package copy records `Incomplete` even if an earlier retained block matches. |
 | `OleMso` | The parent records MSO decoding and child admission. Complete evidence requires decoder completion, exact compressed input consumption, and agreement with the declared output length. |
 | `OleTemporaryPass`, `OleWorkbookPass`, `OlePowerPoint` | Applicable Office-specific pass calls return. |
@@ -404,8 +414,8 @@ Barnacle returned incomplete in all 14 cases because these tests add local rules
 The [internal checks](../src/daemon/engine/tests/document_precedence.rs) use the [same profiles](../tests/common/pdf_streams.rs) as the daemon comparisons.
 They check the deferred page, competing physical stream, exact file count and file limit on both feeds.
 All eight internal signature names matched stock.
-The other six scans remained incomplete internally because the final hook was unresolved.
-Both file-count cases recorded a limit without finalizing an alert.
+The four clean replies corresponded to internal misses.
+In both file-count cases, Barnacle recorded the limit but could not finalize the alert because the end hook remained unresolved.
 
 ```sh
 cargo test --locked --test object_pdf_streams packed_receipts_account_for_directories_and_deferred_members
@@ -432,10 +442,10 @@ cargo test --release --locked --bin barnacle signed_pdf_stream_overlay_precedenc
 
 Stock checks the trailer's cross-reference target before running the pre hook.
 Its physical object discovery then walks the file independently. [Stock trailer and object discovery](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3524-L3591)
-Barnacle models the trailer flags and has a bounded cross-reference layout check for ordinary qpdf hook metadata. [Trailer flags](../src/objects/pdf/hooks.rs), [bounded qpdf layout check](../src/objects/pdf/hooks/ordinary.rs)
+Barnacle models the trailer flags and checks bounded cross-reference layouts for ordinary PDF hook metadata. [Trailer flags](../src/objects/pdf/hooks.rs), [bounded layout check](../src/objects/pdf/hooks/ordinary.rs)
 For a single classic table, Barnacle checks the structure and reconciles every active row with the discovered ID, generation, and byte offset.
 The table must cover `/Size` in adjacent subsections, use 20-byte rows, and link its free entries back to object zero. [PDF Reference, section 3.4](https://stuff.mit.edu/afs/sipb/contrib/doc/specs/software/adobe/pdf/PDFReference.pdf#page=85)
-The bounded qpdf stream proof checks the declared cross-reference entries and their packed directory. Barnacle also compares its physical object inventory with that proof, with bytecode enabled or disabled.
+The bounded stream proof checks the declared cross-reference entries and their packed directory. Barnacle also compares its physical object inventory with that proof, with bytecode enabled or disabled.
 Linked revisions and hybrid tables still need qualification. The new receipts keep them incomplete while normal matching proceeds.
 The controls include a split classic table with CRLF rows and a linked free entry, a distinct incremental metadata update, and ordinary qpdf cross-reference streams.
 The 10 paired cross-reference cases produced six exact findings and four expected incomplete replies.

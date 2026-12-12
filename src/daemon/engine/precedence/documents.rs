@@ -71,10 +71,12 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                 };
                 match kind {
                     "CL_TYPE_MSOLE2" => {
+                        let raw_walk = calls.contains(&Call(OleTemporaryPass, Returned))
+                            || calls.contains(&Call(OleTemporaryPass, Stopped))
+                                && calls.contains(&Call(OleStream, Stopped));
                         (terminal == Returned || stopping_child.is_some())
                             && ole(calls, terminal)
-                            && (terminal != Returned
-                                || !calls.contains(&Call(OleTemporaryPass, Returned))
+                            && (!raw_walk
                                 || calls.iter().all(|step| {
                                     let Child(id) = step else { return true };
                                     let Some(child) = order[..index].get(usize::from(*id)) else {
@@ -380,21 +382,32 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     }
     let temporary = *eligibility == Returned;
     let mut rest = rest;
-    if terminal == Returned
-        && temporary
-        && let [Child(_), Call(OleNativePayload, Returned), next @ ..] = rest
+    let payload = if temporary && let [Child(_), Call(OleNativePayload, Returned), next @ ..] = rest
     {
         rest = next;
-    }
+        true
+    } else {
+        false
+    };
     let mut survey = 0;
+    let mut project = false;
     loop {
         rest = match rest {
+            // Both VBA readers must be excluded for the sole root selector.
+            [
+                Call(OleVbaProject, Unrecognized),
+                Call(OleOfficeKind, Unrecognized),
+                next @ ..,
+            ] if temporary && !payload && survey == 0 => {
+                project = true;
+                next
+            }
             [
                 Call(OleWorkbookSurvey, Returned),
                 Call(OleOfficeKind, Returned),
                 next @ ..,
-            ] if !temporary && terminal == Returned => next,
-            [Call(OleOfficeKind, Returned), next @ ..] => next,
+            ] if !temporary => next,
+            [Call(OleOfficeKind, Returned), next @ ..] if !project => next,
             _ => break,
         };
         survey += 1;
@@ -429,6 +442,24 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     let [rest @ .., Call(BeforeRawDispatch, Stopped)] = rest else {
         return false;
     };
+    // Only the last raw stream can prove a winner independent of directory
+    // order. Every other stream and any earlier Package payload must return.
+    if temporary
+        && matches!(
+            rest,
+            [
+                Child(_),
+                Call(OleStream, Stopped),
+                Call(OlePrecedence, Stopped),
+                Call(OleTemporaryPass, Stopped),
+            ]
+        )
+    {
+        return survey == streams + 1;
+    }
+    if payload || project {
+        return false;
+    }
     match eligibility {
         Unrecognized => {
             survey > streams

@@ -620,6 +620,141 @@ fn ole_office_receipts_distinguish_selection_and_workbook_survey() -> io::Result
 }
 
 #[test]
+fn ole_project_requires_a_complete_plain_text_header_and_no_companions() -> io::Result<()> {
+    use ReceiptStage::{OleOfficeKind, OleVbaProject};
+    use StageOutcome::{Incomplete, Unrecognized};
+    use barnacle::objects::ReceiptStep::Call;
+    let project = "/_VBA_PROJECT";
+    let document = compound(&[(project, &STREAM_NOTE[..34])])?;
+    let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+    assert_eq!(result.verdict, Verdict::Miss);
+    let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+    assert!(order.last().unwrap().steps.windows(2).any(|pair| matches!(
+        pair,
+        [
+            Call(OleVbaProject, Unrecognized),
+            Call(OleOfficeKind, Unrecognized)
+        ]
+    )));
+    assert_receipts(
+        &result,
+        Stage::OlePrecedence,
+        ReceiptStage::OlePrecedence,
+        &[(StageOutcome::Returned, 1)],
+        "plain project",
+    );
+
+    for (label, document) in [
+        ("short header", compound(&[(project, &STREAM_NOTE[..33])])?),
+        ("binary", compound(&[(project, &[0; 46])])?),
+        (
+            "other stream",
+            compound(&[(project, STREAM_NOTE), ("/Notes", UNRELATED)])?,
+        ),
+        (
+            "directory",
+            compound(&[(project, STREAM_NOTE), ("/dir", UNRELATED)])?,
+        ),
+        (
+            "directory first",
+            compound(&[("/dir", UNRELATED), (project, STREAM_NOTE)])?,
+        ),
+    ] {
+        let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Incomplete, "{label}");
+        assert_receipts(
+            &result,
+            Stage::OleVbaProject,
+            OleVbaProject,
+            &[(Incomplete, 1)],
+            label,
+        );
+        assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_workbook_stop_requires_every_survey_to_return() -> io::Result<()> {
+    let workbook = ole_package::ordinary_workbook();
+    let partial = &workbook[..workbook.len() - 1];
+    for (label, document, proven) in [
+        ("ordinary Book", compound(&[("/Book", &workbook)])?, true),
+        (
+            "two surveys",
+            compound(&[("/Book", &workbook), ("/Workbook", &workbook)])?,
+            true,
+        ),
+        (
+            "incomplete sibling",
+            compound(&[("/Book", &workbook), ("/Workbook", partial)])?,
+            false,
+        ),
+        (
+            "tiny sibling",
+            compound(&[("/Book", &workbook), ("/Small", b"Note")])?,
+            false,
+        ),
+    ] {
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == workbook {
+                return Verdict::Found("workbook".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("workbook".into()), "{label}");
+        assert_precedence(&result, proven, label);
+        assert_receipts(
+            &result,
+            Stage::OleTemporaryPass,
+            ReceiptStage::OleTemporaryPass,
+            &[],
+            label,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_sole_temporary_raw_stop_follows_office_processing() -> io::Result<()> {
+    use ReceiptStage::{BeforeRawDispatch, OlePrecedence, OleStream, OleTemporaryPass};
+    use StageOutcome::Stopped;
+    use barnacle::objects::ReceiptStep::{Call, Child};
+    for (label, document) in [
+        ("Word", compound(&[("/WordDocument", &[0; 0x120])])?),
+        (
+            "plain project",
+            compound(&[("/_VBA_PROJECT", STREAM_NOTE)])?,
+        ),
+        ("Package", package_document(PACKAGE_NOTE)?),
+    ] {
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.parents.len() == 1 && object.layer.name.is_some() {
+                return Verdict::Found("raw".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("raw".into()), "{label}");
+        let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+        assert!(
+            matches!(
+                order.last().unwrap().steps.as_slice(),
+                [
+                    ..,
+                    Child(_),
+                    Call(OleStream, Stopped),
+                    Call(OlePrecedence, Stopped),
+                    Call(OleTemporaryPass, Stopped),
+                    Call(BeforeRawDispatch, Stopped)
+                ]
+            ),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn ole_workbook_returns_require_complete_biff_records() -> io::Result<()> {
     let globals = ole_package::ordinary_workbook();
     // BIFF5 uses an eight-byte BOF and a single-byte worksheet name.
@@ -769,17 +904,82 @@ fn ole_temporary_returns_account_for_every_hashed_file() -> io::Result<()> {
 }
 
 #[test]
+fn ole_temporary_stop_requires_all_other_raw_streams_to_return() -> io::Result<()> {
+    use ReceiptStage::{BeforeRawDispatch, OlePrecedence, OleStream, OleTemporaryPass};
+    use StageOutcome::{Returned, Stopped};
+    use barnacle::objects::ReceiptStep::{Call, Child};
+    let word = [0; 0x120];
+    let mut native = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?
+        .open_stream("/\x01Ole10Native")?
+        .read_to_end(&mut native)?;
+    for (label, path, data, attachments) in [
+        ("Word", "/WordDocument", word.as_slice(), 0),
+        ("Package", "/\x01Ole10Native", native.as_slice(), 1),
+    ] {
+        let document = compound(&[(path, data), ("/Notes", STREAM_NOTE)])?;
+        let exact =
+            (document.len() + data.len() + STREAM_NOTE.len() + attachments * PACKAGE_NOTE.len())
+                as u64;
+        for (nth, max_scan_size, max_files, proven) in [
+            (1, 0, 0, false),
+            (2, 0, 0, true),
+            (2, exact, 0, false),
+            (2, 0, 3 + attachments, false),
+        ] {
+            let options = Options {
+                max_scan_size,
+                max_files,
+                ..Options::default()
+            };
+            let mut visits = 0;
+            let result = scan_document(&document, &options, |object| {
+                if object.parents.len() == 1 && !object.normalized {
+                    visits += 1;
+                    if visits == attachments + nth {
+                        return Verdict::Found("note".into());
+                    }
+                }
+                Verdict::Miss
+            })?;
+            assert_eq!(result.verdict, Verdict::Found("note".into()), "{label}");
+            assert_eq!(visits, attachments + nth, "{label}");
+            assert_precedence(&result, proven, label);
+            if proven {
+                let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+                assert!(
+                    matches!(
+                        order.last().unwrap().steps.as_slice(),
+                        [
+                            ..,
+                            Child(_),
+                            Call(OleStream, Returned),
+                            Child(_),
+                            Call(OleStream, Stopped),
+                            Call(OlePrecedence, Stopped),
+                            Call(OleTemporaryPass, Stopped),
+                            Call(BeforeRawDispatch, Stopped)
+                        ]
+                    ),
+                    "{label}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn ole_temporary_returns_withhold_uncertain_passes() -> io::Result<()> {
     let word = [0; 0x120];
     let ordinary = compound(&[("/WordDocument", &word), ("/Notes", STREAM_NOTE)])?;
     let exact = (ordinary.len() + word.len() + STREAM_NOTE.len()) as u64;
-    for (label, document, max_scan_size, max_files, match_note) in [
+    for (label, document, max_scan_size, max_files) in [
         (
             "short Word header",
             compound(&[("/WordDocument", UNRELATED)])?,
             0,
             0,
-            false,
         ),
         (
             "duplicate normalized name",
@@ -790,29 +990,26 @@ fn ole_temporary_returns_withhold_uncertain_passes() -> io::Result<()> {
             ])?,
             0,
             0,
-            false,
         ),
-        ("no spare bytes", ordinary.clone(), exact, 0, false),
-        ("no spare file slot", ordinary.clone(), 0, 3, false),
-        ("scratch winner", ordinary, 0, 0, true),
+        (
+            "MSO",
+            compound(&[
+                ("/WordDocument", &word),
+                ("/Notes", &powerpoint_stream()?[8..]),
+            ])?,
+            0,
+            0,
+        ),
+        ("no spare bytes", ordinary.clone(), exact, 0),
+        ("no spare file slot", ordinary, 0, 3),
     ] {
         let options = Options {
             max_scan_size,
             max_files,
             ..Options::default()
         };
-        let result = scan_document(&document, &options, |object| {
-            if match_note && object.bytes == STREAM_NOTE {
-                return Verdict::Found("note".into());
-            }
-            Verdict::Miss
-        })?;
-        let expected = if match_note {
-            Verdict::Found("note".into())
-        } else {
-            Verdict::Miss
-        };
-        assert_eq!(result.verdict, expected, "{label}");
+        let result = scan_document(&document, &options, |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Miss, "{label}");
         assert_precedence(&result, false, label);
     }
     Ok(())

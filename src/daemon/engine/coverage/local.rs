@@ -126,6 +126,7 @@ fn disposition(stage: ReceiptStage) -> StageDisposition {
         | OleNativePayload
         | OleOfficeKind
         | OleVbaEligibility
+        | OleVbaProject
         | OleTemporaryPass
         | OleWorkbookSurvey
         | OleWorkbookPass

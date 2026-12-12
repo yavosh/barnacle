@@ -395,3 +395,73 @@ fn multi_stream_temporary_returns_require_the_directory_walk() {
     calls[8] = Call(OleTemporaryPass, Incomplete);
     assert!(!ole(&calls, Returned));
 }
+
+#[test]
+fn temporary_winner_requires_the_complete_office_pass() {
+    let calls = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(1),
+        Call(OleStream, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(OleTemporaryPass, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ];
+    let accept = |steps: &[ReceiptStep]| ole(steps, Stopped);
+    requires_each_step(&calls, accept);
+    let mut package = calls.to_vec();
+    package.splice(2..2, [Child(0), Call(OleNativePayload, Returned)]);
+    assert!(accept(&package));
+    package[3] = Call(OleNativePayload, Incomplete);
+    assert!(!accept(&package));
+    let mut multiple = calls.to_vec();
+    multiple.splice(
+        3..3,
+        [
+            Call(OleOfficeKind, Returned),
+            Child(0),
+            Call(OleStream, Returned),
+        ],
+    );
+    requires_each_step(&multiple, accept);
+    multiple.insert(3, Call(OleOfficeKind, Returned));
+    assert!(!accept(&multiple));
+    let mut project = calls.to_vec();
+    project.splice(
+        2..3,
+        [
+            Call(OleVbaProject, Unrecognized),
+            Call(OleOfficeKind, Unrecognized),
+        ],
+    );
+    requires_each_step(&project, accept);
+    project[2] = Call(OleVbaProject, Incomplete);
+    assert!(!accept(&project));
+}
+
+#[test]
+fn workbook_stop_requires_successful_survey_before_stream_children() {
+    let mut calls = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Unrecognized),
+        Call(OleWorkbookSurvey, Returned),
+        Call(OleOfficeKind, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(0),
+        Call(OleStream, Returned),
+        Child(1),
+        Call(OleStream, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ];
+    assert!(ole(&calls, Stopped));
+    calls[2] = Call(OleWorkbookSurvey, Incomplete);
+    assert!(!ole(&calls, Stopped));
+    calls[2] = Call(OleWorkbookSurvey, Returned);
+    calls.swap(2, 5);
+    assert!(!ole(&calls, Stopped));
+    calls.swap(2, 5);
+    calls[1] = Call(OleVbaEligibility, Returned);
+    assert!(!ole(&calls, Stopped));
+}

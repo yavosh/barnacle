@@ -290,9 +290,10 @@ The previous local hash controls produced 12 exact findings and two incomplete r
 The updated gate withholds all 14 document findings.
 
 The [internal comparisons](../src/daemon/engine/tests/document_precedence.rs) use daily 28187 CVD and 28197 CLD.
-The internal winner matched stock in all 62 paired cases across both generations.
-The cases cover 16 competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
-The additional competitions cover encrypted attachments, packed page text and a BIFF workbook stream.
+The internal winner matched stock in all 76 paired cases across both generations.
+The cases cover 30 competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
+The competitions include packed page text, encrypted attachments, Word streams and an inert project selector.
+Two workbooks reverse the order of the competing workbook and note streams.
 The header checks include generic ZIP rules alone and with competing whole-file hashes.
 The remaining 18 cases check XML attachments and both orders of ZIP siblings.
 
@@ -304,14 +305,20 @@ All internal names matched stock. The overlays kept all 28 public replies incomp
 
 The [Debian checks](compatibility/test-corpora.md#debian-corpus-parity) separately compare the four previously withheld signatures on each feed.
 They require the exact internal and public name, including two nested OLE proofs for the PowerPoint case.
-Five controls use the standard EICAR test string in two Package attachments and three Office ZIP packages.
+Eight direct controls per feed use the standard EICAR test string.
+They cover two Package attachments, three Office ZIP packages, two workbook layouts and a plain-text project stream.
 One Package also contains an inert VBA project selector. Stock scans the attachment first.
 Each ZIP control visits an ordinary member before the test string.
-Enabling the cache withholds all five findings on each feed.
+All eight findings matched stock on each feed.
 
-The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 31 documents before and after the standard EICAR control.
-It covers 14 PDFs, nine compound documents and eight Office ZIP packages on each feed.
-Stock selected EICAR in all 124 cases. Barnacle published 112 matching findings and withheld 12.
+Eight more controls per feed pair a Word stream with a named note in both insertion orders.
+Stock selected EICAR in each note. Barnacle published the finding only when it visited the note last.
+The observed order can vary by filesystem. The test checks the actual visits in each scan.
+Enabling the cache withheld all 16 findings on each feed.
+
+The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 35 documents before and after the standard EICAR control.
+It covers 16 PDFs, 11 compound documents and eight Office ZIP packages on each feed.
+Stock selected EICAR in all 140 cases. Barnacle published 128 matching findings and withheld 12.
 The original 48 cases now all publish the stock finding.
 Six earlier documents on each feed still prevent publication.
 
@@ -322,7 +329,7 @@ Six earlier documents on each feed still prevent publication.
 | Locked PDF | The security handler cannot establish access. |
 | Encrypted packed PDF | The packed layout has no verified encrypted directory. |
 | Short Package | The attachment length exceeds the available bytes. |
-| VBA project selector | Macro processing remains unresolved. Traversal stops before the later finding. |
+| Word document with a `dir` stream | Macro processing remains unresolved. Traversal stops before the later finding. |
 
 In the other five withheld cases per feed, the internal matcher selected EICAR.
 Reversing the order published the finding before the unqualified document was visited.

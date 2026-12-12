@@ -41,6 +41,7 @@ enum Prefix {
     OnTheFly,
     Workbook,
     Word,
+    PlainProject,
     Package,
     PackageReturned,
     PowerPoint,
@@ -94,22 +95,30 @@ impl Prefix {
         }
     }
 
-    fn temporary_return(self) -> bool {
-        matches!(self, Self::Word | Self::PackageReturned)
+    fn plain_temporary(self) -> bool {
+        matches!(
+            self,
+            Self::Word | Self::PlainProject | Self::PackageReturned
+        )
     }
 
-    fn record_temporary_return(
+    fn record_temporary(
         self,
         directory: &Inventory,
         before: usize,
+        outcome: StageOutcome,
         sink: &mut dyn ChildSink,
     ) {
         let expected = directory.streams.len() + usize::from(self == Self::PackageReturned);
-        if self.temporary_return()
+        if self.plain_temporary()
             && sink.recorded_limit().is_none()
             && sink.files_scanned().checked_sub(before) == Some(expected)
         {
-            sink.record_native_stage(Stage::OlePrecedence, StageOutcome::Returned);
+            sink.record_native_stage(Stage::OlePrecedence, outcome);
+            // The one-stream shortcut does not call the directory scanner.
+            if outcome == StageOutcome::Stopped && directory.streams.len() == 1 {
+                sink.record_native_stage(Stage::OleTemporaryPass, outcome);
+            }
         }
     }
 
@@ -266,6 +275,11 @@ fn raw(
         let declared_size = if probe_mso {
             mso::probe(&mut stream)?
         } else {
+            // Temporary files stay raw. Do not qualify MSO wrappers as plain streams.
+            if prefix.plain_temporary() && mso::probe(&mut stream)?.is_some() {
+                *prefix = Prefix::Unknown;
+                stream.rewind()?;
+            }
             None
         };
         Ok((stream, declared_size))
@@ -458,7 +472,22 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     let mut pictures = false;
     for entry in &directory.streams {
         if temporary_pass && named(entry, &["_vba_project", "dir"]) {
-            return Ok(Handling::Incomplete);
+            // A companion dir selects a separate VBA reader. Exclude only a sole root project.
+            let excluded = verified
+                && directory.streams.len() == 1
+                && directory.plain_root_streams(bytes)
+                && named(entry, &["_vba_project"])
+                && office::plain_project(&mut doc, &directory, entry, sink).inspect_err(|_| {
+                    sink.record_native_stage(Stage::OleVbaProject, StageOutcome::Incomplete);
+                })?;
+            if !excluded {
+                sink.record_native_stage(Stage::OleVbaProject, StageOutcome::Incomplete);
+                return Ok(Handling::Incomplete);
+            }
+            sink.record_native_stage(Stage::OleVbaProject, StageOutcome::Unrecognized);
+            sink.record_native_stage(Stage::OleOfficeKind, StageOutcome::Unrecognized);
+            prefix = Prefix::PlainProject;
+            continue;
         }
         let kind = office::kind(&mut doc, &directory, entry, sink)?;
         sink.record_native_stage(
@@ -474,7 +503,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             office::Kind::Unverified => prefix = Prefix::Unknown,
             office::Kind::ModernWord => {
                 // Out-of-range WordBasic fields only justify the existing stop path.
-                if prefix.temporary_return() {
+                if prefix.plain_temporary() {
                     prefix = Prefix::Unknown;
                 }
             }
@@ -495,6 +524,13 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
                 return Ok(Handling::Complete);
             }
             if let Some(result) = raw(&mut doc, &directory, entry, None, &mut prefix, sink)? {
+                if result == Handling::Stopped
+                    && prefix == Prefix::Workbook
+                    && directory.plain_root_streams(bytes)
+                    && sink.files_scanned().checked_sub(before) == Some(preceding + 1)
+                {
+                    prefix.record(sink);
+                }
                 return Ok(result);
             }
         }
@@ -514,8 +550,8 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         sink.record_native_handling(Stage::OleTemporaryPass, result);
         return Ok(result);
     }
-    // A verified temporary return covers only root streams with no presentation pass.
-    if prefix.temporary_return()
+    // A verified temporary pass covers only root streams with no presentation pass.
+    if prefix.plain_temporary()
         && (!directory.plain_root_streams(bytes)
             || directory
                 .streams
@@ -533,11 +569,14 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         return Ok(Handling::Complete);
     };
     if candidates.next().is_some() {
-        let eligible = prefix.temporary_return();
+        let eligible = prefix.plain_temporary();
         let result = temporary::scan(&mut doc, &directory, false, &mut prefix, sink)?;
+        if eligible && result == Handling::Stopped {
+            prefix.record_temporary(&directory, before, StageOutcome::Stopped, sink);
+        }
         sink.record_native_handling(Stage::OleTemporaryPass, result);
         if eligible && result == Handling::Complete {
-            prefix.record_temporary_return(&directory, before, sink);
+            prefix.record_temporary(&directory, before, StageOutcome::Returned, sink);
         }
         return Ok(result);
     }
@@ -574,11 +613,15 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             &mut prefix,
             sink,
         )? {
+            // This shortcut can qualify only the sole root stream.
+            if result == Handling::Stopped && directory.streams.len() == 1 && entry.depth == 1 {
+                prefix.record_temporary(&directory, before, StageOutcome::Stopped, sink);
+            }
             return Ok(result);
         }
     }
     if directory.streams.len() == 1 && entry.depth == 1 {
-        prefix.record_temporary_return(&directory, before, sink);
+        prefix.record_temporary(&directory, before, StageOutcome::Returned, sink);
     }
     Ok(Handling::Complete)
 }

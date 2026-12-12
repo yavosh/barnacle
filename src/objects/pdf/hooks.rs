@@ -63,12 +63,14 @@ impl<'a> Hooks<'a> {
         Some(self.ordinary.as_ref()?.metadata(body)?.header_end)
     }
 
-    pub fn ordinary_flate_start(
-        &self,
-        object: &super::Object<'_>,
-        encoded: &[u8],
-    ) -> Option<FlateStart> {
-        let metadata = self.ordinary.as_ref()?.metadata(object.start)?;
+    pub fn ordinary_stream(&self, object: &super::Object<'_>) -> bool {
+        let Some(metadata) = self
+            .ordinary
+            .as_ref()
+            .and_then(|layout| layout.metadata(object.start))
+        else {
+            return false;
+        };
         if !self.can_verify_object()
             || (object.object_stream, object.xref)
                 != match metadata.kind {
@@ -76,23 +78,25 @@ impl<'a> Hooks<'a> {
                     ordinary::Kind::Xref => (false, true),
                 }
             || object.extra_stream_lf
-            || !std::ptr::eq(encoded, self.parent.get(metadata.encoded.clone())?)
         {
-            return None;
+            return false;
         }
-        Some(FlateStart {
-            lone_cr: false,
-            retry: false,
-            direct_trim: None,
-        })
-    }
-
-    pub fn ordinary_object(&self, object: &super::Object<'_>) -> bool {
-        object.object_stream
-            && object.directory.is_none()
-            && object
-                .stream_bytes()
-                .is_some_and(|encoded| self.ordinary_flate_start(object, encoded).is_some())
+        let (Some(encoded), Some(expected)) = (
+            object.stream_bytes(),
+            self.parent.get(metadata.encoded.clone()),
+        ) else {
+            return false;
+        };
+        std::ptr::eq(encoded, expected)
+            && if metadata.flate {
+                object.filters == [Filter::Flate]
+            } else {
+                object.filters.is_empty()
+                    && object.length_ref.is_none()
+                    && object
+                        .length
+                        .is_some_and(|length| encoded.get(length..) == Some(b"\n"))
+            }
     }
 
     pub fn run(
@@ -428,6 +432,14 @@ pub(super) struct FlateStart {
     lone_cr: bool,
     pub retry: bool,
     pub direct_trim: Option<u8>,
+}
+
+impl FlateStart {
+    pub const DIRECT: Self = Self {
+        lone_cr: false,
+        retry: false,
+        direct_trim: None,
+    };
 }
 
 // Stock measures from the first raw "stream" in the object's body.

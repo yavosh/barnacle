@@ -15,6 +15,36 @@ pub(super) fn is_workbook(entry: &Stream) -> bool {
     entry.name.eq_ignore_ascii_case("book") || entry.name.eq_ignore_ascii_case("workbook")
 }
 
+// cli_vba_readdir first reads the entire 34-byte header. Its project marker
+// starts with a non-ASCII byte. Limit this exclusion to complete plain text.
+pub(super) fn plain_project(
+    doc: &mut Document,
+    directory: &Inventory,
+    entry: &Stream,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
+    const HEADER_SIZE: u64 = 2 + 4 + 28;
+    let mut input = Input::open(doc, directory, entry)?;
+    if input.len() != entry.size || input.len() < HEADER_SIZE {
+        return Ok(false);
+    }
+    let mut block = [0; 8192];
+    let mut remaining = input.len();
+    while remaining > 0 {
+        sink.check()?;
+        let n = remaining.min(block.len() as u64) as usize;
+        input.read_exact(&mut block[..n])?;
+        if !block[..n]
+            .iter()
+            .all(|b| matches!(b, b' '..=b'~' | b'\r' | b'\n' | b'\t'))
+        {
+            return Ok(false);
+        }
+        remaining -= n as u64;
+    }
+    Ok(true)
+}
+
 fn word_kind(mut data: Input<'_>) -> io::Result<Kind> {
     let mut header = [0; 0x120];
     let size = data.len().min(header.len() as u64) as usize;

@@ -32,9 +32,22 @@ fn signed_office_member_precedence() -> io::Result<()> {
     project
         .create_stream("/_VBA_PROJECT")?
         .write_all(b"Ordinary stream record from the supply office.")?;
+    let workbook = ole_package::ordinary_workbook();
     let mut cases = vec![
         ("CL_TYPE_MSOLE2", package),
         ("CL_TYPE_MSOLE2", project.into_inner().into_inner()),
+        (
+            "CL_TYPE_MSOLE2",
+            ole_package::compound(&[("/_VBA_PROJECT", EICAR)])?,
+        ),
+        (
+            "CL_TYPE_MSOLE2",
+            ole_package::compound(&[("/Workbook", &workbook), ("/Notes", EICAR)])?,
+        ),
+        (
+            "CL_TYPE_MSOLE2",
+            ole_package::compound(&[("/Notes", EICAR), ("/Book", &workbook)])?,
+        ),
     ];
     for (kind, part) in [
         ("CL_TYPE_OOXML_WORD", "word/document.xml"),
@@ -51,6 +64,15 @@ fn signed_office_member_precedence() -> io::Result<()> {
             )?,
         ));
     }
+    // Stock can enumerate temporary files in either order. The winner
+    // must be independent of that order before it can be published.
+    let mut scratch = Vec::new();
+    for name in ["/Agenda", "/Notes", "/Report", "/Summary"] {
+        let mut streams = [("/WordDocument", &[0; 0x120][..]), (name, EICAR)];
+        scratch.push(ole_package::compound(&streams)?);
+        streams.reverse();
+        scratch.push(ole_package::compound(&streams)?);
+    }
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
@@ -58,7 +80,7 @@ fn signed_office_member_precedence() -> io::Result<()> {
         {
             let (_daemon, socket) =
                 start_verified_stock(&f, "DisableCache yes\nStreamMaxLength 25M\n", version)?;
-            for (_, bytes) in &cases {
+            for bytes in cases.iter().map(|(_, file)| file).chain(&scratch) {
                 assert_eq!(
                     stock::unix_request(&socket, &stock::stream_frame(bytes)?)?,
                     "stream: Eicar-Test-Signature FOUND\0",
@@ -81,11 +103,43 @@ fn signed_office_member_precedence() -> io::Result<()> {
                 matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
             );
         }
+        let mut published = 0;
+        for bytes in &scratch {
+            use objects::{Stage, StageOutcome::*, StageScope::Object};
+            let scope = Object("CL_TYPE_MSOLE2");
+            let mut last = None;
+            let reply = db.scan_checked_observed(
+                bytes.as_slice(),
+                || Ok(()),
+                |r| {
+                    assert_eq!(r.verdict, Verdict::Found("Eicar-Test-Signature".into()));
+                    let count = |stage, outcome| r.stage_evidence.count(scope, stage, outcome);
+                    assert_eq!(count(Stage::OleOfficeKind, Returned), 2);
+                    assert_eq!(count(Stage::OleStream, Stopped), 1);
+                    let earlier = count(Stage::OleStream, Returned);
+                    assert!(earlier <= 1);
+                    assert_eq!(count(Stage::OlePrecedence, Stopped), earlier);
+                    last = Some(earlier == 1);
+                },
+            )?;
+            if last.unwrap() {
+                assert!(
+                    matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
+                );
+                published += 1;
+            } else {
+                assert!(matches!(reply, ScanResult::Incomplete));
+            }
+        }
+        eprintln!(
+            "{version} temporary winners: {published} of {} visited last",
+            scratch.len()
+        );
         drop(db);
         // The same signatures and objects require fresh qualification when caching changes.
         f.config.disable_cache = false;
         let changed = Generation::load(&f.config)?;
-        for (_, bytes) in &cases {
+        for bytes in cases.iter().map(|(_, file)| file).chain(&scratch) {
             let reply = changed.scan_checked_observed(
                 bytes.as_slice(),
                 || Ok(()),
@@ -114,8 +168,16 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
     let encrypted = include_bytes!("../../../../tests/fixtures/pdf/open/r6.pdf");
     let two = include_bytes!("../../../../tests/fixtures/pdf/open/two.pdf");
     let compact = compact_pdf();
+    let spaced = pdf_streams::sample(false, true, "[]", [8, 6, 7])?;
+    let resolved = pdf_streams::sample(true, true, "6 0 R", [8, 6, 7])?;
+    let stored = pdf_streams::sample(true, false, "6 0 R", [8, 6, 7])?;
     let sheet = ole_package::ordinary_workbook();
     let book = ole_package::compound(&[("/Workbook", &sheet)])?;
+    let note_first = ole_package::compound(&[("/Note", note), ("/Workbook", &sheet)])?;
+    let book_first = ole_package::compound(&[("/Workbook", &sheet), ("/Note", note)])?;
+    let word = [0; 0x120];
+    let word_document = ole_package::compound(&[("/WordDocument", &word)])?;
+    let project = ole_package::compound(&[("/_VBA_PROJECT", note)])?;
     let rules = rule(pdf, "PdfEnvelope")
         + &rule(
             b"Dispatch note for seven boxes of stationery.\n",
@@ -123,6 +185,9 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         )
         + &rule(b"quarterly report", "PdfPageText")
         + &rule(&book, "WorkbookEnvelope")
+        + &rule(&word_document, "WordDocumentEnvelope")
+        + &rule(&word, "WordStream")
+        + &rule(&project, "ProjectEnvelope")
         + &rule(&sheet, "WorkbookStream")
         + &rule(note, "PdfNote")
         + &rule(docx, "WordEnvelope")
@@ -135,7 +200,14 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         (two, "Dispatch.UNOFFICIAL"),
         (PACKED, "PdfNote.UNOFFICIAL"),
         (&compact, "PdfPageText.UNOFFICIAL"),
+        (&spaced.file, "PdfNote.UNOFFICIAL"),
+        (&resolved.file, "PdfPageText.UNOFFICIAL"),
+        (&stored.file, "PdfPageText.UNOFFICIAL"),
         (&book, "WorkbookStream.UNOFFICIAL"),
+        (&note_first, "PdfNote.UNOFFICIAL"),
+        (&book_first, "WorkbookStream.UNOFFICIAL"),
+        (&word_document, "WordStream.UNOFFICIAL"),
+        (&project, "PdfNote.UNOFFICIAL"),
         (docx, "WordXml.UNOFFICIAL"),
         (xls, "Image.UNOFFICIAL"),
     ];
@@ -550,6 +622,14 @@ fn signed_document_siblings() -> io::Result<()> {
     cases.push(("packed.pdf", "CL_TYPE_PDF", PACKED.to_vec(), Some(1)));
     let compact = compact_pdf();
     cases.push(("compact.pdf", "CL_TYPE_PDF", compact, Some(1)));
+    for (name, compact, flate, contents) in [
+        ("raw-spaced.pdf", false, true, "[]"),
+        ("raw-resolved.pdf", true, true, "6 0 R"),
+        ("raw-stored.pdf", true, false, "6 0 R"),
+    ] {
+        let sample = pdf_streams::sample(compact, flate, contents, [8, 6, 7])?;
+        cases.push((name, "CL_TYPE_PDF", sample.file, Some(1)));
+    }
     cases.push((
         "project.ole",
         "CL_TYPE_MSOLE2",
@@ -557,6 +637,12 @@ fn signed_document_siblings() -> io::Result<()> {
             "/_VBA_PROJECT",
             b"Ordinary stream record from the supply office.",
         )])?,
+        Some(1),
+    ));
+    cases.push((
+        "unresolved.doc",
+        "CL_TYPE_MSOLE2",
+        ole_package::compound(&[("/WordDocument", &[0; 0x120]), ("/dir", ORDINARY_PAGE_TEXT)])?,
         None,
     ));
     let workbook = ole_package::ordinary_workbook();
@@ -700,7 +786,7 @@ fn signed_document_siblings() -> io::Result<()> {
                 bytes.as_slice(),
                 || Ok(()),
                 |r| {
-                    let winner = if first && name == "project.ole" {
+                    let winner = if first && name == "unresolved.doc" {
                         Verdict::Incomplete
                     } else {
                         Verdict::Found("Eicar-Test-Signature".into())
@@ -761,9 +847,9 @@ fn signed_pdf_stream_overlay_precedence() -> io::Result<()> {
                 for (label, file, winner) in &profile.cases {
                     let context = format!("{version} {} {label}", profile.label);
                     let limit = *winner == Some(pdf_streams::FILE_LIMIT);
-                    // In the deferred-page profiles, an unresolved END hook
-                    // prevents finalizing either a miss or a file-count alert.
-                    let pending = overlay.bytecode && (winner.is_none() || limit);
+                    // The deferred page still has an unresolved END hook when
+                    // the file count prevents the page dump.
+                    let pending = overlay.bytecode && limit;
                     let expected = if pending {
                         Verdict::Incomplete
                     } else {

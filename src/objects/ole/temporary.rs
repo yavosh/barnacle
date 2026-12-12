@@ -88,7 +88,7 @@ impl Layout {
             sink.check()?;
             let file = file?;
             let kind = file.file_type()?;
-            if !kind.is_file() && prefix.temporary_return() {
+            if !kind.is_file() && prefix.plain_temporary() {
                 *prefix = Prefix::Unknown;
             }
             if kind.is_dir() {
@@ -102,7 +102,7 @@ impl Layout {
                 .to_str()
                 .and_then(|n| self.files.get_key_value(n))
             {
-                if (*prefix == Prefix::Package || prefix.temporary_return()) && !seen.insert(id) {
+                if (*prefix == Prefix::Package || prefix.plain_temporary()) && !seen.insert(id) {
                     *prefix = Prefix::Unknown;
                 }
                 let stream = &directory.streams[id];
@@ -149,12 +149,10 @@ impl Layout {
             return Ok(Some(result));
         }
         let mut seen = HashSet::new();
-        if let Some(result) = self.raw_walk(path, doc, directory, prefix, &mut seen, sink)? {
-            return Ok(Some(result));
-        }
+        let raw_result = self.raw_walk(path, doc, directory, prefix, &mut seen, sink)?;
+        // A stop qualifies only after every other expected stream has returned.
         // In a single storage chain the folder index equals its depth.
-        // Each earlier walk must return every stream in its subtree exactly once.
-        if (*prefix == Prefix::Package || prefix.temporary_return())
+        if (*prefix == Prefix::Package || prefix.plain_temporary())
             && directory
                 .streams
                 .iter()
@@ -162,6 +160,9 @@ impl Layout {
                 .any(|(id, stream)| (stream.depth > folder) != seen.contains(&id))
         {
             *prefix = Prefix::Unknown;
+        }
+        if raw_result.is_some() {
+            return Ok(raw_result);
         }
         for entry in fs::read_dir(path)? {
             sink.check()?;
@@ -207,7 +208,7 @@ pub(super) fn scan(
     let Some(layout) = Layout::create(scratch.path(), directory, pictures, sink)? else {
         return Ok(Handling::Incomplete);
     };
-    if prefix.temporary_return()
+    if prefix.plain_temporary()
         && (!layout.unique_names
             || layout.files.len() != directory.streams.len()
             || !fits_in_any_order(directory, sink))

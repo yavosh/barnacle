@@ -809,7 +809,7 @@ fn compare_signed(overlay: Overlay) -> io::Result<()> {
 }
 
 #[test]
-fn qpdf_precedence_follows_physical_order_and_directory_spelling() -> io::Result<()> {
+fn packed_precedence_follows_physical_order_and_directory_spelling() -> io::Result<()> {
     use StageOutcome::{Returned, Stopped, Unrecognized};
     use barnacle::bytecode::Program;
     use barnacle::objects::{
@@ -845,7 +845,11 @@ fn qpdf_precedence_follows_physical_order_and_directory_spelling() -> io::Result
         .rposition(|w| w == startxref)
         .unwrap();
     stale[at + startxref.len()] = b'0';
-    let unsupported = sample(true, true, "[]", [8, 6, 7])?;
+    let spaced = sample(false, true, "[]", [8, 6, 7])?;
+    let resolved = sample(true, true, "6 0 R", [8, 6, 7])?;
+    let stored = sample(true, false, "6 0 R", [8, 6, 7])?;
+    let late = sample(true, true, "6 0 R", [6, 8, 7])?;
+    let deferred = sample(true, true, "[]", [8, 6, 7])?;
     for (profile, file, enabled, target, max_files, proof, returned) in [
         (
             "page first",
@@ -881,14 +885,53 @@ fn qpdf_precedence_follows_physical_order_and_directory_spelling() -> io::Result
         ("stale xref", &stale, false, None, 0, None, 4),
         ("limit", first, false, None, 4, None, 3),
         (
-            "raw xref",
-            &unsupported.file,
+            "deferred page",
+            &deferred.file,
             false,
             Some(ATTACHMENT),
             0,
             None,
             2,
         ),
+        ("carrier after page", &late.file, false, None, 0, None, 4),
+        (
+            "raw spaced",
+            &spaced.file,
+            true,
+            Some(TEXT),
+            0,
+            Some(Returned),
+            4,
+        ),
+        (
+            "raw resolved",
+            &resolved.file,
+            true,
+            None,
+            0,
+            Some(Returned),
+            4,
+        ),
+        (
+            "raw page",
+            &resolved.file,
+            true,
+            Some(TEXT),
+            0,
+            Some(Stopped),
+            2,
+        ),
+        ("raw stored", &stored.file, true, None, 0, Some(Returned), 4),
+        (
+            "raw xref stop",
+            &spaced.file,
+            true,
+            Some(&spaced.xref),
+            0,
+            Some(Stopped),
+            3,
+        ),
+        ("raw limited", &resolved.file, false, None, 5, None, 3),
     ] {
         let result = scan_with_file_magic_result(
             file,
@@ -943,11 +986,9 @@ fn qpdf_precedence_follows_physical_order_and_directory_spelling() -> io::Result
             assert_eq!(count(Stage::PdfCrossReference, StageOutcome::Incomplete), 1);
         }
         if let Some(proof) = proof {
-            let packed = if file == compact {
-                Returned
-            } else {
-                Unrecognized
-            };
+            assert_eq!(count(Stage::PdfCrossReference, Returned), 1, "{profile}");
+            let contents = file == compact || file == resolved.file || file == stored.file;
+            let packed = if contents { Returned } else { Unrecognized };
             assert_eq!(count(Stage::PdfPackedDirectory, packed), 1, "{profile}");
             assert_eq!(
                 count(Stage::PdfPackedMembers, packed),
@@ -961,7 +1002,7 @@ fn qpdf_precedence_follows_physical_order_and_directory_spelling() -> io::Result
             );
             assert_eq!(
                 count(Stage::PdfText, proof),
-                u64::from(file == compact),
+                u64::from(contents),
                 "{profile}"
             );
             assert_eq!(
@@ -1089,7 +1130,7 @@ fn packed_receipts_account_for_identity_across_revisions() -> io::Result<()> {
             1,
             "{label}"
         );
-        let xref = if label == "verified qpdf layout" {
+        let xref = if matches!(label, "verified qpdf layout" | "original") {
             StageOutcome::Returned
         } else {
             StageOutcome::Incomplete
@@ -1186,12 +1227,12 @@ fn packed_receipts_account_for_directories_and_deferred_members() -> io::Result<
             None,
         ),
         (
-            "without directory inspection",
+            "spaced carrier",
             &spaced.file,
             0,
             None,
-            &[(StageOutcome::Incomplete, 1)],
-            None,
+            &[(StageOutcome::Unrecognized, 1)],
+            Some(StageOutcome::Unrecognized),
         ),
         (
             "multiple carriers",
