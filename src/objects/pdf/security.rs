@@ -325,7 +325,7 @@ impl Security {
         })))
     }
 
-    /// The second result certifies that one Flate stage consumed the entire AES plaintext.
+    /// The second result certifies a complete AES directory read or one complete Flate stage.
     pub(super) fn decode(
         &self,
         obj: &super::Object,
@@ -470,7 +470,12 @@ fn aes_filters<D: BlockModeDecrypt<BlockSize = U16> + KeyIvInit>(
     let padding = 16 - tail.len();
     let mut decoder = D::new_from_slices(key, &bytes[..16]).expect("validated key and IV");
     if filters != [Filter::Flate] {
-        return super::filters::chain(
+        let directory = retain == Retain::Directory && filters.is_empty();
+        let size = bytes.len() - 16 - padding;
+        if directory && size > Snapshot::MEMORY_LIMIT {
+            return Ok(Output::TooLarge(size as u64));
+        }
+        let output = super::filters::chain(
             AesInput {
                 decoder,
                 data: &bytes[16..],
@@ -482,7 +487,9 @@ fn aes_filters<D: BlockModeDecrypt<BlockSize = U16> + KeyIvInit>(
             filters,
             retain,
             sink,
-        );
+        )?;
+        *complete = directory && matches!(output, Output::Decoded(_));
+        return Ok(output);
     }
     let mut zlib = Decompress::new(true);
     let mut compressed = [0; 8192];

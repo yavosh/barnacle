@@ -5,13 +5,18 @@ use super::{
     xref_header, xref_stream,
 };
 use crate::objects::pdf::{
-    ChildSink, Filter, Id, ObjectBytes, Output, Pdf, filters::Retain, precedence, security, xref,
+    ChildSink, Filter, Id, ObjectBytes, Output, Pdf, filters::Retain, precedence, security,
+    trim_eol, xref,
 };
 use memchr::memmem;
-use std::{collections::HashSet, io};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+};
 
 pub(in crate::objects::pdf) enum Layout {
     Spaced,
+    Stored(HashMap<Id, usize>),
     Compact {
         bytes: ObjectBytes<'static>,
         contents: HashSet<Id>,
@@ -64,7 +69,9 @@ fn physical(
     rows: &[Entry],
     root: usize,
     trailer: usize,
+    flate: bool,
 ) -> Option<Carrier> {
+    let filters: &[Filter] = if flate { &[Filter::Flate] } else { &[] };
     let security = pdf.security.as_ref()?.dictionary_id;
     let mut next = 15;
     let mut streams = pdf.objects.iter();
@@ -96,7 +103,7 @@ fn physical(
         let stream = Stream::at(data, offset, id)?;
         if obj.id != (id, 0)
             || obj.start != stream.body
-            || obj.filters != [Filter::Flate]
+            || obj.filters != filters
             || obj.unsupported
             || obj.extra_stream_lf
             || !obj.object_stream && obj.directory.is_some()
@@ -120,12 +127,12 @@ fn physical(
         if length < 32
             || !length.is_multiple_of(16)
             || cipher.bytes.len() != length
-            || !cipher.filters_visible
+            || cipher.filters_visible != flate
         {
             return None;
         }
         if obj.object_stream {
-            let header = object_header(stream.header)?;
+            let header = object_header(stream.header, flate)?;
             if header.length != length
                 || header.compact != obj.directory.is_some()
                 || obj
@@ -143,6 +150,27 @@ fn physical(
         return None;
     }
     carrier
+}
+
+// In these direct headers, a space after the length makes stock try an
+// indirect reference, then fall back to an object-relative EOL probe.
+// Keep the full AES bounds separate from each raw matcher view.
+fn stored_views(data: &[u8], pdf: &Pdf<'_>) -> Option<Layout> {
+    let mut lengths = HashMap::new();
+    for obj in &pdf.objects {
+        if obj.length.is_some() || obj.length_ref.is_some() {
+            return None;
+        }
+        let bytes = obj.stream_bytes()?;
+        let probe = data.get(obj.start..)?.get(..bytes.len())?;
+        let length = trim_eol(probe).len();
+        // Keep the entire carrier and the xref rows including their final LF.
+        if (obj.object_stream || obj.xref) && length != bytes.len() {
+            return None;
+        }
+        lengths.insert(obj.id, length);
+    }
+    Some(Layout::Stored(lengths))
 }
 
 pub(in crate::objects::pdf) fn verify(
@@ -174,7 +202,12 @@ pub(in crate::objects::pdf) fn verify(
     let Some((trailer, offset, id, xref)) = xref_stream(data) else {
         return Ok(None);
     };
-    let Some((length, info, root, size)) = xref_header(xref.header, Some(handler.dictionary_id))
+    let Some(first) = pdf.objects.first() else {
+        return Ok(None);
+    };
+    let flate = !first.filters.is_empty();
+    let Some((length, info, root, size)) =
+        xref_header(xref.header, Some(handler.dictionary_id), flate)
     else {
         return Ok(None);
     };
@@ -190,10 +223,10 @@ pub(in crate::objects::pdf) fn verify(
         return Ok(None);
     }
     let mut budget = sink.remaining().min(MAX_BYTES as u64) as usize;
-    let Some(bytes) = decoded(&data[range], true, &mut budget, &mut || sink.check())? else {
+    let Some(bytes) = decoded(&data[range], flate, &mut budget, &mut || sink.check())? else {
         return Ok(None);
     };
-    let Some(rows) = entries(&bytes, size) else {
+    let Some(rows) = entries(&bytes, size, flate) else {
         return Ok(None);
     };
     if rows[id] != Entry::Physical(offset)
@@ -204,11 +237,10 @@ pub(in crate::objects::pdf) fn verify(
         return Ok(None);
     }
     sink.check()?;
-    let Some(carrier) = physical(data, pdf, &rows, root, trailer) else {
+    let Some(carrier) = physical(data, pdf, &rows, root, trailer, flate) else {
         return Ok(None);
     };
     sink.check()?;
-    let first = &pdf.objects[0];
     let Some(cipher) = first.stream_bytes() else {
         return Ok(None);
     };
@@ -221,6 +253,9 @@ pub(in crate::objects::pdf) fn verify(
     let Some(contents) = packed_directory(bytes.as_ref(), &carrier, first.id.0, &rows, true) else {
         return Ok(None);
     };
+    if !flate {
+        return Ok(stored_views(data, pdf));
+    }
     if !carrier.compact {
         return Ok(Some(Layout::Spaced));
     }

@@ -1141,6 +1141,13 @@ pub(super) fn extract(
             } else {
                 length
             };
+            let stored_packed =
+                if let Some(hooks::EncryptedLayout::Stored(lengths)) = &encrypted_layout {
+                    verified &= lengths.get(&obj.id) == Some(&end);
+                    true
+                } else {
+                    false
+                };
             let mut decoded: Option<Snapshot> = None;
             let mut complete_carrier = false;
             if let Some((handler, stream)) = encrypted {
@@ -1164,8 +1171,8 @@ pub(super) fn extract(
                         && cross_reference_verified
                         && !stream.filters_visible
                         && obj.filters.is_empty()
-                        && end == bytes.len()
-                        && end == stream.bytes.len()
+                        && bytes.len() == stream.bytes.len()
+                        && (stored_packed || end == bytes.len())
                         && sink.child_limit().is_none()
                         && raw.len() as u64 <= sink.remaining()
                         && precedence::bounded(raw, content)

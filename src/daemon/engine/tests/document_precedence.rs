@@ -740,6 +740,81 @@ fn signed_packed_aes_winners() -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_stored_packed_aes_winners() -> io::Result<()> {
+    use objects::{Stage::*, StageOutcome::*, StageScope::Object};
+    use packed_aes::physical_stream;
+    let later = later_daily_from_env()?;
+    let file = include_bytes!("../../../../tests/fixtures/pdf/open/r6-stored-packed.pdf");
+    let views = [
+        (physical_stream(file, b"\n2 0 obj\n"), "StoredCarrier"),
+        (physical_stream(file, b"\n7 0 obj\n"), "StoredAttachment"),
+        // Stock's header-relative EOL probe trims one byte from the page.
+        (&physical_stream(file, b"\n8 0 obj\n")[..47], "StoredPage"),
+        (physical_stream(file, b"\n10 0 obj\n"), "StoredXref"),
+    ];
+    assert_eq!(views.map(|(bytes, _)| bytes.len()), [272, 64, 47, 45]);
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut base = verified_fixture_with_daily(daily)?;
+        base.config.disable_cache = true;
+        base.config.stream_max_length = 25 << 20;
+        let signed = Generation::load(&base.config)?;
+        assert_eq!(signed.version(), version);
+        for (first, (_, name)) in views.iter().enumerate() {
+            let mut local = verified_fixture_with_daily(daily)?;
+            local.config.disable_cache = true;
+            local.config.stream_max_length = 25 << 20;
+            let mut rules = rule(packed_aes::CARRIER, "PlainCarrier");
+            for (bytes, name) in &views[first..] {
+                rules += &rule(bytes, name);
+            }
+            local.write("ordering.hdb", rules);
+            let winner = format!("{name}.UNOFFICIAL");
+            {
+                let (_daemon, socket) = start_verified_stock(
+                    &local,
+                    "DisableCache yes\nStreamMaxLength 25M\n",
+                    version,
+                )?;
+                assert_eq!(
+                    stock::unix_request(&socket, &stock::stream_frame(file)?)?,
+                    format!("stream: {winner} FOUND\0"),
+                    "{version} {winner}"
+                );
+            }
+            let overlay = Generation::load(&local.config)?;
+            assert_eq!(overlay.version(), version);
+            let mut observed = false;
+            let reply = overlay.scan_checked_observed(
+                file.as_slice(),
+                || Ok(()),
+                |result| {
+                    observed = true;
+                    assert_eq!(result.verdict, Verdict::Found(winner.clone()), "{version}");
+                    let count = |stage, outcome| {
+                        result
+                            .stage_evidence
+                            .count(Object("CL_TYPE_PDF"), stage, outcome)
+                    };
+                    assert_eq!(count(PdfEncryptedDirectory, Returned), 1);
+                    assert_eq!(count(PdfPackedDirectory, Unrecognized), 1);
+                    assert_eq!(count(PdfStream, Returned), first as u64);
+                    assert_eq!(count(PdfStream, Stopped), 1);
+                    assert_eq!(count(PdfPrecedence, Stopped), 1);
+                    assert!(
+                        precedence::permits_finding(&signed, result),
+                        "{version} {winner}"
+                    );
+                },
+            )?;
+            assert!(observed);
+            assert!(matches!(reply, ScanResult::Incomplete));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires both verified daily generations"]
 fn signed_compact_aes_receipt_policy() -> io::Result<()> {
     use objects::{Stage::*, StageOutcome::*, StageScope::Object};
@@ -1174,6 +1249,7 @@ fn signed_document_siblings() -> io::Result<()> {
         ("r6.pdf", Some(1)),
         ("two.pdf", Some(1)),
         ("stored.pdf", Some(1)),
+        ("r6-stored-packed.pdf", Some(1)),
         ("restricted.pdf", Some(1)),
         ("locked.pdf", None),
     ] {
