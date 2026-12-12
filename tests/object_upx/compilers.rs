@@ -27,7 +27,7 @@ fn stock_child(bytes: &[u8]) -> io::Result<Vec<u8>> {
     let root = super::private_dir()?;
     let input = root.path().join("input.exe");
     let db = root.path().join("unrelated.hdb");
-    let mut path = root.path().join("children");
+    let path = root.path().join("children");
     fs::create_dir(&path)?;
     fs::write(&input, bytes)?;
     fs::write(&db, UNRELATED)?;
@@ -40,13 +40,45 @@ fn stock_child(bytes: &[u8]) -> io::Result<Vec<u8>> {
         .arg(input)
         .status()?;
     assert!(status.success(), "stock extraction failed: {status}");
-    // Stock creates nested temporary directories with random names.
-    while path.is_dir() {
-        let mut entries = fs::read_dir(path)?;
-        path = entries.next().expect("missing stock child")?.path();
-        assert!(entries.next().is_none(), "expected a single stock child");
+    fs::read(single_stock_file(&path)?)
+}
+
+fn single_stock_file(root: &Path) -> io::Result<PathBuf> {
+    // Stock can leave empty directories alongside its reconstructed child.
+    let mut pending = vec![root.to_owned()];
+    let mut child = None;
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() && child.is_none() {
+                child = Some(entry.path());
+            } else {
+                return Err(io::Error::other("expected only one regular stock child"));
+            }
+        }
     }
-    fs::read(path)
+    child.ok_or_else(|| io::Error::other("missing stock child"))
+}
+
+#[test]
+fn stock_output_requires_one_regular_file() -> io::Result<()> {
+    let root = super::private_dir()?;
+    let nested = root.path().join("nested");
+    fs::create_dir_all(nested.join("empty"))?;
+    assert!(single_stock_file(root.path()).is_err());
+    let file = nested.join("child");
+    fs::write(&file, b"child")?;
+    assert_eq!(single_stock_file(root.path())?, file);
+    fs::write(root.path().join("another"), b"another")?;
+    assert!(single_stock_file(root.path()).is_err());
+
+    let links = super::private_dir()?;
+    std::os::unix::fs::symlink(file, links.path().join("link"))?;
+    assert!(single_stock_file(links.path()).is_err());
+    Ok(())
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -148,4 +180,95 @@ fn windows_compilers() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamscan, clamd and the packed Inno Setup and 7-Zip programs"]
+fn upstream_replay() -> io::Result<()> {
+    pin_stock()?;
+    let root = PathBuf::from(
+        std::env::var_os("BARNACLE_UPX_UPSTREAM_DIR").expect("set BARNACLE_UPX_UPSTREAM_DIR"),
+    );
+    let mut cases = include_str!("../fixtures/upx/upstream.csv").lines().skip(1);
+    for program in ["7z", "7zFM", "Compil32", "ISCC"] {
+        for method in ["nrv2b", "nrv2d", "nrv2e"] {
+            let row = cases.next().expect("missing upstream case");
+            let columns: Vec<_> = row.split(',').collect();
+            let [name, packed, stock_hash, buffer] = columns[..] else {
+                panic!("invalid upstream case: {row}");
+            };
+            assert_eq!(name, format!("{program}-{method}.exe"));
+            let bytes = fs::read(root.join(name))
+                .map_err(|error| io::Error::new(error.kind(), format!("{name}: {error}")))?;
+            assert_eq!(digest(&bytes), packed, "{name}");
+            let child = stock_child(&bytes)?;
+            assert_eq!(digest(&child), stock_hash, "{name}");
+            eprintln!(
+                "{name} stock child {} bytes, SHA-256 {stock_hash}",
+                child.len()
+            );
+            check_upstream(name, &bytes, &child, buffer.parse().expect("buffer size"))?;
+        }
+    }
+    assert!(cases.next().is_none());
+    Ok(())
+}
+
+fn check_upstream(name: &str, bytes: &[u8], child: &[u8], buffer: usize) -> io::Result<()> {
+    let temporary = super::private_dir()?;
+    let mut other_child = None;
+    let verdict = scan(
+        bytes,
+        &Options::default(),
+        temporary.path(),
+        |object, _| {
+            if !object.parents.is_empty() && object.bytes == child {
+                return Ok(Verdict::Found("Child".into()));
+            }
+            if object.parents.len() == 1 {
+                other_child.get_or_insert_with(|| digest(object.bytes));
+            }
+            Ok(Verdict::Miss)
+        },
+        || Ok(()),
+    )?;
+    assert_ne!(
+        verdict,
+        Verdict::Found("Child".into()),
+        "{name}: stock child now matches"
+    );
+    assert_eq!(other_child, None, "{name}: different direct child");
+    let rules = hash(child, "Unpacked")?;
+    let check = |options: &str, want: &str| {
+        check_case(
+            Path::new("/usr/sbin/clamd"),
+            true,
+            bytes,
+            &rules,
+            "",
+            options,
+            want,
+        )?;
+        // Only the two size alerts agree, with one exception in the recorded run.
+        let expected = match want {
+            "Heuristics.Limits.Exceeded.MaxFileSize" | "Heuristics.Limits.Exceeded.MaxScanSize"
+                if name != "ISCC-nrv2e.exe" =>
+            {
+                want
+            }
+            _ => "Miss",
+        };
+        check_case(
+            Path::new(env!("CARGO_BIN_EXE_barnacle")),
+            false,
+            bytes,
+            &rules,
+            "",
+            options,
+            expected,
+        )
+    };
+    check("", "Unpacked")?;
+    check("ScanPE no", "Miss")?;
+    check_limits(bytes.len(), buffer, check)
 }
