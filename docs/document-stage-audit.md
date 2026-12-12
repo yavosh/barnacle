@@ -180,6 +180,7 @@ The policy links the virtual report to this workbook and checks each admitted im
 A return needs every image. An image stop needs all earlier images and the matching stop from the workbook pass.
 Report stops, delayed pictures and unresolved layouts remain unqualified.
 A Word stream needs a readable header with zero WordBasic length. A missing declared section leaves the scan incomplete.
+This rule applies to legacy headers. The modern Word check below handles fields that have a different meaning.
 A Package return requires an exact outer length. A complete copy must account for the entire attachment.
 The [short copy check](#legacy-office) also accepts a verified single root Package with fewer bytes than declared.
 The scanner checks any retained attachment before the raw temporary file.
@@ -194,6 +195,14 @@ For a mixed document, Barnacle requires a complete ordinary BIFF survey before t
 In this path, the gate pairs each `OleWorkbookSurvey` with `OleTemporaryWorkbook` and the corresponding `OleOfficeKind`.
 The [project reader precedes WordBasic](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L1849-L1972), independent of stream insertion order.
 Mixed documents with storage folders, Package, PowerPoint, HWP, pictures, encryption or XLM remain outside this proof.
+
+Modern Word headers can reuse the [legacy WordBasic fields](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L1985-L1999) for other table data.
+The [Word header check](../src/objects/ole/office.rs) validates the supported table size, extension and stream length.
+For a nonzero legacy length, the offset must be at or beyond the end of the stream.
+Both the seek and the end calculation must fit in 32 bits.
+The [stock reader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L2225-L2287) then returns without a macro.
+The gate requires the `OleWordBasic` exclusion after the project check and before any directory or raw stream visit.
+Readable macro sections and unresolved headers still block publication.
 
 For a root Word or project stream paired with `dir`, [stock checks the first reader before the directory reader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L2517-L2557).
 The [directory check](../src/objects/ole/office.rs) requires the full plain-text stream and a verified Word or project header.

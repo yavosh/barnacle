@@ -146,10 +146,11 @@ fn office_entries(streams: &[Stream], ordered: bool) -> impl Iterator<Item = &St
     let early = if ordered { streams } else { &[] };
     let books = early.iter().filter(|e| office::is_workbook(e));
     let projects = early.iter().filter(|e| named(e, &["_vba_project"]));
-    let remaining = streams
-        .iter()
-        .filter(move |e| !ordered || !office::is_workbook(e) && !named(e, &["_vba_project"]));
-    books.chain(projects).chain(remaining)
+    let words = early.iter().filter(|e| named(e, &["worddocument"]));
+    let remaining = streams.iter().filter(move |e| {
+        !ordered || !office::is_workbook(e) && !named(e, &["_vba_project", "worddocument"])
+    });
+    books.chain(projects).chain(words).chain(remaining)
 }
 
 fn size(input: &mut dyn Read) -> io::Result<u32> {
@@ -598,6 +599,11 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             continue;
         }
         let kind = office::kind(&mut doc, &directory, entry, sink)?;
+        if prefix == Prefix::Office && matches!(kind, office::Kind::ModernWord { excluded: true }) {
+            sink.record_native_stage(Stage::OleWordBasic, StageOutcome::Unrecognized);
+            sink.record_native_stage(Stage::OleOfficeKind, StageOutcome::Unrecognized);
+            continue;
+        }
         if prefix == Prefix::Office && office::is_workbook(entry) {
             if matches!(kind, office::Kind::Ordinary) {
                 sink.record_native_stage(Stage::OleTemporaryWorkbook, StageOutcome::Returned);
@@ -616,8 +622,8 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         match kind {
             office::Kind::Ordinary => {}
             office::Kind::Unverified => prefix = Prefix::Unknown,
-            office::Kind::ModernWord => {
-                // Out-of-range WordBasic fields only justify the existing stop path.
+            office::Kind::ModernWord { .. } => {
+                // Preserve the existing nested Package stop path.
                 if prefix.plain_temporary() {
                     prefix = Prefix::Unknown;
                 }

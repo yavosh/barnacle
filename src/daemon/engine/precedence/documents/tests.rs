@@ -721,6 +721,24 @@ fn temporary_workbooks_require_ordered_surveys_and_all_readers() {
         let mut late_word = calls.clone();
         late_word[7..10].rotate_left(1);
         assert!(!ole(&late_word, terminal));
+
+        let mut modern = calls.clone();
+        modern.splice(
+            7..8,
+            [
+                Call(OleWordBasic, Unrecognized),
+                Call(OleOfficeKind, Unrecognized),
+            ],
+        );
+        requires_each_step(&modern, |steps| ole(steps, terminal));
+        for other in [5, 9] {
+            modern.swap(7, other);
+            assert!(!ole(&modern, terminal));
+            modern.swap(7, other);
+        }
+        modern[7] = Call(OleWordBasic, Incomplete);
+        assert!(!ole(&modern, terminal));
+
         let mut package = calls.clone();
         for step in &mut package {
             if let Child(index) = step {

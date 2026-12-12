@@ -24,6 +24,31 @@ pub fn package_document_with_size(note: &[u8], declared_size: u32) -> io::Result
     compound(&[("/\x01Ole10Native", &stream)])
 }
 
+// The modern table fields alias a legacy WordBasic offset beyond the stream.
+pub fn modern_word(year: u16) -> Vec<u8> {
+    let (pairs, words, version): (u8, u16, u16) = match year {
+        1997 => (0x5d, 0, 0xc1),
+        2000 => (0x6c, 2, 0xd9),
+        2002 => (0x88, 2, 0x101),
+        2003 => (0xa4, 2, 0x10c),
+        2007 => (0xb7, 5, 0x112),
+        _ => panic!("unsupported Word version {year}"),
+    };
+    let tail = 0x9a + 8 * usize::from(pairs);
+    let mut fib = vec![0; tail + 2 + 2 * usize::from(words)];
+    fib[..4].copy_from_slice(&[0xec, 0xa5, 0xc1, 0]);
+    fib[0x20] = 14;
+    fib[0x3e] = 22;
+    fib[0x98] = pairs;
+    fib[tail..tail + 2].copy_from_slice(&words.to_le_bytes());
+    if words != 0 {
+        fib[tail + 2..tail + 4].copy_from_slice(&version.to_le_bytes());
+    }
+    fib[0x11a] = 1;
+    fib[0x11c] = 1;
+    fib
+}
+
 pub fn ordinary_workbook() -> Vec<u8> {
     // BIFF8 workbook globals, followed by an empty worksheet.
     let mut globals = vec![

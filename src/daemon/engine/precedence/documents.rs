@@ -538,16 +538,20 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     }
     let mut survey = workbooks;
     let mut raw_only = workbooks > 0;
-    if readers
-        && let [
-            Call(OleVbaProject, Unrecognized),
-            Call(OleOfficeKind, Unrecognized),
-            next @ ..,
-        ] = rest
-    {
-        raw_only = true;
-        survey += 1;
-        rest = next;
+    if readers {
+        for reader in [OleVbaProject, OleWordBasic] {
+            if let [
+                Call(stage, Unrecognized),
+                Call(OleOfficeKind, Unrecognized),
+                next @ ..,
+            ] = rest
+                && *stage == reader
+            {
+                raw_only = true;
+                survey += 1;
+                rest = next;
+            }
+        }
     }
     loop {
         rest = match rest {
