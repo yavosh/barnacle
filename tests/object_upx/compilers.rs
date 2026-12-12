@@ -24,7 +24,7 @@ fn pin_stock() -> io::Result<()> {
 }
 
 fn stock_child(bytes: &[u8]) -> io::Result<Vec<u8>> {
-    let root = tempfile::tempdir()?;
+    let root = super::private_dir()?;
     let input = root.path().join("input.exe");
     let db = root.path().join("unrelated.hdb");
     let mut path = root.path().join("children");
@@ -86,7 +86,7 @@ fn compare(name: &str, bytes: &[u8], subsystem: u16, method: u8) -> io::Result<(
     let child = stock_child(bytes)?;
     let rules = hash(&child, "Unpacked")?;
     eprintln!("{name} child SHA-256 {}, rule {rules}", digest(&child));
-    let temporary = tempfile::tempdir()?;
+    let temporary = super::private_dir()?;
     let verdict = scan(
         bytes,
         &Options::default(),
@@ -137,7 +137,8 @@ fn windows_compilers() -> io::Result<()> {
         for (program, subsystem) in [("ledger", 3), ("rich", 2)] {
             for (method, id) in [("nrv2b", 2), ("nrv2d", 5), ("nrv2e", 8)] {
                 let name = format!("{compiler}-{program}-{method}.exe");
-                let bytes = fs::read(root.join(&name))?;
+                let bytes = fs::read(root.join(&name))
+                    .map_err(|error| io::Error::new(error.kind(), format!("{name}: {error}")))?;
                 assert!(
                     inputs.insert(Sha256::digest(&bytes)),
                     "{name}: duplicate input"

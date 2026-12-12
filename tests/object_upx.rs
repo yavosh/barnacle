@@ -4,6 +4,7 @@ mod client;
 #[path = "object_upx/compilers.rs"]
 mod compilers;
 use client::{Daemon, stream_frame, unix_request};
+use std::os::unix::fs::PermissionsExt;
 use std::{fs, io, path::Path};
 
 const PACKED: &[(&str, &[u8])] = &[
@@ -69,6 +70,12 @@ fn skewed(bytes: &[u8]) -> Vec<u8> {
     bytes
 }
 
+fn private_dir() -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+}
+
 fn check_case(
     exe: &Path,
     stock: bool,
@@ -78,7 +85,7 @@ fn check_case(
     extra: &str,
     want: &str,
 ) -> io::Result<()> {
-    let root = tempfile::tempdir_in("/tmp")?;
+    let root = private_dir()?;
     let db = root.path().join("db");
     fs::create_dir(&db)?;
     fs::write(db.join("stock.hdb"), rules)?;
