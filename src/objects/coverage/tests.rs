@@ -16,6 +16,39 @@ fn raw(evidence: &mut StageEvidence) {
 }
 
 #[test]
+fn office_replay_requires_the_same_nested_document() -> std::io::Result<()> {
+    fn open_nested(evidence: &mut StageEvidence) -> FrameToken {
+        evidence.open(ReceiptKind::Classified, Some("CL_TYPE_ZIP"));
+        evidence.open(ReceiptKind::Classified, Some("CL_TYPE_MSOLE2"))
+    }
+    let mut first = StageEvidence::observe_office(None);
+    let frame = open_nested(&mut first);
+    first.ole_stream_stop(2, false);
+    assert!(first.early_office_stop().is_none());
+    first.bind_office_map(frame, b"report one", &mut || Ok(()))?;
+    let target = first.early_office_stop().unwrap();
+
+    for (bytes, verified) in [(b"report one", true), (b"report two", false)] {
+        let mut replay = StageEvidence::observe_office(Some(target));
+        let frame = open_nested(&mut replay);
+        assert_eq!(replay.ole_last_stream(), Some(2));
+        replay.ole_stream_stop(2, true);
+        assert!(!replay.office_order_verified());
+        replay.bind_office_map(frame, bytes, &mut || Ok(()))?;
+        assert_eq!(replay.office_order_verified(), verified);
+    }
+
+    let mut shifted = StageEvidence::observe_office(Some(target));
+    virtual_frame(&mut shifted);
+    let frame = open_nested(&mut shifted);
+    assert_eq!(shifted.ole_last_stream(), None);
+    shifted.ole_stream_stop(2, true);
+    shifted.bind_office_map(frame, b"report one", &mut || Ok(()))?;
+    assert!(!shifted.office_order_verified());
+    Ok(())
+}
+
+#[test]
 fn receipts_group_identical_views_and_preserve_nested_attribution() {
     let mut evidence = StageEvidence::default();
     let root = evidence.open(ReceiptKind::Classified, None);

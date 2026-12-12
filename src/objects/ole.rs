@@ -611,6 +611,11 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         return Ok(Handling::Complete);
     };
     if candidates.next().is_some() {
+        // A replay candidate must account for the earlier Package attachment too.
+        if prefix == Prefix::PackageReturned && sink.files_scanned().checked_sub(before) != Some(1)
+        {
+            prefix = Prefix::Unknown;
+        }
         let eligible = prefix.plain_temporary();
         let result = temporary::scan(&mut doc, &directory, false, &mut prefix, sink)?;
         if eligible && result == Handling::Stopped {

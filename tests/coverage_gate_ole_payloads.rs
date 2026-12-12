@@ -5,8 +5,8 @@ mod coverage_gate;
 mod ole_package;
 
 use barnacle::objects::{
-    Limit, Object, Options, ReceiptStage, ScanRules, Stage, StageOutcome, StageScope,
-    TraversalResult, Verdict, scan_with_file_magic_result,
+    Limit, Object, Options, ReceiptStage, ScanInput, ScanRules, Stage, StageOutcome, StageScope,
+    TraversalResult, Verdict, scan_with_document_evidence, scan_with_file_magic_result,
 };
 use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
 use flate2::{Compression, write::ZlibEncoder};
@@ -46,6 +46,21 @@ fn powerpoint_document() -> io::Result<Vec<u8>> {
     compound(&[("/PowerPoint Document", &powerpoint_stream()?)])
 }
 
+fn document_rules() -> ScanRules<'static> {
+    ScanRules {
+        early_raw: false,
+        pdf_hooks: None,
+        pe_hooks: None,
+        section_hashes: None,
+        import_hashes: None,
+        certificates: None,
+        metadata: None,
+        phishing: None,
+        allowlist: None,
+        root_hashes: None,
+    }
+}
+
 fn scan_document(
     document: &[u8],
     options: &Options,
@@ -56,18 +71,7 @@ fn scan_document(
         document,
         options,
         directory.path(),
-        ScanRules {
-            early_raw: false,
-            pdf_hooks: None,
-            pe_hooks: None,
-            section_hashes: None,
-            import_hashes: None,
-            certificates: None,
-            metadata: None,
-            phishing: None,
-            allowlist: None,
-            root_hashes: None,
-        },
+        document_rules(),
         None,
         |object, _| Ok(matcher(object)),
         || Ok(()),
@@ -1252,6 +1256,153 @@ fn ole_temporary_stop_requires_all_other_raw_streams_to_return() -> io::Result<(
                     "{label}"
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Result<()> {
+    use StageOutcome::{Returned, Stopped};
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        SameStop,
+        SameSignatureOnSibling,
+        OtherSignatureOnSibling,
+        ChangedSignature,
+        MissingStop,
+        FileBudget,
+        ByteBudget,
+        Interrupted,
+    }
+    let word = [0; 0x120];
+    let mut native = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?
+        .open_stream("/\x01Ole10Native")?
+        .read_to_end(&mut native)?;
+    let directory = tempfile::tempdir()?;
+    for (path, data, attachments) in [
+        ("/WordDocument", word.as_slice(), 0),
+        ("/\x01Ole10Native", native.as_slice(), 1),
+    ] {
+        let document = compound(&[
+            (path, data),
+            ("/Notes", STREAM_NOTE),
+            ("/Agenda", UNRELATED),
+        ])?;
+        let exact = document.len()
+            + data.len()
+            + STREAM_NOTE.len()
+            + UNRELATED.len()
+            + attachments * PACKAGE_NOTE.len();
+        for case in [
+            Case::SameStop,
+            Case::SameSignatureOnSibling,
+            Case::OtherSignatureOnSibling,
+            Case::ChangedSignature,
+            Case::MissingStop,
+            Case::FileBudget,
+            Case::ByteBudget,
+            Case::Interrupted,
+        ] {
+            let label = format!("{path} {case:?}");
+            let mut options = Options::default();
+            match case {
+                Case::FileBudget => options.max_files = 4 + attachments,
+                Case::ByteBudget => options.max_scan_size = exact as u64,
+                _ => (),
+            }
+            let mut visits = Vec::new();
+            let mut payloads = 0;
+            let result = scan_with_document_evidence(
+                ScanInput {
+                    bytes: &document,
+                    options: &options,
+                    temporary_directory: directory.path(),
+                    rules: document_rules(),
+                    file_magic: None,
+                },
+                || true,
+                |object, _| {
+                    if object.parents.len() != 1 || object.normalized {
+                        return Ok(Verdict::Miss);
+                    }
+                    if object.bytes == PACKAGE_NOTE {
+                        payloads += 1;
+                        return Ok(Verdict::Miss);
+                    }
+                    // Pick the first hashed name seen on this filesystem.
+                    let name = object.layer.name.as_deref().unwrap();
+                    visits.push(name.to_vec());
+                    assert!(visits.len() <= 4, "{label}");
+                    let found = || Verdict::Found("note".into());
+                    if visits.len() == 1 {
+                        return Ok(found());
+                    }
+                    if name == visits[0] {
+                        return Ok(match case {
+                            Case::ChangedSignature => Verdict::Found("changed".into()),
+                            Case::MissingStop => Verdict::Miss,
+                            _ => found(),
+                        });
+                    }
+                    Ok(match case {
+                        Case::SameSignatureOnSibling => found(),
+                        Case::OtherSignatureOnSibling => Verdict::Found("competing".into()),
+                        Case::Interrupted => return Err(io::ErrorKind::Interrupted.into()),
+                        _ => Verdict::Miss,
+                    })
+                },
+                || Ok(()),
+            );
+            let limited = matches!(case, Case::FileBudget | Case::ByteBudget);
+            assert_eq!(
+                payloads,
+                attachments * if limited { 1 } else { 2 },
+                "{label}"
+            );
+            match case {
+                Case::FileBudget | Case::ByteBudget => assert_eq!(visits.len(), 1, "{label}"),
+                Case::SameSignatureOnSibling
+                | Case::OtherSignatureOnSibling
+                | Case::Interrupted => {
+                    assert_eq!(visits.len(), 2, "{label}");
+                    assert_ne!(visits[0], visits[1], "{label}");
+                }
+                _ => {
+                    assert_eq!(visits.len(), 4, "{label}");
+                    assert_eq!(visits[0], visits[3], "{label}");
+                    let unique: std::collections::HashSet<_> = visits[1..].iter().collect();
+                    assert_eq!(unique.len(), 3, "{label}");
+                }
+            }
+            if case == Case::Interrupted {
+                assert!(
+                    matches!(result, Err(e) if e.kind() == io::ErrorKind::Interrupted),
+                    "{label}"
+                );
+                continue;
+            }
+            let result = result?;
+            let verified = case == Case::SameStop;
+            assert_eq!(result.verdict, Verdict::Found("note".into()), "{label}");
+            assert_eq!(
+                result.stage_evidence.office_order_verified(),
+                verified,
+                "{label}"
+            );
+            assert_precedence(&result, verified, &label);
+            assert_receipts(
+                &result,
+                Stage::OleStream,
+                ReceiptStage::OleStream,
+                if verified {
+                    &[(Returned, 2), (Stopped, 1)]
+                } else {
+                    &[(Stopped, 1)]
+                },
+                &label,
+            );
         }
     }
     Ok(())

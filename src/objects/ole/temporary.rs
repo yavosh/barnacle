@@ -84,35 +84,72 @@ impl Layout {
         seen: &mut HashSet<usize>,
         sink: &mut dyn ChildSink,
     ) -> io::Result<Option<Handling>> {
-        for file in fs::read_dir(path)? {
-            sink.check()?;
-            let file = file?;
-            let kind = file.file_type()?;
-            if !kind.is_file() && prefix.plain_temporary() {
-                *prefix = Prefix::Unknown;
-            }
-            if kind.is_dir() {
-                if let Some(result) =
-                    self.raw_walk(&file.path(), doc, directory, prefix, seen, sink)?
-                {
-                    return Ok(Some(result));
-                }
-            } else if let Some((name, &id)) = file
-                .file_name()
-                .to_str()
-                .and_then(|n| self.files.get_key_value(n))
-            {
-                if (*prefix == Prefix::Package || prefix.plain_temporary()) && !seen.insert(id) {
+        let target = if prefix.plain_temporary() {
+            sink.ole_last_stream()
+        } else {
+            None
+        };
+        if target.is_some_and(|id| id >= directory.streams.len()) {
+            return Ok(Some(Handling::Incomplete));
+        }
+        let before = sink.files_scanned();
+        let mut files = fs::read_dir(path)?.fuse();
+        let mut deferred = None;
+        loop {
+            let (name, id) = if let Some(file) = files.next() {
+                sink.check()?;
+                let file = file?;
+                let kind = file.file_type()?;
+                if !kind.is_file() && prefix.plain_temporary() {
                     *prefix = Prefix::Unknown;
                 }
-                let stream = &directory.streams[id];
-                if let Some(result) =
-                    raw(doc, directory, stream, Some(name.as_bytes()), prefix, sink)?
-                {
-                    return Ok(Some(result));
+                if kind.is_dir() {
+                    if let Some(result) =
+                        self.raw_walk(&file.path(), doc, directory, prefix, seen, sink)?
+                    {
+                        return Ok(Some(result));
+                    }
+                    continue;
                 }
+                let Some((name, &id)) = file
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| self.files.get_key_value(n))
+                else {
+                    *prefix = Prefix::Unknown;
+                    continue;
+                };
+                // On replay, count the original winner only when we actually visit it.
+                if target == Some(id) {
+                    if deferred.replace((name, id)).is_some() {
+                        return Ok(Some(Handling::Incomplete));
+                    }
+                    continue;
+                }
+                (name, id)
+            } else if let Some(entry) = deferred.take() {
+                sink.check()?;
+                if !prefix.plain_temporary() || seen.len() + 1 != directory.streams.len() {
+                    return Ok(Some(Handling::Incomplete));
+                }
+                entry
             } else {
+                break;
+            };
+            if (*prefix == Prefix::Package || prefix.plain_temporary()) && !seen.insert(id) {
                 *prefix = Prefix::Unknown;
+            }
+            let stream = &directory.streams[id];
+            if let Some(result) = raw(doc, directory, stream, Some(name.as_bytes()), prefix, sink)?
+            {
+                if result == Handling::Stopped
+                    && prefix.plain_temporary()
+                    && sink.recorded_limit().is_none()
+                    && sink.files_scanned().checked_sub(before) == Some(seen.len())
+                {
+                    sink.ole_stream_stop(id, seen.len() == directory.streams.len());
+                }
+                return Ok(Some(result));
             }
         }
         Ok(None)

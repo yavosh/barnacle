@@ -363,10 +363,23 @@ const MAX_ACTIVE_FRAMES: usize = 128;
 const _: () = assert!(MAX_PATTERNS <= u8::MAX as usize + 1);
 const _: () = assert!(MAX_ORDER_STEPS <= u16::MAX as usize);
 
+// A map's opening ordinal precedes all its stream visits. Its directory
+// inventory gives each stream a stable index independent of scratch order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct OfficeStream {
+    frame: u64,
+    index: usize,
+    nested_digest: Option<[u8; 32]>,
+}
+
 /// Counts call returns and groups identical object receipts. No count proves parser coverage.
 /// Raw type preparation, finishing, and dispatch retain one aggregate stage.
 #[derive(Debug, Default)]
 pub struct StageEvidence {
+    observe_office: bool,
+    office_target: Option<OfficeStream>,
+    office_stop: Option<OfficeStream>,
+    office_last: bool,
     counts: BTreeMap<(StageScope, Stage, StageOutcome), u64>,
     frames: Vec<Frame>,
     receipts: Vec<ReceiptCount>,
@@ -384,6 +397,69 @@ fn increment(count: &mut u64, invalid: &mut bool) {
     }
 }
 impl StageEvidence {
+    pub(super) fn observe_office(target: Option<OfficeStream>) -> Self {
+        Self {
+            observe_office: true,
+            office_target: target,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn ole_last_stream(&self) -> Option<usize> {
+        let target = self.office_target?;
+        (self.frames.last()?.id == target.frame).then_some(target.index)
+    }
+
+    pub(super) fn ole_stream_stop(&mut self, index: usize, last: bool) {
+        if self.observe_office
+            && let Some(frame) = self.frames.last()
+            && frame.kind == ReceiptKind::Classified
+            && frame.initial_type == Some("CL_TYPE_MSOLE2")
+            && frame.current_type == frame.initial_type
+            && (!last || self.office_target.is_some())
+        {
+            self.office_stop = Some(OfficeStream {
+                frame: frame.id,
+                index,
+                nested_digest: None,
+            });
+            self.office_last = last;
+        }
+    }
+
+    // Both passes share the root slice. A nested map at the same ordinal
+    // can come from another member, so bind the stop to its document bytes.
+    pub(super) fn bind_office_map(
+        &mut self,
+        frame: FrameToken,
+        bytes: &[u8],
+        check: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        use sha2::{Digest, Sha256};
+        if let Some(stop) = &mut self.office_stop
+            && stop.frame != 0
+            && stop.frame == frame.id
+        {
+            let mut digest = Sha256::new();
+            for chunk in bytes.chunks(64 * 1024) {
+                check()?;
+                digest.update(chunk);
+            }
+            stop.nested_digest = Some(digest.finalize().into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn early_office_stop(&self) -> Option<OfficeStream> {
+        self.office_stop
+            .filter(|stop| !self.office_last && (stop.frame == 0 || stop.nested_digest.is_some()))
+    }
+
+    /// The verification pass visited the original winning stream last.
+    pub fn office_order_verified(&self) -> bool {
+        self.office_last && self.office_target.is_some() && self.office_target == self.office_stop
+    }
+
     pub(super) fn open(
         &mut self,
         kind: ReceiptKind,

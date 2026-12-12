@@ -189,8 +189,18 @@ For [multiple temporary files](../src/objects/ole/temporary.rs), the gate requir
 The candidate reserves space for the largest temporary view and one additional file slot.
 Only ordinary text and binary children may complete this pass.
 A raw finding can win only after all other streams and any earlier Package payload have returned.
-The [paired checks](../src/daemon/engine/tests/document_precedence.rs) vary the note name and insertion order.
-An earlier stop leaves an unvisited stream and keeps the finding incomplete.
+
+The first pass uses filesystem order. An early finding leaves other streams unchecked.
+For the pinned profiles, Barnacle can [replay the scan once](../src/objects.rs) with the winning stream last.
+The replay uses the original input, database generation, deadline and cancellation checks.
+Each pass applies the same byte and file limits independently.
+Both passes must stop on the same document, stream index and signature.
+Barnacle checks the document's position in the traversal and compares SHA-256 digests for nested documents.
+Only a complete sequence of [verified child visits](../src/daemon/engine/precedence/documents.rs) permits publication.
+A competing match leaves the first finding unqualified, even when both streams match the same signature.
+
+The [paired checks](../src/daemon/engine/tests/document_precedence.rs) vary the note name and insertion order in standalone and nested documents.
+The [local checks](../tests/coverage_gate_ole_payloads.rs) cover Word and Package streams, competing matches, limits and interruption.
 The [stock encryption check](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L2567-L2575) runs independently of the stream names.
 Possible encrypted on-the-fly handling excludes both a stream stop and a completed return.
 

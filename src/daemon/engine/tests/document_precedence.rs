@@ -78,6 +78,33 @@ fn signed_office_member_precedence() -> io::Result<()> {
         streams.reverse();
         scratch.push(ole_package::compound(&streams)?);
     }
+    let nested = scratch
+        .iter()
+        .map(|doc| {
+            zip::zip(
+                &[
+                    ("readme.txt", b"Ordinary report"),
+                    ("report.doc", doc.as_slice()),
+                ],
+                true,
+                false,
+                false,
+            )
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let competing = ole_package::compound(&[
+        ("/WordDocument", &[0; 0x120]),
+        ("/Notes", EICAR),
+        ("/Agenda", EICAR),
+    ])?;
+    let controls = || {
+        cases
+            .iter()
+            .map(|(_, file)| file)
+            .chain(&scratch)
+            .chain(&nested)
+            .chain([&competing])
+    };
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
@@ -85,7 +112,7 @@ fn signed_office_member_precedence() -> io::Result<()> {
         {
             let (_daemon, socket) =
                 start_verified_stock(&f, "DisableCache yes\nStreamMaxLength 25M\n", version)?;
-            for bytes in cases.iter().map(|(_, file)| file).chain(&scratch) {
+            for bytes in controls() {
                 assert_eq!(
                     stock::unix_request(&socket, &stock::stream_frame(bytes)?)?,
                     "stream: Eicar-Test-Signature FOUND\0",
@@ -108,11 +135,10 @@ fn signed_office_member_precedence() -> io::Result<()> {
                 matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
             );
         }
-        let mut published = 0;
-        for bytes in &scratch {
+        let mut replays = 0;
+        for bytes in scratch.iter().chain(&nested) {
             use objects::{Stage, StageOutcome::*, StageScope::Object};
             let scope = Object("CL_TYPE_MSOLE2");
-            let mut last = None;
             let reply = db.scan_checked_observed(
                 bytes.as_slice(),
                 || Ok(()),
@@ -120,35 +146,39 @@ fn signed_office_member_precedence() -> io::Result<()> {
                     assert_eq!(r.verdict, Verdict::Found("Eicar-Test-Signature".into()));
                     let count = |stage, outcome| r.stage_evidence.count(scope, stage, outcome);
                     assert_eq!(count(Stage::OleOfficeKind, Returned), 2);
+                    assert_eq!(count(Stage::OleStream, Returned), 1);
                     assert_eq!(count(Stage::OleStream, Stopped), 1);
-                    let earlier = count(Stage::OleStream, Returned);
-                    assert!(earlier <= 1);
-                    assert_eq!(count(Stage::OlePrecedence, Stopped), earlier);
-                    last = Some(earlier == 1);
+                    assert_eq!(count(Stage::OlePrecedence, Stopped), 1);
+                    replays += usize::from(r.stage_evidence.office_order_verified());
                 },
             )?;
-            if last.unwrap() {
-                assert!(
-                    matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
-                );
-                published += 1;
-            } else {
-                assert!(matches!(reply, ScanResult::Incomplete));
-            }
+            assert!(
+                matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
+            );
         }
         eprintln!(
-            "{version} temporary winners: {published} of {} visited last",
-            scratch.len()
+            "{version} verified {replays} early stops across {} temporary winners",
+            scratch.len() + nested.len()
         );
+        let reply = db.scan_checked_observed(
+            competing.as_slice(),
+            || Ok(()),
+            |r| {
+                assert_eq!(r.verdict, Verdict::Found("Eicar-Test-Signature".into()));
+                assert!(!r.stage_evidence.office_order_verified());
+            },
+        )?;
+        assert!(matches!(reply, ScanResult::Incomplete));
         drop(db);
         // The same signatures and objects require fresh qualification when caching changes.
         f.config.disable_cache = false;
         let changed = Generation::load(&f.config)?;
-        for bytes in cases.iter().map(|(_, file)| file).chain(&scratch) {
+        for bytes in controls() {
             let reply = changed.scan_checked_observed(
                 bytes.as_slice(),
                 || Ok(()),
                 |result| {
+                    assert!(!result.stage_evidence.office_order_verified());
                     assert_eq!(
                         result.verdict,
                         Verdict::Found("Eicar-Test-Signature".into())
