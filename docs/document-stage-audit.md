@@ -107,6 +107,8 @@ A spaced carrier has no separate packed member or page text visit.
 For a compact carrier, [stock parses the packed members](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3498-L3555) before the carrier's post-dump hook.
 Barnacle checks that both decodes produce identical bytes and that both directory readers resolve the same page targets.
 Every member must be passive. Each direct page reference must resolve to a later physical data stream.
+Barnacle checks each original member boundary before trimming whitespace.
+The [stock dictionary reader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L2222-L2291) must have enough input to recognize the outer close.
 The [gate](../src/daemon/engine/precedence/documents.rs) requires the text decision before each physical visit.
 A page stream must return through its post-dump hook before its text can win.
 A later finding requires that text visit to return.

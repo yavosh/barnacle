@@ -343,7 +343,13 @@ fn packed_directory(
     let mut targets = HashSet::new();
     // This ordinary profile packs dictionaries, not streams.
     for ends in offsets.windows(2) {
-        let dictionary = body[ends[0]..ends[1]].trim_ascii();
+        let member = &body[ends[0]..ends[1]];
+        // pdf_parseobj needs more than two bytes after the opening pair or
+        // previous close to start its next search. Check before trimming.
+        if carrier.compact && (member.ends_with(b"<<>>") || member.ends_with(b">>>>")) {
+            return None;
+        }
+        let dictionary = member.trim_ascii();
         if !dictionary.starts_with(b"<<") || !dictionary.ends_with(b">>") {
             return None;
         }
@@ -563,6 +569,38 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_members_need_room_for_the_last_dictionary_close() {
+        let entries = [
+            Entry::Free,
+            Entry::Physical(15),
+            Entry::Packed(1, 0),
+            Entry::Physical(260),
+            Entry::Physical(340),
+        ];
+        let complete = b"2 0\n<< /Type /Page /Contents 3 0 R /Resources << >>>>\n";
+        for encrypted in [false, true] {
+            let targets = |bytes: &[u8]| {
+                let carrier = Carrier {
+                    length: bytes.len(),
+                    count: 1,
+                    first: 4,
+                    compact: true,
+                    flate: false,
+                };
+                packed_directory(bytes, &carrier, 1, &entries, encrypted)
+            };
+            let resolved = targets(complete).unwrap();
+            if encrypted {
+                assert_eq!(resolved, HashSet::from([(3, 0)]));
+            }
+            assert!(targets(b"2 0\n<< /Type /Page >>").is_some());
+            assert!(targets(b"2 0\n<< /Resources << >> >>").is_some());
+            assert!(targets(complete.strip_suffix(b"\n").unwrap()).is_none());
+            assert!(targets(b"2 0\n<<>>").is_none());
+        }
+    }
 
     #[test]
     fn compact_members_require_passive_dictionaries_and_resolved_streams() {
