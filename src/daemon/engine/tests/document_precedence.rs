@@ -26,6 +26,21 @@ fn compact_pdf() -> Vec<u8> {
     compact
 }
 
+fn cross_reference_controls() -> io::Result<[Vec<u8>; 3]> {
+    let pdf = pdf_page::document(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 0 /Kids [] >>",
+        b"<< /Length 9\n>>\nstream\nwarehouse\nendstream",
+    ])?;
+    let mut stale = pdf.clone();
+    let row = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap()
+        + b"xref\n0 4\n0000000000 65535 f \n".len();
+    stale[row + 9] += 1;
+    let mut invalid = stale.clone();
+    invalid[row..row + 10].copy_from_slice(b"0000000000");
+    Ok([pdf, stale, invalid])
+}
+
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_office_member_precedence() -> io::Result<()> {
@@ -78,20 +93,23 @@ fn signed_office_member_precedence() -> io::Result<()> {
         streams.reverse();
         scratch.push(ole_package::compound(&streams)?);
     }
-    let nested = scratch
-        .iter()
-        .map(|doc| {
-            zip::zip(
-                &[
-                    ("readme.txt", b"Ordinary report"),
-                    ("report.doc", doc.as_slice()),
-                ],
-                true,
-                false,
-                false,
-            )
-        })
-        .collect::<io::Result<Vec<_>>>()?;
+    let [_, stale, invalid] = cross_reference_controls()?;
+    let after = |name: &str, first: &[u8]| {
+        scratch
+            .iter()
+            .map(|doc| {
+                zip::zip(
+                    &[(name, first), ("report.doc", doc.as_slice())],
+                    true,
+                    false,
+                    false,
+                )
+            })
+            .collect::<io::Result<Vec<_>>>()
+    };
+    let nested = after("readme.txt", b"Ordinary report")?;
+    let after_stale = after("report.pdf", &stale)?;
+    let after_invalid = after("report.pdf", &invalid)?;
     let competing = ole_package::compound(&[
         ("/WordDocument", &[0; 0x120]),
         ("/Notes", EICAR),
@@ -103,6 +121,8 @@ fn signed_office_member_precedence() -> io::Result<()> {
             .map(|(_, file)| file)
             .chain(&scratch)
             .chain(&nested)
+            .chain(&after_stale)
+            .chain(&after_invalid)
             .chain([&competing])
     };
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
@@ -136,7 +156,7 @@ fn signed_office_member_precedence() -> io::Result<()> {
             );
         }
         let mut replays = 0;
-        for bytes in scratch.iter().chain(&nested) {
+        for bytes in scratch.iter().chain(&nested).chain(&after_stale) {
             use objects::{Stage, StageOutcome::*, StageScope::Object};
             let scope = Object("CL_TYPE_MSOLE2");
             let reply = db.scan_checked_observed(
@@ -158,8 +178,18 @@ fn signed_office_member_precedence() -> io::Result<()> {
         }
         eprintln!(
             "{version} verified {replays} early stops across {} temporary winners",
-            scratch.len() + nested.len()
+            scratch.len() + nested.len() + after_stale.len()
         );
+        for bytes in &after_invalid {
+            let reply = db.scan_checked_observed(
+                bytes.as_slice(),
+                || Ok(()),
+                |r| {
+                    assert_eq!(r.verdict, Verdict::Found("Eicar-Test-Signature".into()));
+                },
+            )?;
+            assert!(matches!(reply, ScanResult::Incomplete));
+        }
         let reply = db.scan_checked_observed(
             competing.as_slice(),
             || Ok(()),
@@ -702,17 +732,7 @@ fn signed_document_local_rule_selection() -> io::Result<()> {
 fn signed_document_siblings() -> io::Result<()> {
     use pdf_page::*;
     let later = later_daily_from_env()?;
-    let pdf = document(&[
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Count 0 /Kids [] >>",
-        b"<< /Length 9\n>>\nstream\nwarehouse\nendstream",
-    ])?;
-    let mut stale = pdf.clone();
-    let row = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap()
-        + b"xref\n0 4\n0000000000 65535 f \n".len();
-    stale[row + 9] += 1;
-    let mut invalid = stale.clone();
-    invalid[row..row + 10].copy_from_slice(b"0000000000");
+    let [pdf, stale, invalid] = cross_reference_controls()?;
     let page = flate_page(ORDINARY_PAGE_CONTENT)?;
     let compound = ole_package::compound(&[
         ("/Notes", ORDINARY_PAGE_TEXT),

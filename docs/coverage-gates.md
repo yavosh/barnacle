@@ -320,12 +320,13 @@ Each ZIP control visits an ordinary member before the test string.
 All eight findings matched stock on each feed.
 
 Eight more controls per feed pair a Word stream with a named note in both insertion orders.
-Another eight put each document after a text member in a ZIP file.
-Stock selected EICAR in each note. Barnacle published all 16 findings on each feed.
+Each document also follows a text member or a PDF with a stale cross-reference row in a ZIP file.
+Stock selected EICAR in each note. Barnacle published all 24 findings on each feed.
 Before replay, Barnacle published four of the eight standalone findings on the first feed.
-On each feed, eight of the 16 cases required replay. Filesystem order can change this count.
+On each feed, 12 of the 24 cases required replay. Filesystem order can change this count.
+An invalid PDF row blocked each of the eight later Word findings on both feeds.
 A separate document contained two matching notes. Barnacle withheld that finding on both feeds.
-Enabling the cache disabled replay and kept all 25 Office controls per feed incomplete.
+Enabling the cache disabled replay and kept all 41 Office controls per feed incomplete.
 
 The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 46 documents before and after the standard EICAR control.
 It covers 23 PDFs, 15 compound documents and eight Office ZIP packages on each feed.

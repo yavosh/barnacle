@@ -196,6 +196,8 @@ The replay uses the original input, database generation, deadline and cancellati
 Each pass applies the same byte and file limits independently.
 Both passes must stop on the same document, stream index and signature.
 Barnacle checks the document's position in the traversal and compares SHA-256 digests for nested documents.
+The scanner checks the profile before hashing a nested document for replay.
+A stale PDF row still requires independent physical evidence. An invalid row blocks a later finding regardless of temporary file order.
 Only a complete sequence of [verified child visits](../src/daemon/engine/precedence/documents.rs) permits publication.
 A competing match leaves the first finding unqualified, even when both streams match the same signature.
 

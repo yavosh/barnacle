@@ -257,6 +257,16 @@ pub struct StageCount {
     pub count: u64,
 }
 
+impl StageCount {
+    /// A stale PDF cross-reference still requires independent document order evidence.
+    pub fn unresolved_for_finding(self, document: bool) -> bool {
+        self.outcome == StageOutcome::Incomplete
+            && !(document
+                && self.scope == StageScope::Object("CL_TYPE_PDF")
+                && self.stage == Stage::PdfCrossReference)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReceiptKind {
     Classified,
@@ -376,10 +386,8 @@ pub(super) struct OfficeStream {
 /// Raw type preparation, finishing, and dispatch retain one aggregate stage.
 #[derive(Debug, Default)]
 pub struct StageEvidence {
-    observe_office: bool,
     office_target: Option<OfficeStream>,
     office_stop: Option<OfficeStream>,
-    office_last: bool,
     counts: BTreeMap<(StageScope, Stage, StageOutcome), u64>,
     frames: Vec<Frame>,
     receipts: Vec<ReceiptCount>,
@@ -397,10 +405,9 @@ fn increment(count: &mut u64, invalid: &mut bool) {
     }
 }
 impl StageEvidence {
-    pub(super) fn observe_office(target: Option<OfficeStream>) -> Self {
+    pub(super) fn replay_office(target: OfficeStream) -> Self {
         Self {
-            observe_office: true,
-            office_target: target,
+            office_target: Some(target),
             ..Self::default()
         }
     }
@@ -410,21 +417,34 @@ impl StageEvidence {
         (self.frames.last()?.id == target.frame).then_some(target.index)
     }
 
-    pub(super) fn ole_stream_stop(&mut self, index: usize, last: bool) {
-        if self.observe_office
-            && let Some(frame) = self.frames.last()
-            && frame.kind == ReceiptKind::Classified
-            && frame.initial_type == Some("CL_TYPE_MSOLE2")
-            && frame.current_type == frame.initial_type
-            && (!last || self.office_target.is_some())
+    pub(super) fn ole_stream_stop(
+        &mut self,
+        index: usize,
+        last: bool,
+        allow_replay: Option<&mut dyn FnMut() -> bool>,
+    ) {
+        let Some(frame) = self.frames.last() else {
+            return;
+        };
+        if frame.kind != ReceiptKind::Classified
+            || frame.initial_type != Some("CL_TYPE_MSOLE2")
+            || frame.current_type != frame.initial_type
         {
-            self.office_stop = Some(OfficeStream {
-                frame: frame.id,
-                index,
-                nested_digest: None,
-            });
-            self.office_last = last;
+            return;
         }
+        // Check the profile before retaining a candidate or hashing its map.
+        if let Some(target) = self.office_target {
+            if !last || target.frame != frame.id || target.index != index {
+                return;
+            }
+        } else if last || !allow_replay.is_some_and(|allow| allow()) {
+            return;
+        }
+        self.office_stop = Some(OfficeStream {
+            frame: frame.id,
+            index,
+            nested_digest: None,
+        });
     }
 
     // Both passes share the root slice. A nested map at the same ordinal
@@ -451,13 +471,14 @@ impl StageEvidence {
     }
 
     pub(super) fn early_office_stop(&self) -> Option<OfficeStream> {
-        self.office_stop
-            .filter(|stop| !self.office_last && (stop.frame == 0 || stop.nested_digest.is_some()))
+        self.office_stop.filter(|stop| {
+            self.office_target.is_none() && (stop.frame == 0 || stop.nested_digest.is_some())
+        })
     }
 
     /// The verification pass visited the original winning stream last.
     pub fn office_order_verified(&self) -> bool {
-        self.office_last && self.office_target.is_some() && self.office_target == self.office_stop
+        self.office_target.is_some() && self.office_target == self.office_stop
     }
 
     pub(super) fn open(

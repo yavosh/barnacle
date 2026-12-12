@@ -18,10 +18,7 @@ pub(super) fn permits_finding(generation: &Generation, result: &TraversalResult)
         || !evidence.receipts_accounted()
         || evidence.entries().any(|entry| {
             entry.scope == StageScope::Scan
-                || (entry.outcome == StageOutcome::Incomplete
-                    && !(document
-                        && entry.scope == StageScope::Object("CL_TYPE_PDF")
-                        && entry.stage == barnacle::objects::Stage::PdfCrossReference))
+                || entry.unresolved_for_finding(document)
                 || entry.count == u64::MAX
         })
     {

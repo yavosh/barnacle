@@ -498,6 +498,7 @@ struct Traversal<'a> {
     root_type: Option<&'static str>,
     encountered_types: Vec<&'static str>,
     stage_evidence: StageEvidence,
+    allow_replay: Option<&'a mut dyn FnMut() -> bool>,
     normalized_depth: usize,
     bytes_scanned: u64,
     files_scanned: usize,
@@ -692,7 +693,13 @@ pub fn scan_with_file_magic_result(
         rules,
         file_magic,
     };
-    traverse(&input, StageEvidence::default(), &mut matcher, &mut check)
+    traverse(
+        &input,
+        StageEvidence::default(),
+        None,
+        &mut matcher,
+        &mut check,
+    )
 }
 
 /// Immutable inputs shared by a scan and its optional verification pass.
@@ -708,27 +715,29 @@ pub struct ScanInput<'a> {
 /// The matcher must be repeatable and both traversals share the caller's deadline.
 pub fn scan_with_document_evidence(
     input: ScanInput<'_>,
-    allow_replay: impl FnOnce() -> bool,
+    mut allow_replay: impl FnMut() -> bool,
     mut matcher: impl FnMut(Object<'_>, &mut dyn FnMut() -> io::Result<()>) -> io::Result<Verdict>,
     mut check: impl FnMut() -> io::Result<()>,
 ) -> io::Result<TraversalResult> {
     let first = traverse(
         &input,
-        StageEvidence::observe_office(None),
+        StageEvidence::default(),
+        Some(&mut allow_replay),
         &mut matcher,
         &mut check,
     )?;
     let Some(target) = first.stage_evidence.early_office_stop() else {
         return Ok(first);
     };
-    if !first.immediate_office_finding() || !allow_replay() {
+    if !first.immediate_office_finding() {
         return Ok(first);
     }
 
     check()?;
     let replay = traverse(
         &input,
-        StageEvidence::observe_office(Some(target)),
+        StageEvidence::replay_office(target),
+        None,
         &mut matcher,
         &mut check,
     )?;
@@ -746,6 +755,7 @@ pub fn scan_with_document_evidence(
 
 impl TraversalResult {
     fn immediate_office_finding(&self) -> bool {
+        let pdf = self.encountered_types.contains(&"CL_TYPE_PDF");
         matches!(self.verdict, Verdict::Found(_))
             && !self.deferred_finding
             && !self.consumed_stop
@@ -756,15 +766,16 @@ impl TraversalResult {
             && !self
                 .stage_evidence
                 .entries()
-                .any(|entry| entry.outcome == StageOutcome::Incomplete)
+                .any(|entry| entry.unresolved_for_finding(pdf))
     }
 }
 
-fn traverse(
-    input: &ScanInput<'_>,
+fn traverse<'a>(
+    input: &ScanInput<'a>,
     stage_evidence: StageEvidence,
-    matcher: &mut Matcher<'_>,
-    check: &mut dyn FnMut() -> io::Result<()>,
+    allow_replay: Option<&'a mut dyn FnMut() -> bool>,
+    matcher: &'a mut Matcher<'a>,
+    check: &'a mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<TraversalResult> {
     let rules = &input.rules;
     let options = input.options;
@@ -785,6 +796,7 @@ fn traverse(
         root_type: None,
         encountered_types: Vec::new(),
         stage_evidence,
+        allow_replay,
         normalized_depth: 0,
         bytes_scanned: 0,
         files_scanned: 0,
@@ -2095,7 +2107,8 @@ impl ChildSink for Traversal<'_> {
 
     fn ole_stream_stop(&mut self, id: usize, last: bool) {
         if matches!(self.stopped, Some(Verdict::Found(_))) {
-            self.stage_evidence.ole_stream_stop(id, last);
+            self.stage_evidence
+                .ole_stream_stop(id, last, self.allow_replay.take());
         }
     }
 

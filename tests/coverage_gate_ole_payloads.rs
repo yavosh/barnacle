@@ -3,6 +3,8 @@
 mod coverage_gate;
 #[path = "common/ole_package.rs"]
 mod ole_package;
+#[path = "common/zip.rs"]
+mod zip;
 
 use barnacle::objects::{
     Limit, Object, Options, ReceiptStage, ScanInput, ScanRules, Stage, StageOutcome, StageScope,
@@ -1258,6 +1260,54 @@ fn ole_temporary_stop_requires_all_other_raw_streams_to_return() -> io::Result<(
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn denied_replay_skips_nested_document_digest() -> io::Result<()> {
+    let doc = compound(&[("/WordDocument", &[0; 0x120]), ("/Notes", STREAM_NOTE)])?;
+    let archive = zip::zip(&[("report.doc", &doc)], true, false, false)?;
+    let directory = tempfile::tempdir()?;
+    let stopped = std::cell::Cell::new(false);
+    let mut requested = false;
+    let result = scan_with_document_evidence(
+        ScanInput {
+            bytes: &archive,
+            options: &Options::default(),
+            temporary_directory: directory.path(),
+            rules: document_rules(),
+            file_magic: None,
+        },
+        || {
+            requested = true;
+            false
+        },
+        |object, _| {
+            if object.parents.len() == 2 && !object.normalized {
+                stopped.set(true);
+                return Ok(Verdict::Found("note".into()));
+            }
+            Ok(Verdict::Miss)
+        },
+        || {
+            // Hashing even the first chunk after the match would exceed the deadline.
+            if stopped.get() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(())
+        },
+    )?;
+    assert!(requested);
+    assert_eq!(result.verdict, Verdict::Found("note".into()));
+    assert!(!result.stage_evidence.office_order_verified());
+    assert_eq!(
+        result.stage_evidence.count(
+            StageScope::Object("CL_TYPE_MSOLE2"),
+            Stage::OlePrecedence,
+            StageOutcome::Stopped,
+        ),
+        0
+    );
     Ok(())
 }
 
