@@ -295,9 +295,14 @@ fn stored_packed_aes_requires_a_matching_directory_and_spaced_carrier() -> io::R
     wrong_index[start + 3 * 4 + 3] += 1;
     let mut wrong_offset = STORED_PACKED.to_vec();
     wrong_offset[start + 7 * 4 + 2] += 1;
+    let mut wrong_first = STORED_PACKED.to_vec();
+    let first = memchr::memmem::find(STORED_PACKED, b"/First 20").unwrap();
+    wrong_first[first + b"/First 2".len()] = b'1';
+    assert_eq!(stored_maps(&wrong_first), stored_maps(STORED_PACKED));
     for (label, file) in [
         ("packed index", wrong_index),
         ("physical offset", wrong_offset),
+        ("directory start", wrong_first),
         ("compact", packed_aes::compact(STORED_PACKED)),
     ] {
         let maps = stored_maps(&file);
