@@ -666,6 +666,8 @@ pub struct TraversalResult {
     pub skipped_object: bool,
     /// A tracked native handler omitted a stage without producing a traversal limit or stop.
     pub handler_omission: bool,
+    /// A handler consumed a stop before the traversal returned its final verdict.
+    pub consumed_stop: bool,
     /// Finalization was reached without a pending or consumed stop verdict.
     pub finished: bool,
 }
@@ -726,6 +728,7 @@ pub fn scan_with_file_magic_result(
             limit_reached,
             skipped_object: walk.skipped_object,
             handler_omission: walk.handler_omission,
+            consumed_stop: walk.consumed_stop,
             finished: false,
         });
     }
@@ -757,6 +760,7 @@ pub fn scan_with_file_magic_result(
         limit_reached,
         skipped_object: walk.skipped_object,
         handler_omission: walk.handler_omission,
+        consumed_stop: walk.consumed_stop,
         finished: !walk.consumed_stop,
         verdict,
     })
@@ -776,11 +780,14 @@ impl Traversal<'_> {
         }
     }
 
-    fn record_classified_type(&mut self, file_type: &'static str) {
+    fn record_classified_type(&mut self, file_type: &'static str, kind: InputKind) {
         if self.parents.is_empty() && self.root_type.is_none() {
             self.root_type = Some(file_type);
         }
-        self.stage_evidence.identify(file_type);
+        self.stage_evidence.identify(
+            file_type,
+            kind == InputKind::File && embedded::enabled(file_type),
+        );
         self.record_type(file_type);
         self.stage_evidence.record(
             StageScope::Object(file_type),
@@ -894,7 +901,7 @@ impl Traversal<'_> {
     ) -> io::Result<()> {
         let replaces_files = self.file_magic.is_some_and(FileMagic::replaces_files);
         if kind == InputKind::File && !replaces_files && classify::ignored(bytes) {
-            self.record_classified_type("CL_TYPE_IGNORED");
+            self.record_classified_type("CL_TYPE_IGNORED", kind);
             self.stage_evidence.mark_terminal(ReceiptTerminal::Skipped);
             self.skipped_object = true;
             if self.parents.is_empty() {
@@ -912,7 +919,7 @@ impl Traversal<'_> {
             }
             _ => classify::FileType::classify(bytes, kind, self)?,
         };
-        self.record_classified_type(file_type.name);
+        self.record_classified_type(file_type.name, kind);
         if file_type.name == "CL_TYPE_IGNORED" {
             self.stage_evidence.mark_terminal(ReceiptTerminal::Skipped);
             self.skipped_object = true;

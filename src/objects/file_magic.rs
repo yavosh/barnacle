@@ -255,7 +255,8 @@ impl FileMagic {
         !self.files.is_empty()
     }
 
-    pub(super) fn has_patterns(&self) -> bool {
+    /// An eligible file requires raw pattern matching when this table contains patterns.
+    pub fn has_patterns(&self) -> bool {
         self.patterns.is_some()
     }
 

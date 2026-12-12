@@ -1,4 +1,7 @@
 //! Private, fail-closed policy for publishing a completed scan as clean.
+mod local;
+mod release;
+
 use super::super::config::BytecodeMode;
 use super::{Config, Source};
 use barnacle::body::PcreLimits;
@@ -13,6 +16,26 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
+
+/// A single audited local database. Compare these bytes with the immutable load snapshot.
+pub(super) const LOCAL_RECEIPT: &[u8] = b"372d30dd2849813ef674855253900679:9:Receipt\n";
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Inputs {
+    Archives,
+    LocalReceipt,
+    Other,
+}
+
+pub(super) fn short_text(bytes: &[u8]) -> bool {
+    (6..=64).contains(&bytes.len()) && bytes.iter().all(u8::is_ascii_lowercase)
+}
+
+pub(super) fn local_inputs_only(config: &Config, inputs: &[Source]) -> bool {
+    matches!(inputs, [source] if source.path == config.database_directory.join("receipt.hdb")
+        && source.length == LOCAL_RECEIPT.len() as u64)
+        && exact_inventory(config, inputs)
+}
 
 /// Require exactly the selected, verified main, daily and bytecode inputs.
 /// Check directory entries without opening non-archive files, including ignored local overlays.
@@ -40,6 +63,10 @@ pub(super) fn archive_inputs_only(config: &Config, inputs: &[Source], selected: 
     {
         return false;
     }
+    exact_inventory(config, inputs)
+}
+
+fn exact_inventory(config: &Config, inputs: &[Source]) -> bool {
     let Ok(entries) = fs::read_dir(&config.database_directory) else {
         return false;
     };
@@ -59,6 +86,10 @@ pub(super) fn archive_inputs_only(config: &Config, inputs: &[Source], selected: 
 #[derive(Clone, Eq, PartialEq)]
 enum BuildIdentity {
     Unverified,
+    Release {
+        revision: [u8; 20],
+        sha256: [u8; 32],
+    },
     #[cfg(test)]
     ModeledVerified(&'static str),
 }
@@ -67,6 +98,7 @@ impl BuildIdentity {
     fn independently_verified(&self) -> bool {
         match self {
             Self::Unverified => false,
+            Self::Release { .. } => true,
             #[cfg(test)]
             Self::ModeledVerified(_) => true,
         }
@@ -88,9 +120,7 @@ struct BuildScope {
 impl BuildScope {
     fn current() -> Self {
         Self {
-            // Package and platform metadata identify the requested reference, not our binary.
-            // Production has no independently verified release identity or runtime override yet.
-            identity: BuildIdentity::Unverified,
+            identity: release::current(),
             reference: "Debian 13 arm64 clamd/libclamav12 1.4.3+dfsg-1",
             functionality_level: PINNED_FLEVEL,
             candidate_os: std::env::consts::OS,
@@ -136,24 +166,29 @@ impl ScratchBinding {
     }
 }
 
-/// Directory identity cannot establish equivalent scratch ordering or stability during a scan.
-/// A future production variant must carry independently reviewed external scope-level evidence.
-#[derive(Default)]
+/// Directory identity alone cannot establish equivalent scratch ordering.
 enum ScratchOrderingEvidence {
-    #[default]
+    /// This scope has one in-memory text map. No handler enumerates scratch files.
+    SingleTextMap,
+    #[cfg(test)]
     Unverified,
     #[cfg(test)]
     ModeledVerified(ScratchBinding),
 }
 
 impl ScratchOrderingEvidence {
-    fn permits(&self, binding: &ScratchBinding) -> bool {
-        #[cfg(not(test))]
-        let _ = binding;
+    fn permits(&self, identity: &QualificationIdentity, result: &TraversalResult) -> bool {
         match self {
+            Self::SingleTextMap => {
+                result.root_type == Some(local::TEXT)
+                    && result.encountered_types == [local::TEXT]
+                    && result.stage_evidence.receipts().count() == 1
+                    && identity.inputs == Inputs::LocalReceipt
+            }
+            #[cfg(test)]
             Self::Unverified => false,
             #[cfg(test)]
-            Self::ModeledVerified(approved) => approved == binding,
+            Self::ModeledVerified(approved) => approved == &identity.scratch,
         }
     }
 }
@@ -252,6 +287,7 @@ pub(super) struct EffectiveProfile {
 
 #[derive(Clone, Eq, PartialEq)]
 pub(super) struct QualificationIdentity {
+    inputs: Inputs,
     // The original load order matters. Keep verified name, version, flevel, and SHA-256 together.
     archive_provenance: Vec<String>,
     build: BuildScope,
@@ -264,23 +300,29 @@ impl QualificationIdentity {
     pub(super) fn capture(
         config: &Config,
         inputs: &[Source],
-        initially_archive_only: bool,
+        database: Inputs,
         archive_provenance: &[String],
         scratch: Option<ScratchBinding>,
         pua: PuaPolicy,
         effective: EffectiveProfile,
     ) -> Option<Self> {
         let scratch = scratch?;
-        // No scope covers local overlays, extra files, or path exclusions. Check the input
-        // inventory again after loading the verified archives and building all selected matchers.
-        if !initially_archive_only
+        // Recheck the directory inventory after constructing all matchers from the snapshots.
+        let current = match database {
+            Inputs::Archives => archive_inputs_only(config, inputs, archive_provenance.len()),
+            Inputs::LocalReceipt => {
+                archive_provenance.is_empty() && local_inputs_only(config, inputs)
+            }
+            Inputs::Other => false,
+        };
+        if !current
             || !config.exclude_paths.is_empty()
             || !scratch.matches_current(&config.temporary_directory)
-            || !archive_inputs_only(config, inputs, archive_provenance.len())
         {
             return None;
         }
         Some(Self {
+            inputs: database,
             archive_provenance: archive_provenance.to_vec(),
             build: BuildScope::current(),
             scratch,
@@ -290,9 +332,43 @@ impl QualificationIdentity {
     }
 }
 
+enum ApprovedIdentity {
+    LocalReceipt {
+        requested: Box<RequestedProfile>,
+        effective: EffectiveProfile,
+    },
+    #[cfg(test)]
+    Modeled(Box<QualificationIdentity>),
+}
+
+impl ApprovedIdentity {
+    fn permits(&self, identity: &QualificationIdentity) -> bool {
+        match self {
+            Self::LocalReceipt {
+                requested,
+                effective,
+            } => {
+                identity.inputs == Inputs::LocalReceipt
+                    && identity.archive_provenance.is_empty()
+                    && identity.build.reference == "Debian 13 arm64 clamd/libclamav12 1.4.3+dfsg-1"
+                    && identity.build.functionality_level == 213
+                    && identity.build.candidate_os == "linux"
+                    && identity.build.candidate_arch == "aarch64"
+                    && identity.build.candidate_package_version == "0.1.0"
+                    && !identity.build.debug_assertions
+                    && !identity.build.qualification_instrumentation
+                    && &identity.requested == requested.as_ref()
+                    && &identity.effective == effective
+            }
+            #[cfg(test)]
+            Self::Modeled(approved) => approved.as_ref() == identity,
+        }
+    }
+}
+
 /// One independently audited scope, never inferred from a successful call return.
 struct ApprovedScope {
-    identity: QualificationIdentity,
+    identity: ApprovedIdentity,
     scratch_ordering: ScratchOrderingEvidence,
     root_type: &'static str,
     encountered_types: Vec<&'static str>,
@@ -311,10 +387,6 @@ struct StagePolicy {
     disposition: StageDisposition,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the production registry is empty")
-)]
 enum StageDisposition {
     /// The audit explains the stage-specific meaning of each expected outcome.
     Observed {
@@ -385,16 +457,11 @@ impl ApprovedPattern {
     }
 }
 
-// Intentionally empty. Adding an entry requires independently demonstrating complete parser,
-// stage and disposition coverage, including the meaning of every Unrecognized observation.
-// The registry is reviewed with the code. Package version is not a source or binary identity.
-// An entry alone cannot qualify a scan. Production must independently verify the actual release
-// revision and artifact, and obtain scope-specific evidence of scratch ordering and stability.
-// Neither verification mechanism exists yet. Reassess both whenever their assumptions change.
+// Every scope needs independent stage dispositions and a scratch ordering audit.
 static APPROVED_SCOPES: OnceLock<Vec<ApprovedScope>> = OnceLock::new();
 
 fn built_in_approved_scopes() -> Vec<ApprovedScope> {
-    Vec::new()
+    vec![local::scope()]
 }
 
 /// Admit an identity only if the verified build and scratch binding are current at scan start.
@@ -492,7 +559,7 @@ pub(super) fn permits_clean(
         .any(|scope| scope.permits(identity, scratch_root, result))
 }
 
-fn valid_classification(pattern: &ReceiptPattern) -> bool {
+pub(super) fn valid_classification(pattern: &ReceiptPattern) -> bool {
     let mut observations = pattern
         .observations
         .iter()
@@ -518,9 +585,8 @@ impl ApprovedScope {
         result: &TraversalResult,
     ) -> bool {
         if !identity.build.identity.independently_verified()
-            || !self.identity.build.identity.independently_verified()
-            || &self.identity != identity
-            || !self.scratch_ordering.permits(&identity.scratch)
+            || !self.identity.permits(identity)
+            || !self.scratch_ordering.permits(identity, result)
             || !identity.scratch.matches_current(scratch_root)
             || result.verdict != Verdict::Miss
             || result.root_type != Some(self.root_type)
@@ -530,6 +596,7 @@ impl ApprovedScope {
             || result.limit_reached
             || result.skipped_object
             || result.handler_omission
+            || result.consumed_stop
             || !result.finished
             || !result.stage_evidence.receipts_accounted()
         {

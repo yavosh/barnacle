@@ -170,12 +170,7 @@ fn qualified_scan(db: &Generation, bytes: &[u8]) -> (Outcome, Outcome, qualifica
                 Verdict::Skipped => Outcome::Skipped,
             });
             expected_report = Some(match &result.verdict {
-                Verdict::Found(name)
-                    if !result.deferred_finding
-                        && !result.limit_reached
-                        && !result.skipped_object
-                        && !result.handler_omission =>
-                {
+                Verdict::Found(name) if !unqualified_observation(result) => {
                     Outcome::Found(name.clone())
                 }
                 _ => Outcome::Incomplete,

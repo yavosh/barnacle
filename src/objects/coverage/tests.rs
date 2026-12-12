@@ -19,7 +19,7 @@ fn raw(evidence: &mut StageEvidence) {
 fn receipts_group_identical_views_and_preserve_nested_attribution() {
     let mut evidence = StageEvidence::default();
     let root = evidence.open(ReceiptKind::Classified, None);
-    evidence.identify(TYPE);
+    evidence.identify(TYPE, true);
     evidence.record(SCOPE, ReceiptStage::Classification, StageOutcome::Returned);
     evidence.encounter("CL_TYPE_PDF");
     for _ in 0..2 {
@@ -53,6 +53,8 @@ fn receipts_group_identical_views_and_preserve_nested_attribution() {
     );
     let root = &receipts[2].pattern;
     assert!(root.root);
+    assert!(root.raw_type_eligible);
+    assert!(!receipts[0].pattern.raw_type_eligible);
     assert_eq!(root.encountered_types, [TYPE, "CL_TYPE_PDF"]);
     assert_eq!(root.observations.len(), 2);
     assert!(root.observations.iter().any(|observation| observation.stage

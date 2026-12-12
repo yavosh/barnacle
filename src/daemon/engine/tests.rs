@@ -5,6 +5,7 @@ use sha2::Sha256;
 
 #[path = "../../../tests/common/cud.rs"]
 mod cud_fixture;
+mod document_precedence;
 #[path = "../../../tests/common/ole_mso.rs"]
 mod ole_mso;
 #[path = "../../../tests/common/ole_package.rs"]
@@ -119,6 +120,35 @@ fn scan_time_policy_preserves_cancellation_errors() {
     }
 }
 
+fn unqualified_observation(result: &TraversalResult) -> bool {
+    result.deferred_finding
+        || result.limit_reached
+        || result.skipped_object
+        || result.handler_omission
+        || result.consumed_stop
+        || !result.stage_evidence.receipts_accounted()
+        || result
+            .stage_evidence
+            .entries()
+            .any(|entry| entry.outcome == objects::StageOutcome::Incomplete)
+        || result.encountered_types.iter().any(|&kind| {
+            matches!(
+                kind,
+                "CL_TYPE_PDF"
+                    | "CL_TYPE_XDP"
+                    | "CL_TYPE_XML_WORD"
+                    | "CL_TYPE_XML_XL"
+                    | "CL_TYPE_XML_HWP"
+                    | "CL_TYPE_MSOLE2"
+                    | "CL_TYPE_HWPOLE2"
+                    | "CL_TYPE_OOXML_WORD"
+                    | "CL_TYPE_OOXML_XL"
+                    | "CL_TYPE_OOXML_PPT"
+                    | "CL_TYPE_OOXML_HWP"
+            )
+        })
+}
+
 // Keep exact matcher qualification separate from archive-generation publication policy.
 fn qualified_finding(db: &Generation, payload: &[u8]) -> io::Result<Option<String>> {
     let mut observed = None;
@@ -143,13 +173,7 @@ fn qualified_finding(db: &Generation, payload: &[u8]) -> io::Result<Option<Strin
                 Verdict::Handlers { .. } => Err("unresolved handler rules"),
                 Verdict::Skipped => Err("skipped traversal"),
             };
-            observed = Some((
-                internal,
-                result.deferred_finding
-                    || result.limit_reached
-                    || result.skipped_object
-                    || result.handler_omission,
-            ));
+            observed = Some((internal, unqualified_observation(result)));
         },
     )?;
     let (internal, unqualified) =
@@ -303,6 +327,187 @@ fn archive_traversal_evidence_records_earlier_skips_and_stops() -> io::Result<()
 }
 
 #[test]
+fn archive_finding_requires_the_applicable_before_raw_stage() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let note = b"warehouse receipt";
+    fixture.write("receipt.hdb", rule(note, "Receipt"));
+    let ordinary = Generation::load(&fixture.config)?;
+    fixture.write("receipt.sdb", "SelfReceipt:0:*:50617065722e:213\n");
+    let mut early = Generation::reload(&fixture.config)?;
+    early.has_archive = true;
+    let result = early.scan_checked_observed(
+        note.as_slice(),
+        || Ok(()),
+        |result| {
+            assert_eq!(result.verdict, Verdict::Found("Receipt.UNOFFICIAL".into()));
+            // The early raw winner lacks the dispatch required by the ordinary profile.
+            assert!(!precedence::permits_finding(&ordinary, result));
+        },
+    )?;
+    assert!(matches!(result, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL"));
+    Ok(())
+}
+
+#[test]
+fn archive_finding_requires_catalog_and_member_evidence() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let note = b"warehouse receipt";
+    let mut archive = zip::zip(&[("note.txt", note)], false, false, false)?;
+    let directory = archive
+        .windows(4)
+        .position(|bytes| bytes == b"PK\x01\x02")
+        .unwrap();
+    let uncatalogued = &archive[..directory];
+    fixture.write(
+        "receipt.hdb",
+        rule(note, "Receipt") + &rule(uncatalogued, "Envelope"),
+    );
+    let mut db = Generation::load(&fixture.config)?;
+    db.has_archive = true;
+    assert!(
+        matches!(db.scan_checked(archive.as_slice(), || Ok(()))?, ScanResult::Found(hit)
+            if hit.name == "Receipt.UNOFFICIAL")
+    );
+    let result = db.scan_checked_observed(
+        uncatalogued,
+        || Ok(()),
+        |result| assert_eq!(result.verdict, Verdict::Found("Envelope.UNOFFICIAL".into())),
+    )?;
+    assert!(matches!(result, ScanResult::Incomplete));
+
+    // Keep the note intact and change the local checksum.
+    archive[14] ^= 1;
+    let result = db.scan_checked_observed(
+        archive.as_slice(),
+        || Ok(()),
+        |result| assert_eq!(result.verdict, Verdict::Found("Receipt.UNOFFICIAL".into())),
+    )?;
+    assert!(matches!(result, ScanResult::Incomplete));
+    Ok(())
+}
+
+#[test]
+fn archive_finding_requires_raw_type_preparation_for_profile() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let note = b"warehouse receipt";
+    fixture.write("receipt.hdb", rule(note, "Receipt"));
+    let mut builtin = Generation::load(&fixture.config)?;
+    builtin.has_archive = true;
+    fixture.write(
+        "type.ftm",
+        "1:0:46696c65:Invoice:CL_TYPE_TEXT_ASCII:CL_TYPE_IGNORED\n",
+    );
+    let mut custom = Generation::reload(&fixture.config)?;
+    custom.has_archive = true;
+    let archive = zip::zip(
+        &[("ledger.txt", b"ordinary note"), ("receipt.txt", note)],
+        true,
+        false,
+        false,
+    )?;
+    for (db, other) in [(&builtin, &custom), (&custom, &builtin)] {
+        let result = db.scan_checked_observed(
+            archive.as_slice(),
+            || Ok(()),
+            |result| {
+                assert_eq!(result.verdict, Verdict::Found("Receipt.UNOFFICIAL".into()));
+                assert!(!precedence::permits_finding(other, result));
+            },
+        )?;
+        assert!(matches!(result, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL"));
+    }
+    Ok(())
+}
+
+#[test]
+fn archive_finding_requires_evidence_for_earlier_document_siblings() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let note = b"warehouse receipt";
+    let documents: &[(&str, &[u8])] = &[
+        (
+            "CL_TYPE_OOXML_WORD",
+            include_bytes!("../../../tests/fixtures/ooxml/report.docx"),
+        ),
+        (
+            "CL_TYPE_XML_WORD",
+            br#"<?xml version="1.0"?><wordDocument><binData>b3JkaW5hcnkgWE1MIGF0dGFjaG1lbnQ=
+</binData></wordDocument>"#,
+        ),
+        (
+            "CL_TYPE_XML_XL",
+            br#"<?xml version="1.0"?><Workbook><Worksheet/></Workbook>"#,
+        ),
+        (
+            "CL_TYPE_XML_HWP",
+            b"\xef\xbb\xbf<?xml version=\"1.0\"?><HWPML><TAIL/></HWPML>",
+        ),
+        (
+            "CL_TYPE_XDP",
+            br#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"></xdp:xdp>"#,
+        ),
+    ];
+    fixture.write("receipt.hdb", rule(note, "Receipt"));
+    let mut db = Generation::load(&fixture.config)?;
+    db.has_archive = true;
+
+    for &(kind, document) in documents {
+        for document_first in [false, true] {
+            let mut entries = [("note.txt", note.as_slice()), ("report", document)];
+            if document_first {
+                entries.reverse();
+            }
+            let archive = zip::zip(&entries, true, false, false)?;
+            let result = db.scan_checked_observed(
+                archive.as_slice(),
+                || Ok(()),
+                |result| {
+                    assert_eq!(
+                        result.verdict,
+                        Verdict::Found("Receipt.UNOFFICIAL".into()),
+                        "{kind}"
+                    );
+                    assert_eq!(
+                        result.encountered_types.contains(&kind),
+                        document_first,
+                        "{kind}"
+                    );
+                    assert!(!result.limit_reached);
+                    assert!(!result.skipped_object);
+                    assert!(!result.handler_omission);
+                },
+            )?;
+            if document_first {
+                assert!(matches!(result, ScanResult::Incomplete), "{kind}");
+            } else {
+                assert!(
+                    matches!(result, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL"),
+                    "{kind}"
+                );
+            }
+        }
+    }
+
+    fixture.write(
+        "attachment.hdb",
+        rule(b"ordinary XML attachment", "Attachment"),
+    );
+    let mut db = Generation::reload(&fixture.config)?;
+    db.has_archive = true;
+    let result = db.scan_checked_observed(
+        documents[1].1,
+        || Ok(()),
+        |result| {
+            assert_eq!(
+                result.verdict,
+                Verdict::Found("Attachment.UNOFFICIAL".into())
+            )
+        },
+    )?;
+    assert!(matches!(result, ScanResult::Incomplete));
+    Ok(())
+}
+
+#[test]
 fn ordinary_document_traversal_does_not_qualify_clean_verdicts() -> io::Result<()> {
     let f = Fixture::new();
     f.write("receipt.hdb", rule(b"warehouse receipt", "Receipt"));
@@ -411,7 +616,7 @@ fn archive_publication_requires_complete_mso_wrapper_evidence() -> io::Result<()
                         assert_eq!(result.verdict, Verdict::Found(winner.into()));
                     },
                 )?;
-                if official && omitted {
+                if official {
                     assert!(matches!(result, ScanResult::Incomplete));
                 } else {
                     assert!(matches!(result, ScanResult::Found(hit) if hit.name == winner));
@@ -455,7 +660,7 @@ fn archive_publication_requires_complete_package_copy() -> io::Result<()> {
                     assert_eq!(result.verdict, Verdict::Found(winner.into()));
                 },
             )?;
-            if official && omitted {
+            if official {
                 assert!(matches!(result, ScanResult::Incomplete));
             } else {
                 assert!(matches!(result, ScanResult::Found(hit) if hit.name == winner));

@@ -27,6 +27,31 @@ A stock clean reply and a Barnacle matcher miss do not establish completeness.
 The tables identify existing implementation and evidence, then state the evidence still required.
 No document group qualifies for a clean verdict.
 
+### Immediate findings from signed generations
+
+The [publication check](../src/daemon/engine/precedence.rs) requires one stopped root and reconciled receipts for all encountered types.
+The check covers common before-raw dispatch, raw matching, and after-raw dispatch through the observed stop.
+An active self-protection rule moves raw matching before the first dispatch and disables raw type recognition.
+HTML processing can replace the normal raw call.
+The classification receipt records whether the input and carrier type allow raw type recognition.
+Normalized maps and mailbox letters skip this recognition.
+For eligible ordinary files, a loaded file magic table requires a preparation receipt.
+A first-pass raw match stops before the recognizer finishes.
+Otherwise, the gate requires a finish receipt for active patterns and a dispatch receipt for each eligible file.
+Virtual views require a matcher receipt. Embedded maps require a handler receipt.
+An incomplete stage, a consumed stop, or an unexplained termination blocks publication.
+
+The audit still lacks independent proof of every applicable detection, naming, and suppression stage for documents.
+The daemon withholds findings after encountering PDF, XML Data Packages (XDP), Office Open XML, OLE2, or HWP-wrapped OLE2.
+It also withholds findings for Word 2003 XML, SpreadsheetML, and HWPML attachment handlers.
+This covers nested objects, reclassifications, local rules loaded alongside signed archives, and matches in later siblings.
+A document after the winning sibling has no effect when traversal stops before reaching it.
+Local-only findings retain their existing policy.
+The [regression tests](../src/daemon/engine/tests.rs) compare both sibling orders and check the internal signature separately.
+
+These checks cannot establish unobserved parser activity, correct classification, or complete precedence for other file types.
+The paired results below describe their original revisions. Earlier published document findings are historical observations.
+
 ## Qualification inputs
 
 The [coverage gate evidence](coverage-gates.md) pins the reference package and archive digests.
@@ -45,7 +70,7 @@ An archive update or configuration change needs qualification for the resulting 
 The document comparisons use both verified daily generations and the ordinary corpus recorded in the coverage gate evidence.
 They cover 33 documents across the seven formats.
 The 66 stock clean replies correspond to 66 Barnacle incomplete replies.
-Seven local whole-file hash controls per generation produce 12 exact findings and two incomplete replies.
+The earlier seven local hash controls per generation produced 12 exact findings and two incomplete replies.
 The controls verify those envelope outcomes, not the full content of any format.
 The [PDF document comparisons](bytecode.md#standard-qpdf-document-qualification) broaden ordinary PDF and bytecode evidence.
 The [strict limit and policy comparisons](coverage-gates.md#omission-evidence-and-alternate-archive-run) add bounded coverage under different settings.
@@ -106,7 +131,7 @@ The ignored qualification artifact directory contains the raw logs under `revisi
 
 The PDF page contains ordinary text in a Flate-compressed stream.
 The [PDF matrix](../tests/coverage_gate_pdf_text.rs) compares decoded and normalized text rules, parser options, and scan-size boundaries.
-The 24 comparisons produce 12 exact findings and 12 incomplete replies.
+The original 24 comparisons produced 12 exact findings and 12 incomplete replies.
 The decoded stream finding wins when both rules match.
 One byte below the decoded stream budget, stock reports the size-limit alert and Barnacle returns incomplete.
 At the exact page-text budget, stock rejects the decoded stream's mapped script view and then reports the page-text finding.
@@ -115,15 +140,15 @@ Stock reports the size-limit alert in that profile. [Stock limit and precedence 
 Barnacle follows the same internal order on both feeds and returns incomplete for both limit-affected profiles.
 The one-byte-short control raises the stock size-limit alert and returns incomplete in Barnacle.
 The [signed receipt test](../src/daemon/engine/tests/feed_differential/documents.rs) checks these outcomes and an exact-budget diagnostic with HTML processing disabled.
-In that diagnostic profile, Barnacle publishes the text finding without a limit in either generation.
+In that diagnostic profile, Barnacle selects the text finding internally and withholds it on both generations.
 The [local receipt controls](../src/objects/tests.rs) check both Flate and unfiltered streams.
 They verify that denied streams leave an incomplete parent receipt and no classified child receipt.
 Combined limits and the remaining PDF decoder outcomes still need paired controls.
 
 The [OLE matrix](../tests/coverage_gate_ole_payloads.rs) compares passive text extracted from Package and PowerPoint objects.
-The 26 comparisons produce 16 exact findings and ten incomplete replies.
+The original 26 comparisons produced 16 exact findings and ten incomplete replies.
 Under both generations, an extracted text match wins over the corresponding whole-file match.
-Both daemons report the attachment finding at the exact byte budget.
+Both daemons reported the attachment finding at the exact byte budget in that run.
 Barnacle returns incomplete on the short-budget controls.
 The local traversal tests verify each child finding and the corresponding `Stopped` stage receipt.
 
@@ -148,7 +173,7 @@ It checks matching precedence, an unrelated text control, stage disablement, and
 Both pinned generations produced the expected replies in all 16 comparisons, with eight exact findings and eight incomplete replies.
 The [PDF receipt check](../src/daemon/engine/tests/feed_differential/documents.rs) attributes the budget denial to the classified ASCII source inside the PDF.
 The default exact-budget profile records one denied script normalization and a PDF page-text finding.
-The diagnostic profile with HTML processing disabled records zero such denials and publishes the local finding.
+With HTML processing disabled, the scanner records no denial and withholds the internal PDF finding.
 
 ```sh
 cargo test --release --locked --features qualification --test coverage_gate_script \
@@ -223,7 +248,7 @@ The ledger also observes these native document calls.
 | `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. |
 | `ScriptNormalization` | The source object records the normalized view's result, a source-size policy exclusion, or denied admission. The view's matcher has its own receipt. |
 | `ZipDirectory` | The source package records the catalog outcome before member visits. An absent or partial catalog records `Incomplete`. Reaching `MaxFiles` also records `Incomplete`, even on the final declared record. A metadata finding can stop cataloging. |
-| `ZipMembers` | The primary visit pass completes one visit for every retained record in a validated, uncapped ZIP catalog. An incomplete visit pass or a local-header retry leaves the catalog unreconciled. |
+| `ZipMembers` | A full pass visits every retained record in a validated, uncapped ZIP catalog. A primary child stop records `Stopped` only with a complete catalog, no duplicate removal, and no recorded limit. A missing catalog or local-header retry leaves the pass incomplete. |
 | `ZipCentralMetadata`, `ZipLocalMetadata` | Each central or local header records its rule evaluation on its active object. The ZIP metadata aggregate combines both stages. |
 | `ZipCandidate` | The source records whether an observed ZIP candidate can proceed to dispatch. An eligible marker hidden by a recognition cutoff or omitted at a cap records `Incomplete`. |
 | `ZipEmbedded` | The source object records the embedded ZIP dispatch outcome. A denied view records `Incomplete`, and a disabled ZIP module records `Unrecognized`. |
@@ -239,7 +264,7 @@ The ledger also observes these native document calls.
 
 A returned native call is still an observation, not a proof that every applicable operation completed.
 The approved scope registry must contain independently qualified stage and object dispositions.
-No scope is approved yet.
+No document scope is approved yet.
 The gate also rejects unverified build identities and unqualified scratch directory ordering.
 
 ## PDF
@@ -342,7 +367,7 @@ The ordinary raw scan follows the before-raw handlers.
 | ZIP header signature matching. `cli_unzip` calls `cli_matchmeta` with directory and local header fields. [Stock matcher](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher.c#L1351-L1395) | Barnacle [loads exact ZIP, DOCX, XLSX, and PPTX rules](../src/container_metadata.rs) and [evaluates headers by active object type](../src/objects.rs). [Container metadata tests](../tests/container_metadata_profile.rs) cover selected ordinary ZIP cases. | Qualify the optional raw ZIP route, remaining exact metadata policies, and signature precedence. |
 | ZIP member enumeration and extraction. `cli_unzip` before raw matching. | The [ZIP handler](../src/objects/archive/zip.rs) records directory cataloging and per-member admission. [Ordinary archive and document controls](object-handling.md#reference-handlers) cover extraction and selected limits. | Reconcile every cataloged member with its eligibility and decode outcome. Qualify encryption, optional raw ZIP recognition, and remaining methods and limit cases. |
 | Recursive processing of package XML, media, embedded documents, and attachments. Stock dispatches each extracted object through the common scanner. | [XML](../src/objects/xml.rs), [text](../src/objects/text.rs), [OLE](../src/objects/ole.rs), [PDF](../src/objects/pdf.rs), and the [common traversal](../src/objects.rs). Public POI controls cover ordinary package content. | Qualify all required nested stages and normalization. Include supported embedded content and match-only views. A macro-free fixture does not qualify macro-enabled content. |
-| Raw package and nested signature evaluation, then finalization. `scanraw` and `cli_magic_scan`. | [Daemon matcher and publication policy](../src/daemon/engine.rs). [Document local hash controls](../tests/coverage_gate_documents.rs) verify outer rule publication on three ordinary OOXML formats. | Qualify applicable families and exact ordering of parent, child, and deferred findings. Keep ordinary misses incomplete until all required stages have known completion. |
+| Raw package and nested signature evaluation, then finalization. `scanraw` and `cli_magic_scan`. | [Daemon matcher and publication policy](../src/daemon/engine.rs). [Document local hash controls](../tests/coverage_gate_documents.rs) exercise outer rules on three ordinary OOXML formats. | Qualify applicable families and exact ordering of parent, child, and deferred findings. Keep ordinary misses incomplete until all required stages have known completion. |
 
 The modern Office controls test ordinary package behavior.
 Two benign XLSX observations in the prior comparisons recorded omitted objects.
@@ -381,7 +406,9 @@ The competing rule control also covers a classic data descriptor for each of the
 It also checks an ordinary Deflate64 ledger as a root archive and as an embedded archive.
 Before the checksum change, all 60 comparisons met their expected replies.
 Barnacle returned 36 exact findings and 24 incomplete replies.
-The expanded 68-case comparison is pending on the checksum revision.
+The expanded 68-case comparison passed on the tree merged as `ced3836`.
+The same run passed 18 signed Office XML receipt checks.
+A stopping member now requires complete decoding, matching size, and a verified checksum before publication.
 The [native checks](../src/objects/tests.rs) compare member receipts with child admission counts and verify catalog reconciliation for nested ZIPs.
 They check clipped Deflate and BZIP2 output at `MaxFileSize` 8192 and 8193, and a clipped Deflate64 ledger at 16384.
 The [codec controls](../src/objects/archive/zip/codec_tests.rs) compare matching and mismatched CRC expectations on identical decoded bytes.
@@ -409,7 +436,7 @@ Barnacle records `Incomplete` for eligible built-in ZIP markers hidden in every 
 A marker visible in a later window keeps its ordinary candidate and dispatch receipts.
 The clean gate rejects an incomplete candidate receipt.
 The [paired cutoff matrix](../tests/coverage_gate_zip_descriptors.rs) covers both positions relative to a cutoff, replay, and a competing envelope rule.
-These eight paired observations are pending on the pinned runtime.
+All eight pairs passed on the pinned runtime at `ced3836`.
 [Stock type matcher](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher-ac.c#L2059-L2074) · [Stock scan windows](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher.c#L1281-L1339)
 Stock's `cli_unzip_single` passes no central header to the local parser.
 When the data descriptor flag is set, stock checks local metadata and returns without extracting a child.
@@ -425,7 +452,7 @@ The raw metadata rule also won in a streaming Word package when earlier stages m
 The controls verify envelope precedence, recursion denial, and disabled archive parsing.
 Barnacle returned 12 exact findings and six expected incomplete replies.
 The expanded 20-case comparison adds a markerless directory member on each feed.
-That pinned rerun is pending. The native receipt check covers the same markerless layout.
+All 20 comparisons passed at `ced3836`. The native receipt check covers the same markerless layout.
 
 ```sh
 cargo test --locked --lib raw_zip_descriptor_receipts_distinguish_metadata_and_admission
@@ -560,7 +587,7 @@ The official finding gate withholds child and envelope findings after that omiss
 The [pinned MSO matrix](../tests/coverage_gate_ole_mso.rs) covers decoded and wrapper hashes, envelope precedence, parser disablement, and scan-size limits.
 Before the omission change, all 18 comparisons passed with 12 exact findings and six expected incomplete replies.
 The expanded 36-case comparison adds child and envelope controls for length declarations and combined limit controls on both feeds.
-The pinned rerun is pending. Local tests exercise both findings through the official publication policy with ordinary text.
+All 36 comparisons passed at `ced3836`. Local tests check both internal findings and the public response.
 The native checks verify multi-block decoding, decoded limit order, and small-output admission under a recursion limit.
 
 ```sh
@@ -571,8 +598,10 @@ cargo test --release --locked --features qualification --test coverage_gate_ole_
 
 The [pinned OLE matrix](../tests/coverage_gate_ole_payloads.rs) compares ordinary raw streams, Package attachments, and PowerPoint attachments on both signed feeds.
 It covers competing envelope hashes, unrelated streams, disabled OLE parsing, and exact and one-byte-short scan budgets.
-Before the Package copy change, all 38 comparisons passed with 22 exact findings and 16 expected incomplete replies.
-The separate Package copy matrix adds six pending pairs on the pinned feeds.
+At `ced3836`, all 38 comparisons passed with 22 exact findings and 16 expected incomplete replies.
+The separate Package copy matrix passed all six pairs on the pinned feeds.
+The partial preflight matched the saved report byte for byte.
+The ignored qualification directory contains these results under `revision-ole-package-copy/`.
 The local controls cover a complete attachment, a short first block, and a retained block before a short tail.
 The [legacy Office stage matrix](../tests/coverage_gate_legacy_stages.rs) passed all 28 comparisons on the two signed feeds.
 It checks the presentation stream and an ordinary arithmetic workbook's embedded image.

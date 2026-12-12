@@ -255,7 +255,7 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
             &child,
             "",
             &[
-                ("compound with MSO", &document, CHILD, CHILD),
+                ("compound with MSO", &document, CHILD, INCOMPLETE),
                 ("plain compound", &plain, MISS, INCOMPLETE),
             ],
         )?;
@@ -268,7 +268,7 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
                     "decoded child competes with wrapper and envelope",
                     &document,
                     CHILD,
-                    CHILD,
+                    INCOMPLETE,
                 ),
                 (
                     "compound with only a wrapper hash",
@@ -289,7 +289,12 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
             &wrapper_proof,
             "",
             &[
-                ("complete child before envelope", &document, CHILD, CHILD),
+                (
+                    "complete child before envelope",
+                    &document,
+                    CHILD,
+                    INCOMPLETE,
+                ),
                 (
                     "uncertain child before envelope",
                     &uncertain_child,
@@ -300,7 +305,7 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
                     "envelope after complete child",
                     &plain_wrapped_document,
                     ENVELOPE,
-                    ENVELOPE,
+                    INCOMPLETE,
                 ),
                 (
                     "envelope after uncertain child",
@@ -314,13 +319,13 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
             "ole-parser-disabled",
             &competing,
             "ScanOLE2 no\n",
-            &[("compound with MSO", &document, ENVELOPE, ENVELOPE)],
+            &[("compound with MSO", &document, ENVELOPE, INCOMPLETE)],
         )?;
         compare(
             "exact-decoded-budget",
             &child,
             &format!("MaxScanSize {budget}\nAlertExceedsMax yes\n"),
-            &[("compound with MSO", &document, CHILD, CHILD)],
+            &[("compound with MSO", &document, CHILD, INCOMPLETE)],
         )?;
         compare(
             "short-decoded-budget",
@@ -383,7 +388,7 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
                 "small compound with MSO",
                 &small_document,
                 SMALL_CHILD,
-                SMALL_CHILD,
+                INCOMPLETE,
             )],
         )?;
     }

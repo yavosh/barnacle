@@ -161,7 +161,7 @@ impl<'a> Entry<'a> {
         // Decoder completion and child admission are separate from archive loop control.
         let complete_size = complete_size.filter(|&size| size == u64::from(self.expanded_len));
         let outcome = match (result, complete_size, admitted) {
-            (Handling::Stopped, _, true) => StageOutcome::Stopped,
+            (Handling::Stopped, Some(_), true) => StageOutcome::Stopped,
             (Handling::Complete, Some(_), true) => StageOutcome::Returned,
             (Handling::Complete, Some(0..=5), false) => StageOutcome::Unrecognized,
             _ => StageOutcome::Incomplete,
@@ -210,13 +210,18 @@ impl<'a> Entry<'a> {
                 }
                 let bytes = &self.compressed[..len as usize];
                 let files_scanned = sink.files_scanned();
-                if sink.skip_declared_size(len) || sink.child_bytes(bytes, Some(self.name))? {
+                if sink.skip_declared_size(len) {
                     return Ok(Handling::Stopped);
                 }
+                let stopped = sink.child_bytes(bytes, Some(self.name))?;
                 if sink.files_scanned() > files_scanned {
                     *complete_size = self.verified_stored_size(len, sink)?;
                 }
-                Ok(Handling::Complete)
+                Ok(if stopped {
+                    Handling::Stopped
+                } else {
+                    Handling::Complete
+                })
             }
             6 => {
                 let Some(reader) =
@@ -865,12 +870,11 @@ pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::
 }
 
 pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
-    let mut catalog_reconciled = false;
-    let result = extract_members(bytes, sink, &mut catalog_reconciled)?;
-    let receipt = match result {
-        Handling::Complete if !catalog_reconciled => Handling::Incomplete,
-        result => result,
-    };
+    let mut receipt = Handling::Incomplete;
+    let result = extract_members(bytes, sink, &mut receipt)?;
+    if result != Handling::Complete {
+        receipt = result;
+    }
     sink.record_native_handling(Stage::ZipMembers, receipt);
     Ok(result)
 }
@@ -878,7 +882,7 @@ pub(in crate::objects) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io:
 fn extract_members(
     bytes: &[u8],
     sink: &mut dyn ChildSink,
-    catalog_reconciled: &mut bool,
+    receipt: &mut Handling,
 ) -> io::Result<Handling> {
     if let Some(Directory {
         offset: directory_offset,
@@ -1072,14 +1076,24 @@ fn extract_members(
             };
             match status {
                 Handling::Complete => completed += 1,
-                Handling::Stopped => return Ok(Handling::Complete),
+                Handling::Stopped => {
+                    // A primary child can win before the catalog ends. A retry or duplicate
+                    // leaves the prefix uncertain even if that child matched.
+                    if catalog_complete && attempted == retained && sink.recorded_limit().is_none()
+                    {
+                        *receipt = Handling::Stopped;
+                    }
+                    return Ok(Handling::Complete);
+                }
                 other => return Ok(other),
             }
         }
         if track_unpack && unpacked != 0 && unpacked <= attempted / 4 {
             return retry_local(bytes, unpacked, sink);
         }
-        *catalog_reconciled = catalog_complete && completed == retained;
+        if catalog_complete && completed == retained {
+            *receipt = Handling::Complete;
+        }
     } else {
         // In 1.4.3 the local-header retry requires a previously extracted directory entry.
         // An archive missing its entire directory therefore produces no child.

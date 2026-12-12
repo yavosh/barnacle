@@ -7,6 +7,11 @@ Do not activate the candidate before the acceptance criteria pass.
 ## Stage 1 publication policy
 
 Report a finding only after the production scanner selects it.
+The [publication gate](../src/daemon/engine/precedence.rs) checks common dispatch calls on each receipt through the winning object.
+Consumed stops, incomplete stages, and missing evidence keep the reply incomplete.
+PDF, XDP, Office XML, HWPML, and OLE2 still lack a complete precedence audit.
+Encountering any of them blocks publication, even for a later sibling.
+The [signed controls](../src/daemon/engine/tests/document_precedence.rs) check internal winners separately from public replies.
 Archive scans with an omitted object or limit return incomplete, with one verified exception.
 The pinned corpus profile disables caching and limit alerts.
 A gzip branch can reach the recursion limit before a later sibling in the same POSIX TAR detects a PE.
@@ -25,7 +30,7 @@ This includes reclassified objects and match-only views.
 Tracked native handler omissions have a separate flag.
 The flag covers truncated CHM members, exhausted OLE scan budgets, and encrypted ZIP members whose contents Barnacle skips.
 The `finished` flag means root traversal reached finalization without a pending or consumed stop verdict.
-A direct finding can stop traversal and still publish if no recorded omission or limit blocks publication.
+An immediate finding can stop traversal. Its receipts must still pass the publication gate.
 The daemon applies the archive publication policy to this evidence.
 Other native parser-level omissions that bypass the common visit paths remain untracked.
 These flags do not establish that every enabled stage or object type received complete coverage.
@@ -45,16 +50,15 @@ These checks do not prove a parser enumerated every applicable object or stage.
 
 ## Clean-verdict gate
 
-The [daemon coverage policy](../src/daemon/engine/coverage.rs) binds approved scopes to verified archive provenance and the requested and effective scan profile.
-Only an archive-only generation with verified main, daily, and bytecode archives can have a qualification identity.
+The [daemon policy](../src/daemon/engine/coverage.rs) binds database inputs to the requested and effective scan profile.
+An identity requires verified main, daily, and bytecode archives or the exact local database below.
 Extra database entries and path exclusions keep the generation out of the approved scope.
 The identity includes the reference and candidate platform settings.
 It also binds the configured scratch directory, canonical path, device, and inode.
 The gate rechecks the binding at generation load and scan boundaries.
 Matching metadata does not prove directory ordering.
 The approved scope needs independent evidence of scratch stability and ordering.
-The actual source revision and build need independent attestation.
-The production build identity remains explicitly unverified.
+A separate release record binds an independently reviewed revision to the executable digest.
 
 A clean verdict requires a matcher miss, an approved root type, and matching per-object receipt patterns and encountered types.
 Each approved pattern assigns a disposition to every receipt stage for each type in the pattern.
@@ -67,11 +71,44 @@ Each classified object must have its classification observation.
 The gate rejects unaccounted receipts and incomplete or stopped stage observations.
 An unrecognized observation requires explicit approval of its applicability.
 
-The built-in scope registry is empty.
-The daemon has a distinct clean result, but no production document qualifies for it.
-Unverified build or scratch ordering evidence rejects clean even for a matching scope.
-The policy tests use fixed test-only modeled attestations and scopes.
-Do not populate the registry from observed call patterns alone.
+### Local text scope
+
+The [only built-in scope](../src/daemon/engine/coverage/local.rs) covers one local-only database and one classified ASCII map.
+The database directory must contain only `receipt.hdb` with the following line and a final LF.
+
+```text
+372d30dd2849813ef674855253900679:9:Receipt
+```
+
+This harmless exact-size rule detects `warehouse`. The loader checks the private snapshot before compiling it.
+The scope requires default scan options, including the enabled cache, and no path exclusions.
+Only 6 to 64 lowercase ASCII letters can qualify. The raw matcher must also admit the input.
+The scanner must record one classification and one raw evaluation.
+The before-raw, embedded type, and after-raw dispatchers must each report unrecognized once.
+The database has no body or logical rules that require a script view.
+The gate rejects extra maps, stages, reclassifications, limits, and incomplete finalization.
+No handler in this scope enumerates scratch files. Directory iteration order therefore cannot affect this result.
+The [OLE temporary passes](../src/objects/ole/temporary.rs) and [PowerPoint traversal](../src/objects/ole/powerpoint.rs) remain outside this scope.
+
+### Release evidence
+
+The [release check](../src/daemon/engine/coverage/release.rs) runs when loading the database generation.
+Only a Linux arm64 release without debug assertions or qualification instrumentation can qualify.
+The system package administrator must independently verify the source revision and artifact before installing any release record.
+The fixed path is `/usr/share/barnacle/qualified-build`.
+The record contains a 40-digit hexadecimal Git revision, one space, the 64-digit executable SHA-256, and LF.
+Root must own the regular file and its parent directories. The gate rejects symlinks and group or other write access.
+The daemon hashes `/proc/self/exe` and compares it with the trusted record.
+The administrator attests the source-to-artifact mapping. The daemon cannot reconstruct that mapping from executable bytes.
+Missing or invalid evidence keeps the scan incomplete. No release approval ships with the repository.
+
+The [paired local tests](../tests/coverage_gate_local.rs) compare stock and Barnacle in a disposable Debian arm64 container.
+They cover the matching rule, a same-size miss, lower and upper length boundaries, excluded text, and three document families.
+The test record exercises the verification path only. It grants no release approval.
+All 12 controls passed in each of four runs.
+A missing record, a mismatched digest, and a writable record each kept all misses incomplete.
+With a matching test record, three eligible misses returned clean and the eight excluded misses stayed incomplete.
+All four runs detected `warehouse` as `Receipt.UNOFFICIAL`.
 
 ## Stage inventory
 
@@ -193,9 +230,9 @@ The original CVD and independently pinned later CLD are the inputs for this run.
 The ordinary signed-feed, PE, document, public corpus, and configuration comparisons passed 974 observations.
 Sixty-eight published findings match stock. The remaining 906 public replies remain incomplete.
 The updated bytecode-only comparison passed 84 observations.
-Three published findings match stock and 81 public replies remain incomplete.
+That earlier check published three matching findings and returned 81 incomplete replies.
 Two benign XLSX observations record omitted objects rather than complete internal misses.
-The combined result is 1,058 observations, with 71 exact findings and 987 incomplete replies.
+The earlier run recorded 1,058 observations, with 71 exact findings and 987 incomplete replies.
 
 The strict root-limit and local-rule comparisons passed all 152 pairs on the CVD and CLD.
 Three new limit matrices passed:
@@ -221,7 +258,7 @@ Barnacle accepts the pinned default and rejects nondefault values.
 ## Document clean-verdict qualification
 
 The target groups are PDF, modern Office (DOCX, XLSX, PPTX), and legacy Office (DOC, XLS, PPT).
-No group qualifies for a clean verdict yet.
+No document group qualifies for a clean verdict yet.
 The observed types and finalization flags do not prove that all applicable stages ran.
 
 The [document qualification tests](../tests/coverage_gate_documents.rs) declare this fixed ordinary corpus before comparison.
@@ -242,18 +279,31 @@ The public documents use the separately pinned rebuild manifests.
 Stock must return OK for the 33 ordinary documents, and Barnacle must return incomplete.
 A separate test adds one harmless local whole-file hash rule for an ordinary document of each format.
 Stock must report the expected local rule name.
-Barnacle must report the same name or explicitly return incomplete.
+Barnacle must return incomplete for each unqualified document.
 These controls test the envelope matcher and publication policy, not all parser stages.
 
 The fixed corpus passed 66 stock and candidate pairs across both verified generations.
 Stock returned OK in every pair. Barnacle returned incomplete in every pair.
-The local hash controls produced 12 exact findings and two incomplete replies.
-The incomplete replies both concern the ordinary legacy DOC control.
-The test pins these measured publication outcomes.
+The previous local hash controls produced 12 exact findings and two incomplete replies.
+The updated gate withholds all 14 document findings.
 
-The updated traversal evidence preserves the seven signed-feed comparison results:
-1,058 observations, 71 exact published findings, and 987 incomplete replies.
-All 240 strict limit and local-rule comparisons also passed on the updated candidate.
+The [internal comparisons](../src/daemon/engine/tests/document_precedence.rs) use daily 28187 CVD and 28197 CLD.
+The internal winner matched stock in all 52 paired cases across both generations.
+The cases cover six competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
+The header checks include generic ZIP rules alone and with competing whole-file hashes.
+The remaining 18 cases check XML attachments and both orders of ZIP siblings.
+The [Debian checks](compatibility/test-corpora.md#debian-corpus-parity) separately verify the four withheld signatures on each feed.
+
+The earlier traversal revision recorded 1,058 observations, 71 exact published findings, and 987 incomplete replies.
+Those totals predate the document precedence gate.
+
+The updated signed-feed policy matrix matched all 100 internal findings and 560 internal misses.
+Barnacle published 32 matching findings and returned 628 incomplete replies.
+The updated bytecode-only comparison published two matching findings and returned 82 incomplete replies.
+In the bytecode-only profile, a locked PDF before the standard EICAR control now prevents publication.
+The [profile test](../src/daemon/engine/tests/feed_differential/matrix/bytecode_only.rs) still checks the exact internal winner.
+
+The earlier traversal revision also passed all 240 strict limit and local-rule comparisons.
 The expanded preflight report remains byte-identical to the earlier candidate report.
 The first preflight command lacked the reference JSON in its disposable build.
 The separate replay passed after copying the pinned reference.
@@ -353,6 +403,6 @@ Global detection and winning-name qualification remains a release blocker.
 Stage 2 still requires an owner decision on the qualification corpus.
 Use ordinary public fixtures and fixed harmless local signature controls rather than generation of actual malware-signature inputs.
 The workload can use a predeclared mixture without collecting production Depot counts.
-No type group qualifies for clean verdicts in this candidate.
+No document type group qualifies for clean verdicts in this candidate.
 
 Do not interpret a matching internal miss as a clean public verdict.

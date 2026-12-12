@@ -7,6 +7,8 @@ Each run creates a private directory and binds an available loopback port. [Repl
 
 Stock clamd supplies the full-scan verdicts. The Barnacle daemon reports incomplete coverage as a scan error.
 The [Stage 1 candidate](coverage-gates.md) remains experimental. Historical comparisons describe their original gate behavior.
+Signed generations withhold findings after any observed PDF, Office XML, or OLE2 object.
+Only the [local text profile](coverage-gates.md#local-text-scope) can qualify for clean verdicts on verified releases.
 Each profile tests the same fixtures against the stock daemon and Barnacle. [Daemon guide](daemon.md)
 
 ## Daemon and client coverage
@@ -16,7 +18,7 @@ Each profile tests the same fixtures against the stock daemon and Barnacle. [Dae
 | `PING`, `VERSION`, `VERSIONCOMMANDS` | The Rust oracle compares exact replies, database versions, and the advertised command order. |
 | NUL, newline, and legacy frames | Check termination, fragmented commands, and disconnects using Unix sockets. |
 | Unix and TCP | Compare loopback TCP and Unix stream submissions. Depot submits the same uploads over both transports. |
-| `INSTREAM` | Compare raw frames and unmodified clamdscan. Exceeding the stream limit returns the stock size error. The final upload frame selects the generation for plain and session uploads. Unmatched content returns an explicit error. [Paired reload tests](../tests/daemon_runtime.rs) |
+| `INSTREAM` | Compare raw frames and unmodified clamdscan. Exceeding the stream limit returns the stock size error. The final upload frame selects the generation for plain and session uploads. Unqualified misses return an explicit error. [Paired reload tests](../tests/daemon_runtime.rs) |
 | `FILDES` | Run clamdscan with `--fdpass`. Rust socket tests verify descriptor ownership on success and rejection. |
 | `SCAN`, `CONTSCAN`, `MULTISCAN`, `ALLMATCHSCAN` | Compare local detections and directory results. The all-match request returns an error while enumeration is incomplete. |
 | `IDSESSION`, `END` | Check pipelined requests, numbered replies, session termination, and commands rejected inside a session. |
@@ -53,7 +55,7 @@ Stock `clamdscan --ping` returned `PONG`. A path scan reported the fixture signa
 | Idle sessions | With one worker, both daemons answered an independent client's ping while a session waited between commands. The session then resumed with its next request ID. |
 | Database lifecycle | Validates the configured generation before listening. Supports explicit reload, `SIGUSR2`, and periodic `SelfCheck`. A failed reload preserves the active generation. |
 | Logging | Supports a local log, size limits, rotation, and reopening on `SIGHUP`. Also supports local Unix syslog with `LogSyslog` and `LogFacility`. Enabling Prelude still fails during startup. |
-| Engine settings | Accepts the Debian package values for incomplete scanner stages and lists these settings in the startup log. Hash misses produce an incomplete-scan error. |
+| Engine settings | Accepts the Debian package values for incomplete scanner stages and lists these settings in the startup log. A hash miss alone cannot authorize a clean verdict. |
 | Unsupported policy | Unknown directives, the sample `Example` marker, unsupported engine settings, and external `VirusEvent` commands prevent startup. |
 
 Syslog uses the `clamd` identity with a process ID and the configured facility.

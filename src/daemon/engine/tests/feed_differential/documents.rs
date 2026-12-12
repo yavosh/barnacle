@@ -344,12 +344,7 @@ fn signed_pdf_text_budget_receipts() -> io::Result<()> {
                 },
             )?;
             assert!(observed);
-            let expected = if scan_html {
-                Outcome::Incomplete
-            } else {
-                Outcome::Found(TEXT.to_owned())
-            };
-            assert_eq!(reported(Ok(result)), expected);
+            assert_eq!(reported(Ok(result)), Outcome::Incomplete);
         }
     }
     Ok(())

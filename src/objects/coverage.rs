@@ -261,6 +261,8 @@ pub struct ReceiptPattern {
     pub kind: ReceiptKind,
     pub root: bool,
     pub initial_type: &'static str,
+    /// File input and carrier type allow raw recognition before applying profile options.
+    pub raw_type_eligible: bool,
     pub encountered_types: Vec<&'static str>,
     pub observations: Vec<ReceiptObservation>,
     pub terminal: ReceiptTerminal,
@@ -280,6 +282,7 @@ struct Frame {
     kind: ReceiptKind,
     root: bool,
     initial_type: Option<&'static str>,
+    raw_type_eligible: bool,
     current_type: Option<&'static str>,
     encountered_types: Vec<&'static str>,
     observations: Observations,
@@ -339,6 +342,7 @@ impl StageEvidence {
                 kind,
                 root: kind == ReceiptKind::Classified && self.frames.is_empty(),
                 initial_type,
+                raw_type_eligible: false,
                 current_type: None,
                 encountered_types: Vec::new(),
                 observations: BTreeMap::new(),
@@ -355,7 +359,7 @@ impl StageEvidence {
         }
     }
 
-    pub(super) fn identify(&mut self, file_type: &'static str) {
+    pub(super) fn identify(&mut self, file_type: &'static str, raw_type_eligible: bool) {
         if self.overflow_depth > 0 {
             return;
         }
@@ -364,6 +368,7 @@ impl StageEvidence {
                 if frame.initial_type.is_none() && frame.kind == ReceiptKind::Classified =>
             {
                 frame.initial_type = Some(file_type);
+                frame.raw_type_eligible = raw_type_eligible;
                 frame.encounter(file_type);
             }
             _ => self.invalid = true,
@@ -413,6 +418,7 @@ impl StageEvidence {
             kind: frame.kind,
             root: frame.root,
             initial_type,
+            raw_type_eligible: frame.raw_type_eligible,
             encountered_types: frame.encountered_types,
             observations: frame
                 .observations

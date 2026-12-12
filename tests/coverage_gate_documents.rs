@@ -254,17 +254,17 @@ fn verified_document_local_hash_controls_match_stock() -> io::Result<()> {
     // Local envelope controls, not proof of matching inside any document parser.
     // Pin the measured publication result under both verified generations.
     let cases = [
-        ("pdf/open/ordinary.pdf", true),
-        ("ooxml/report.docx", true),
-        ("ooxml/report.xlsx", true),
-        ("ooxml/report.pptx", true),
-        ("legacy-office/inventory.doc", false),
-        ("xls/arithmetic.xls", true),
-        ("legacy-office/inventory.ppt", true),
+        "pdf/open/ordinary.pdf",
+        "ooxml/report.docx",
+        "ooxml/report.xlsx",
+        "ooxml/report.pptx",
+        "legacy-office/inventory.doc",
+        "xls/arithmetic.xls",
+        "legacy-office/inventory.ppt",
     ];
     let inputs: Vec<_> = cases
         .iter()
-        .map(|(name, _)| TRACKED.iter().find(|(path, _)| path == name).unwrap().1)
+        .map(|name| TRACKED.iter().find(|(path, _)| path == name).unwrap().1)
         .collect();
     let mut rules = String::new();
     let mut expected = Vec::new();
@@ -281,30 +281,18 @@ fn verified_document_local_hash_controls_match_stock() -> io::Result<()> {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")?;
     let mut pairs = 0;
-    let mut exact = 0;
-    let mut incomplete = 0;
     for (generation, db, version) in verified_generations(root.path())? {
         fs::write(db.join("document-controls.hdb"), &rules)?;
         let profile = format!("{generation} document local hash");
         let results = paired_scan(root.path(), &db, version, &profile, "", &inputs)?;
         assert_eq!(results.len(), inputs.len());
-        for (((name, publish), expected), (stock, candidate)) in
-            cases.iter().zip(&expected).zip(results)
-        {
+        for ((name, expected), (stock, candidate)) in cases.iter().zip(&expected).zip(results) {
             pairs += 1;
             eprintln!("{profile} {name}: stock {stock:?}, candidate {candidate:?}");
             assert_eq!(&stock, expected);
-            if *publish {
-                assert_eq!(&candidate, expected);
-                exact += 1;
-            } else {
-                assert_eq!(candidate, INCOMPLETE);
-                incomplete += 1;
-            }
+            assert_eq!(candidate, INCOMPLETE, "{profile} {name}");
         }
     }
-    eprintln!(
-        "Document local hash controls: {pairs} pairs, {exact} exact, {incomplete} incomplete"
-    );
+    assert_eq!(pairs, 14);
     Ok(())
 }

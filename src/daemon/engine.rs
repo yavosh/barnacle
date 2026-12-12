@@ -3,6 +3,7 @@ mod coverage;
 mod cud;
 mod cvd;
 mod dconf;
+mod precedence;
 mod raw;
 
 use super::Config;
@@ -251,7 +252,13 @@ impl Generation {
             .tempdir_in(&config.temporary_directory)?;
         let mut archives = cvd::open_archives(&inputs, temp.path())?;
         let has_archive = !archives.is_empty();
-        let archive_only = coverage::archive_inputs_only(config, &inputs, archives.len());
+        let mut qualification_inputs =
+            if coverage::archive_inputs_only(config, &inputs, archives.len()) {
+                coverage::Inputs::Archives
+            } else {
+                coverage::Inputs::Other
+            };
+        let local_receipt = !has_archive && coverage::local_inputs_only(config, &inputs);
         let daily = archives.values().find_map(cvd::VerifiedArchive::daily);
         if let Some(days) = config.fail_if_cvd_older_than {
             let now = SystemTime::now()
@@ -325,6 +332,13 @@ impl Generation {
                     let output =
                         local_dir.join(path.file_name().expect("directory entry has a name"));
                     source.copy_to(&output)?;
+                    // Compare the same bounded private snapshot that the matcher will load.
+                    if local_receipt
+                        && source.length == coverage::LOCAL_RECEIPT.len() as u64
+                        && fs::read(&output)? == coverage::LOCAL_RECEIPT
+                    {
+                        qualification_inputs = coverage::Inputs::LocalReceipt;
+                    }
                     paths.push((output, false));
                 }
                 _ => return Err(invalid(format!("unsupported database: {}", path.display()))),
@@ -544,7 +558,7 @@ impl Generation {
         let qualification_identity = coverage::QualificationIdentity::capture(
             config,
             &inputs,
-            archive_only,
+            qualification_inputs,
             &archive_provenance,
             scratch_binding,
             pua,
@@ -704,7 +718,7 @@ impl Generation {
         if size > i32::MAX as u64 {
             return Ok(ScanResult::Incomplete);
         }
-        let clean_identity = coverage::identity_for_scan(
+        let mut clean_identity = coverage::identity_for_scan(
             self.qualification_identity.as_ref(),
             &self.temporary_directory,
         );
@@ -713,6 +727,7 @@ impl Generation {
             .flatten();
         let mut expired = false;
         let verdict = with_bytes(&mut |bytes| {
+            clean_identity = clean_identity.filter(|_| coverage::short_text(bytes));
             objects::scan_with_file_magic_result(
                 bytes,
                 &self.objects,
@@ -830,6 +845,8 @@ impl Generation {
         // A later TAR sibling can establish a synchronous finding after a gzip recursion denial.
         if self.has_archive
             && (result.deferred_finding
+                || (matches!(result.verdict, Verdict::Found(_))
+                    && !precedence::permits_finding(self, &result))
                 || (result.limit_reached
                     && !coverage::permits_tar_sibling(
                         self.qualification_identity.as_ref(),

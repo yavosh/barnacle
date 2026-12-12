@@ -482,7 +482,7 @@ fn zip_members_receipt_reconciles_direct_visits() -> io::Result<()> {
         let budget = (archive.len() + first.len() + second.len()) as u64;
         for (find_first, short, outcome, expected_children) in [
             (false, false, StageOutcome::Returned, 2),
-            (true, false, StageOutcome::Incomplete, 1),
+            (true, false, StageOutcome::Stopped, 1),
             (false, true, StageOutcome::Incomplete, 1),
         ] {
             let context = format!("deflate={deflate}, find_first={find_first}, short={short}");
@@ -2419,7 +2419,7 @@ fn receipts_attribute_direct_archive_map_and_children_separately() -> io::Result
         check: &mut || Ok(()),
     };
     let root = walk.stage_evidence.open(ReceiptKind::Classified, None);
-    walk.record_classified_type("CL_TYPE_TEXT_ASCII");
+    walk.record_classified_type("CL_TYPE_TEXT_ASCII", InputKind::File);
     walk.parents.push(Layer {
         normalized: false,
         file_type: "CL_TYPE_TEXT_ASCII",
