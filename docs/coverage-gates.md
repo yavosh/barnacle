@@ -7,7 +7,12 @@ Do not activate the candidate before the acceptance criteria pass.
 ## Stage 1 publication policy
 
 Report a finding only after the production scanner selects it.
-When the archive traversal records an omitted object or a limit, keep the incomplete-scan response.
+Archive scans with an omitted object or limit return incomplete, with one verified exception.
+The pinned corpus profile disables caching and limit alerts.
+A gzip branch can reach the recursion limit before a later sibling in the same POSIX TAR detects a PE.
+The gate requires one verified gzip denial, the later sibling stop, and an immediate PE signature.
+A second denial, another omitted object, a different archive generation, or a different scan profile blocks publication.
+[Corpus profile and measured replies](compatibility/test-corpora.md#debian-corpus-parity)
 Defer publication of deferred findings until their type groups qualify.
 Ordinary misses remain incomplete. The root size and tiny-file policies remain separate.
 Scan-time expiry reports the enabled limit alert when no allowlist is active.
@@ -18,7 +23,7 @@ It also records tiny, ignored, and trusted objects omitted by common visit paths
 The result records the first classified root type and each distinct encountered type.
 This includes reclassified objects and match-only views.
 Tracked native handler omissions have a separate flag.
-The flag covers an OLE pass skipped at the scan budget and encrypted ZIP members whose contents Barnacle skips.
+The flag covers truncated CHM members, exhausted OLE scan budgets, and encrypted ZIP members whose contents Barnacle skips.
 The `finished` flag means root traversal reached finalization without a pending or consumed stop verdict.
 A direct finding can stop traversal and still publish if no recorded omission or limit blocks publication.
 The daemon applies the archive publication policy to this evidence.

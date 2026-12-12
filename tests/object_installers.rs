@@ -62,6 +62,86 @@ fn ishield(entries: &[(&[u8], &[u8])]) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[test]
+fn tiny_ishield_member_before_a_finding() -> io::Result<()> {
+    use barnacle::objects::{
+        Options, ScanRules, Stage, StageOutcome, StageScope, Verdict, scan_with_file_magic_result,
+    };
+
+    let payload = FIRST.repeat(256);
+    let resource = ishield(&[(b"empty", b""), (b"short", b"12345"), (b"note", &payload)])?;
+    let temp = tempfile::tempdir()?;
+    let observe = |resource: &[u8], options: &Options| {
+        scan_with_file_magic_result(
+            &pe_overlay(resource),
+            options,
+            temp.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: None,
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |object, _| {
+                Ok(if object.bytes == payload {
+                    Verdict::Found("First".into())
+                } else {
+                    Verdict::Miss
+                })
+            },
+            || Ok(()),
+        )
+    };
+    let exact = (pe_overlay(&resource).len() + payload.len()) as u64;
+    let options = Options {
+        max_scan_size: exact,
+        ..Options::default()
+    };
+    let result = observe(&resource, &options)?;
+    assert_eq!(
+        result.stage_evidence.count(
+            StageScope::Object("CL_TYPE_ISHIELD_MSI"),
+            Stage::InstallShieldMemberMinimumSize,
+            StageOutcome::Unrecognized
+        ),
+        2
+    );
+    assert_eq!(result.verdict, Verdict::Found("First".into()));
+    assert!(!result.skipped_object);
+    assert!(!result.limit_reached);
+    let short = observe(
+        &resource,
+        &Options {
+            max_scan_size: exact - 1,
+            ..options
+        },
+    )?;
+    assert!(short.limit_reached);
+    assert_ne!(short.verdict, result.verdict);
+    let mut truncated = resource;
+    // Remove the last checksum byte from the first stream, preserving the next record.
+    let length_offset = 46 + 268;
+    let packed = u64::from_le_bytes(
+        truncated[length_offset..length_offset + 8]
+            .try_into()
+            .unwrap(),
+    );
+    truncated[length_offset..length_offset + 8].copy_from_slice(&(packed - 1).to_le_bytes());
+    truncated.remove(46 + 312 + packed as usize - 1);
+    assert_eq!(
+        observe(&truncated, &Options::default())?.verdict,
+        Verdict::Incomplete
+    );
+    Ok(())
+}
+
 fn legacy_shield(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
     let mut data = Vec::new();
     for &(name, bytes) in entries {
@@ -85,6 +165,36 @@ fn legacy_shield(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
     image
 }
 
+fn cabinet_payload(data: &[u8]) -> io::Result<Vec<u8>> {
+    let mut cabinet = vec![0; 4];
+    for part in data.chunks(16) {
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(part)?;
+        let compressed = encoder.finish()?;
+        cabinet.extend((compressed.len() as u16).to_le_bytes());
+        cabinet.extend(compressed);
+    }
+    Ok(cabinet)
+}
+
+fn cabinet_header(files: &[(u64, u64, u64, u16)]) -> Vec<u8> {
+    let mut header = vec![0; 100];
+    header[..4].copy_from_slice(b"ISc(");
+    header[12..16].copy_from_slice(&20u32.to_le_bytes());
+    header[32..36].copy_from_slice(&80u32.to_le_bytes());
+    header[60..64].copy_from_slice(&(files.len() as u32).to_le_bytes());
+    for &(size, compressed, offset, number) in files {
+        let mut file = [0; 87];
+        file[..2].copy_from_slice(&4u16.to_le_bytes());
+        file[2..10].copy_from_slice(&size.to_le_bytes());
+        file[10..18].copy_from_slice(&compressed.to_le_bytes());
+        file[18..26].copy_from_slice(&offset.to_le_bytes());
+        file[85..87].copy_from_slice(&number.to_le_bytes());
+        header.extend(file);
+    }
+    header
+}
+
 fn compare(exe: &Path) -> io::Result<()> {
     let temp = tempfile::tempdir_in("/tmp")?;
     let db = temp.path().join("db");
@@ -104,11 +214,30 @@ fn compare(exe: &Path) -> io::Result<()> {
         "MaxScanSize {}",
         limited_header.len() + large_header.len() - 1
     );
+    let packed = cabinet_payload(FIRST)?;
+    let member = (FIRST.len() as u64, (packed.len() - 4) as u64, 4, 2);
+    let absent = (1, 1, 4, 99);
+    let outside = (1, 1, u64::MAX, 2);
+    let broken = (1, 3, 0, 3);
+    let raw_header = cabinet_header(&[absent]);
+    let cabinet_image = |header: &[u8]| {
+        legacy_shield(&[
+            (b"data2.cab", &packed),
+            (b"data3.cab", &[1, 0, 7]),
+            (b"data1.cab", SECOND),
+            (b"data1.hdr", header),
+        ])
+    };
+    let limited_member = cabinet_image(&cabinet_header(&[(1, member.1, 4, 2)]));
+    let actual_size = limited_member.len() + FIRST.len();
+    let exact_member = format!("MaxScanSize {actual_size}");
+    let short_member = format!("MaxScanSize {}\nAlertExceedsMax yes", actual_size - 1);
     let mut hashes = String::new();
     for (name, data) in [
         ("First", FIRST),
         ("Second", SECOND),
         ("Header", HEADER),
+        ("CabinetHeader", raw_header.as_slice()),
         ("Outer", &with_hash),
         ("Pe", &ordinary_pe),
         ("LargeHeader", &large_header),
@@ -164,6 +293,46 @@ fn compare(exe: &Path) -> io::Result<()> {
         ("InstallShield", shield.clone(), "First"),
         ("legacy InstallShield", legacy.clone(), "First"),
         (
+            "legacy split cabinet",
+            cabinet_image(&cabinet_header(&[member])),
+            "First",
+        ),
+        (
+            "declared short member",
+            cabinet_image(&cabinet_header(&[(1, member.1, 4, 2)])),
+            "First",
+        ),
+        (
+            "declared oversized member",
+            cabinet_image(&cabinet_header(&[(u64::MAX, member.1, 4, 2)])),
+            "First",
+        ),
+        (
+            "missing cabinet before member",
+            cabinet_image(&cabinet_header(&[absent, member])),
+            "First",
+        ),
+        (
+            "out-of-range member before detection",
+            cabinet_image(&cabinet_header(&[outside, member])),
+            "First",
+        ),
+        (
+            "invalid deflate before member",
+            cabinet_image(&cabinet_header(&[broken, member])),
+            "First",
+        ),
+        (
+            "raw header before raw cabinet",
+            cabinet_image(&raw_header),
+            "CabinetHeader",
+        ),
+        (
+            "raw cabinet after bad deflate",
+            cabinet_image(&cabinet_header(&[broken])),
+            "Second",
+        ),
+        (
             "one-section legacy carrier",
             pe_overlay(&legacy[1536..]),
             "",
@@ -184,6 +353,20 @@ fn compare(exe: &Path) -> io::Result<()> {
             "ShieldParent",
         ),
     ];
+    let mut truncated = cabinet_header(&[member, absent]);
+    truncated.truncate(truncated.len() - 60);
+    cases.push((
+        "member before truncated directory",
+        cabinet_image(&truncated),
+        "First",
+    ));
+    let mut truncated = cabinet_header(&[absent]);
+    truncated.truncate(truncated.len() - 60);
+    cases.push((
+        "raw cabinet after truncated directory",
+        cabinet_image(&truncated),
+        "Second",
+    ));
     let resources = [
         (
             "zlib blocks",
@@ -229,6 +412,11 @@ fn compare(exe: &Path) -> io::Result<()> {
         .chain([
             ("later InstallShield file", shield.clone(), "Second"),
             ("later legacy file", legacy.clone(), "Second"),
+            (
+                "complete directory omits raw cabinets",
+                cabinet_image(&cabinet_header(&[member])),
+                "",
+            ),
         ])
         .collect();
     let mut groups = vec![
@@ -238,6 +426,22 @@ fn compare(exe: &Path) -> io::Result<()> {
             vec![("exact header budget", limited_header.clone(), "LargeHeader")],
         ),
         (&short, vec![("short header budget", limited_header, "")]),
+        (
+            &exact_member,
+            vec![(
+                "exact inflated cabinet budget",
+                limited_member.clone(),
+                "First",
+            )],
+        ),
+        (
+            &short_member,
+            vec![(
+                "short inflated cabinet budget",
+                limited_member,
+                "Heuristics.Limits.Exceeded.MaxScanSize",
+            )],
+        ),
         (
             "ScanArchive no",
             vec![
@@ -318,6 +522,8 @@ fn compare(exe: &Path) -> io::Result<()> {
                 "stream: Incomplete scan: unsupported detection coverage. ERROR\0".to_owned()
             } else if expected.is_empty() {
                 "stream: OK\0".to_owned()
+            } else if expected.starts_with("Heuristics.") {
+                format!("stream: {expected} FOUND\0")
             } else {
                 format!("stream: Installer.{expected}.UNOFFICIAL FOUND\0")
             };

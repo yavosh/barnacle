@@ -2352,6 +2352,27 @@ pub fn heap_search() -> String {
     )
 }
 
+pub fn no_pe_entry() -> String {
+    let mut globals = name_globals(0x8003, 4, 70);
+    global_pointer(&mut globals, 67, 0x8003, 4);
+    image(
+        "0;*:72656365697074",
+        &[callable(&[32, 65, 32]), array(NAME.len() + 1, 8)],
+        &[(SET_NAME, 69, "setvirusname")],
+        globals,
+        &[32, 1, 32],
+        &[
+            vec![
+                op(32, 0, 39, &[pointer(3)]),
+                op(1, 1, 21, &[number(32), number(0), immediate(0, 4)]),
+                branch(1, 1, 2),
+            ],
+            vec![report(2), ret()],
+            vec![ret()],
+        ],
+    )
+}
+
 pub fn pe_metadata(target: u8) -> String {
     let mut globals = name_globals(0x8003, 5, 75);
     global_pointer(&mut globals, 66, 0x8003, 8);

@@ -10,7 +10,7 @@ mod ole_mso;
 #[path = "../../../tests/common/ole_package.rs"]
 mod ole_package;
 #[path = "../../../tests/common/pe.rs"]
-mod pe;
+pub(super) mod pe;
 #[path = "../../../tests/common/pe_import.rs"]
 mod pe_import;
 #[path = "../../../examples/compat_oracle/daemon.rs"]

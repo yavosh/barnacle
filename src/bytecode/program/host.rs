@@ -292,6 +292,12 @@ impl Operation {
                     }
                 }
             }
+            // Logical bytecode can read the zero entry field on maps without a DOS header.
+            Self::PeField(PeField::RawEntry)
+                if !matches!(scan.input.get(..2), Some(b"MZ" | b"ZM")) =>
+            {
+                0
+            }
             Self::PeField(field) => {
                 let pe = scan
                     .pe

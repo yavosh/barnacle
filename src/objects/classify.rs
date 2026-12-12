@@ -420,6 +420,11 @@ impl FileType {
     ) -> io::Result<Handling> {
         match self.parser {
             Parser::Pe if options.scan_pe => {
+                // Raw type recognition can identify a PE inside an envelope. Stock
+                // skips PE-specific processing when this map lacks a DOS header.
+                if !bytes.starts_with(b"MZ") && !bytes.starts_with(b"ZM") {
+                    return Ok(Handling::Unrecognized);
+                }
                 if !self.context.is_valid_pe() {
                     return Ok(Handling::Incomplete);
                 }
@@ -479,7 +484,7 @@ impl FileType {
                         return Ok(Handling::Stopped);
                     }
                 }
-                match super::upx::extract(bytes, sink)? {
+                match super::packers::extract(bytes, sink)? {
                     Handling::Unrecognized if sink.run_pe_unpackers(bytes)? => {
                         Ok(Handling::Stopped)
                     }

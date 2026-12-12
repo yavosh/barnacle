@@ -1,4 +1,5 @@
 use super::{ChildSink, Handling, decoded};
+use crate::objects::{Stage, StageOutcome};
 use lzxd::{Lzxd, WindowSize};
 use std::io::{self, Read};
 
@@ -238,6 +239,26 @@ impl Read for Frames<'_> {
     }
 }
 
+fn scan_member(
+    mut reader: impl Read,
+    size: usize,
+    name: Option<&[u8]>,
+    sink: &mut dyn ChildSink,
+) -> io::Result<Handling> {
+    if size > 5 {
+        return decoded(reader, name, false, sink);
+    }
+    if sink.can_enter_child() && !sink.skip_declared_size(size as u64) {
+        let mut bytes = [0; 5];
+        if reader.read_exact(&mut bytes[..size]).is_err() {
+            sink.record_handler_omission();
+            return Ok(Handling::Incomplete);
+        }
+        sink.record_native_stage(Stage::ChmMemberMinimumSize, StageOutcome::Unrecognized);
+    }
+    Ok(Handling::Complete)
+}
+
 pub(super) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     let Some(dir) = Directory::new(bytes) else {
         return Ok(Handling::Incomplete);
@@ -274,23 +295,31 @@ pub(super) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Hand
     let mut result = Handling::Complete;
     dir.entries(|entry| {
         sink.check()?;
-        if entry.name.starts_with(b"::") || entry.len == 0 {
+        if entry.name.starts_with(b"::") {
+            return Ok(false);
+        }
+        if entry.len == 0 {
+            sink.record_native_stage(Stage::ChmMemberMinimumSize, StageOutcome::Unrecognized);
             return Ok(false);
         }
         let name = entry.name.split(|&b| b == 0).next();
         let len = (entry.len as u64)
             .min(sink.remaining())
             .min(u64::from(u32::MAX));
+        if len < entry.len as u64 {
+            sink.record_handler_omission();
+        }
         let scanned = if entry.section == 0 {
             let Some(data) = dir
                 .data
                 .get(entry.start..)
                 .and_then(|b| b.get(..len as usize))
             else {
+                sink.record_handler_omission();
                 result = Handling::Incomplete;
                 return Ok(false);
             };
-            decoded(data, name, false, sink)?
+            scan_member(data, entry.len, name, sink)?
         } else if let Some(frames) = &mut frames {
             if entry
                 .start
@@ -298,13 +327,17 @@ pub(super) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Hand
                 .is_none_or(|n| n > frames.decoded_len)
                 || !frames.seek(entry.start, sink)?
             {
+                sink.record_handler_omission();
                 result = Handling::Incomplete;
                 return Ok(false);
             }
-            decoded(frames.take(len), name, false, sink)?
+            scan_member(frames.take(len), entry.len, name, sink)?
         } else {
             Handling::Incomplete
         };
+        if scanned == Handling::Incomplete {
+            sink.record_handler_omission();
+        }
         if scanned != Handling::Complete {
             result = scanned;
         }

@@ -1,6 +1,9 @@
+mod cabinet;
+
 use super::{ChildSink, Copied, Handling, ISHIELD_MAGIC, Snapshot, copy, is_ishield, le32};
-use flate2::bufread::ZlibDecoder;
-use std::io::{self, BufReader, Read};
+use crate::objects::{Stage, StageOutcome};
+use flate2::{Decompress, FlushDecompress, Status};
+use std::io::{self, BufRead, BufReader, Read, Write};
 
 struct Resource<'a> {
     bytes: &'a [u8],
@@ -20,6 +23,40 @@ impl Read for Resource<'_> {
         }
         self.bytes = rest;
         Ok(size)
+    }
+}
+
+fn decode_member(
+    resource: Resource<'_>,
+    output: &mut Snapshot,
+    sink: &mut dyn ChildSink,
+) -> io::Result<Copied> {
+    let mut input = BufReader::new(resource);
+    let mut decoder = Decompress::new(true);
+    let limit = sink.remaining();
+    let mut block = [0; 8192];
+    loop {
+        sink.check()?;
+        let before = decoder.total_in();
+        let size = decoder.total_out();
+        let available = (limit - size).saturating_add(1).min(block.len() as u64) as usize;
+        let status = decoder.decompress(
+            input.fill_buf()?,
+            &mut block[..available],
+            FlushDecompress::None,
+        );
+        let consumed = (decoder.total_in() - before) as usize;
+        input.consume(consumed);
+        let written = (decoder.total_out() - size) as usize;
+        if decoder.total_out() > limit {
+            return Ok(Copied::Limit);
+        }
+        output.write_all(&block[..written])?;
+        match status {
+            Ok(Status::StreamEnd) => return Ok(Copied::Complete(decoder.total_out())),
+            Ok(_) if consumed != 0 || written != 0 => {}
+            _ => return Ok(Copied::Invalid),
+        }
     }
 }
 
@@ -58,10 +95,17 @@ pub(super) fn extract(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Hand
             name,
             index: 0,
         };
-        let mut reader = ZlibDecoder::new(BufReader::new(input));
         let mut decoded = Snapshot::new(sink.temporary_directory());
         let limit = sink.remaining();
-        match copy(&mut reader, &mut decoded, limit, sink)? {
+        match decode_member(input, &mut decoded, sink)? {
+            Copied::Complete(0..=5) => {
+                if sink.can_enter_child() {
+                    sink.record_native_stage(
+                        Stage::InstallShieldMemberMinimumSize,
+                        StageOutcome::Unrecognized,
+                    );
+                }
+            }
             Copied::Complete(_) => {
                 if decoded.with_bytes(|bytes| sink.child_bytes(bytes, Some(name)))? {
                     return Ok(Handling::Stopped);
@@ -86,7 +130,7 @@ fn text_field<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(value)
 }
 
-fn record(bytes: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+fn record(bytes: &[u8]) -> Option<(&[u8], &[u8], usize)> {
     let mut tail = bytes;
     let name = text_field(&mut tail)?;
     text_field(&mut tail)?;
@@ -99,8 +143,7 @@ fn record(bytes: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     if name.is_empty() || length >= tail.len() {
         return None;
     }
-    let (data, next) = tail.split_at(length);
-    Some((name, data, next))
+    Some((name, tail, length))
 }
 
 fn cabinet_number(name: &[u8]) -> Option<u16> {
@@ -123,17 +166,19 @@ pub(in crate::objects) fn legacy(
 ) -> io::Result<Handling> {
     let mut header = None;
     let mut cabinets = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut numbers = std::collections::HashMap::new();
     let mut found = false;
-    while let Some((name, data, next)) = record(bytes) {
+    while let Some((name, payload, length)) = record(bytes) {
+        let (data, next) = payload.split_at(length);
         sink.check()?;
         found = true;
         bytes = next;
         if name.eq_ignore_ascii_case(b"data1.hdr") && header.is_none() {
-            header = Some(data);
+            header = Some((data, payload));
         } else if let Some(number) = cabinet_number(name)
-            && seen.insert(number)
+            && let std::collections::hash_map::Entry::Vacant(slot) = numbers.entry(number)
         {
+            slot.insert(cabinets.len());
             cabinets.push(data);
         } else if sink.child_bytes(data, None)? {
             return Ok(Handling::Stopped);
@@ -142,13 +187,16 @@ pub(in crate::objects) fn legacy(
     if !found {
         return Ok(Handling::Unrecognized);
     }
-    if header.is_some_and(|h| h.starts_with(b"ISc(")) && !cabinets.is_empty() {
-        // Members described by this separate InstallShield cabinet directory
-        // precede any raw cabinet scan.
-        return Ok(Handling::Incomplete);
+    if let Some((_, map)) = header.filter(|(data, _)| data.starts_with(b"ISc("))
+        && !cabinets.is_empty()
+    {
+        let status = cabinet::scan(map, &cabinets, &numbers, sink)?;
+        if status != Handling::Unrecognized {
+            return Ok(status);
+        }
     }
-    for data in header.into_iter().chain(cabinets) {
-        if sink.child_bytes(data, None)? {
+    for data in header.map(|(data, _)| data).into_iter().chain(cabinets) {
+        if !data.is_empty() && sink.child_bytes(data, None)? {
             return Ok(Handling::Stopped);
         }
     }

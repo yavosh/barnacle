@@ -47,9 +47,27 @@ fn observed_receipt_for(
     bytes: &[u8],
     matcher_result: Verdict,
 ) -> io::Result<TraversalResult> {
-    objects::scan_with_file_magic_result(
+    observe_map(
+        scratch_root,
         bytes,
         &Options::default(),
+        |_| match &matcher_result {
+            Verdict::Found(name) => Verdict::Found(name.clone()),
+            Verdict::Incomplete => Verdict::Incomplete,
+            _ => Verdict::Miss,
+        },
+    )
+}
+
+fn observe_map(
+    scratch_root: &Path,
+    bytes: &[u8],
+    options: &Options,
+    mut visit: impl FnMut(&[u8]) -> Verdict,
+) -> io::Result<TraversalResult> {
+    objects::scan_with_file_magic_result(
+        bytes,
+        options,
         scratch_root,
         ScanRules {
             early_raw: false,
@@ -64,13 +82,7 @@ fn observed_receipt_for(
             root_hashes: None,
         },
         None,
-        |_, _| {
-            Ok(match &matcher_result {
-                Verdict::Found(name) => Verdict::Found(name.clone()),
-                Verdict::Incomplete => Verdict::Incomplete,
-                _ => Verdict::Miss,
-            })
-        },
+        |obj, _| Ok(visit(obj.bytes)),
         || Ok(()),
     )
 }
@@ -536,5 +548,95 @@ fn archive_only_layout_requires_all_three_roles() -> io::Result<()> {
     let inputs = super::super::sources(&config)?;
     assert_eq!(inputs.len(), 3);
     assert!(!archive_inputs_only(&config, &inputs, 3));
+    Ok(())
+}
+
+#[test]
+fn tiny_html_projection_is_accounted_before_the_attachment() -> io::Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let result = observed_receipt_for(
+        scratch.path(),
+        b"<html><img src=\"data:text/plain;base64,YXR0YWNobWVudA==\"></html>",
+        Verdict::Miss,
+    )?;
+    assert!(!result.skipped_object);
+    assert_eq!(
+        result.stage_evidence.count(
+            StageScope::Object("CL_TYPE_HTML"),
+            Stage::HtmlProjectionMinimumSize,
+            StageOutcome::Unrecognized
+        ),
+        1
+    );
+    assert!(result.encountered_types.contains(&"CL_TYPE_MAIL"));
+    Ok(())
+}
+
+use super::super::tests::pe;
+
+fn tar_gzip(members: &[&[u8]]) -> io::Result<Vec<u8>> {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut tar = tar::Builder::new(encoder);
+    for member in members {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(member.len() as u64);
+        header.set_mode(0o600);
+        tar.append_data(&mut header, "member", *member)?;
+    }
+    tar.into_inner()?.finish()
+}
+
+#[test]
+fn only_the_verified_tar_sibling_finding_can_survive_a_recursion_denial() -> io::Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let leaf = pe::benign_pe();
+    let mut nested = tar_gzip(&[&leaf])?;
+    for _ in 0..6 {
+        nested = tar_gzip(&[&nested])?;
+    }
+    let deep = tar_gzip(&[&nested])?;
+    let scan = |members: &[&[u8]], options: &Options| {
+        observe_map(scratch.path(), &tar_gzip(members)?, options, |bytes| {
+            if bytes == leaf {
+                Verdict::Found("Inner".into())
+            } else {
+                Verdict::Miss
+            }
+        })
+    };
+    let config = Config {
+        disable_cache: true,
+        stream_max_length: 25 << 20,
+        ..Config::default()
+    };
+    let mut identity = modeled_identity(scratch.path());
+    identity.requested = RequestedProfile::capture(&config, PuaPolicy::Disabled);
+    identity.archive_provenance = vec![
+        "daily.cvd version=28187 flevel=90 sha256=423f7774182bfbc82b50c7796c68a93f8b1817ef7ebbc88d7def444bc2c8f35b".into(),
+        "main.cvd version=63 flevel=90 sha256=0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365".into(),
+        "bytecode.cvd version=339 flevel=90 sha256=6d4aa01f219e988060fc419f495d07f27e0cdf1a2cccc065971da922c76f7ffb".into(),
+    ];
+    let options = Options::default();
+    let positive = scan(&[&deep, &nested], &options)?;
+    assert_eq!(positive.verdict, Verdict::Found("Inner".into()));
+    assert!(positive.limit_reached);
+    assert!(permits_tar_sibling(Some(&identity), &positive));
+    for rejected in [
+        scan(&[&deep], &options)?,
+        scan(&[&deep, &deep, &nested], &options)?,
+        scan(&[&deep, b"tiny", &nested], &options)?,
+        scan(&[&nested, &deep], &options)?,
+    ] {
+        assert!(!permits_tar_sibling(Some(&identity), &rejected));
+    }
+    assert!(!permits_tar_sibling(None, &positive));
+    identity.requested.objects.alert_exceeds_max = true;
+    assert!(!permits_tar_sibling(Some(&identity), &positive));
+    identity.requested.objects.alert_exceeds_max = false;
+    identity.requested.disable_cache = false;
+    assert!(!permits_tar_sibling(Some(&identity), &positive));
+    identity.requested.disable_cache = true;
+    identity.archive_provenance[0].push('x');
+    assert!(!permits_tar_sibling(Some(&identity), &positive));
     Ok(())
 }

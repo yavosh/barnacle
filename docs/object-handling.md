@@ -258,7 +258,8 @@ Load `f1115e67ad8ce1425b5e945896ce4316:14458880:Workspace.Reference` as the only
 The packed fixture SHA-256 was `297ef42f6d4249288d1cab6f9f0a772a12eb8b95ea8841dae9de4749eb25edad`. [Raw measurements](benchmarks/object-upx-inventory.csv)
 
 Stock also runs FSG, MEW, Upack, Petite, PESpin, yC, WWPack, ASPack, and NsPack unpackers after its PE heuristics and bytecode hooks.
-Those stages belong to [#26](https://github.com/yavosh/barnacle/issues/26). Unqualified UPX releases belong to [#24](https://github.com/yavosh/barnacle/issues/24). A packed executable without an earlier match returns incomplete coverage, never a clean result.
+Barnacle reproduces the unpacked children for seven Debian packer fixtures. [Debian comparisons](compatibility/test-corpora.md#debian-corpus-parity)
+Broader packer coverage belongs to [#26](https://github.com/yavosh/barnacle/issues/26). Unqualified UPX releases belong to [#24](https://github.com/yavosh/barnacle/issues/24). A packed executable without an earlier match returns incomplete coverage, never a clean result.
 The UPX code follows the NRV bit-stream format and stock's observed output, not ClamAV source.
 The rebuilt image keeps stock's fixed DOS header and stub, so unpacked-child hashes match stock. The licensing decision in [#17](https://github.com/yavosh/barnacle/issues/17) keeps these bytes. [Reference PE pipeline](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pe.c)
 

@@ -27,6 +27,25 @@ pub fn zip_with_method(
     for &(name, bytes) in entries {
         let compressed = match method {
             0 => bytes.to_vec(),
+            6 => {
+                // Two uniform six-bit trees, followed by uncoded literals.
+                let mut out = [3, 0xf5, 0xf5, 0xf5, 0xf5].repeat(2);
+                let mut bits = 0u16;
+                let mut count = 0;
+                for &byte in bytes {
+                    bits |= ((u16::from(byte) << 1) | 1) << count;
+                    count += 9;
+                    while count >= 8 {
+                        out.push(bits as u8);
+                        bits >>= 8;
+                        count -= 8;
+                    }
+                }
+                if count != 0 {
+                    out.push(bits as u8);
+                }
+                out
+            }
             8 | 9 => {
                 // Uncompressed DEFLATE blocks also represent valid Deflate64 data.
                 let level = if method == 9 {

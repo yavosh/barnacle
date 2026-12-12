@@ -29,6 +29,7 @@ mod macho;
 mod office;
 mod ole;
 mod onenote;
+mod packers;
 mod partition;
 mod pdf;
 mod pe_imports;
@@ -156,6 +157,8 @@ trait ChildSink {
     fn record_native_stage(&mut self, stage: Stage, outcome: StageOutcome);
     fn record_native_handling(&mut self, stage: Stage, handling: Handling);
     fn recorded_limit(&self) -> Option<Limit>;
+    fn record_gzip_recursion_denial(&mut self);
+    fn gzip_recursion_only(&self) -> bool;
     fn max_partitions(&self) -> usize;
     fn check_partition_intersections(&self) -> bool;
     fn heuristic_alerts(&self) -> bool;
@@ -499,6 +502,7 @@ struct Traversal<'a> {
     skipped_object: bool,
     handler_omission: bool,
     first_limit: Option<(Limit, bool)>,
+    gzip_recursion_only: bool,
     deferred_heuristic: Option<Verdict>,
     last_handler_hash: [u8; 16],
     pdf_hooks: Option<PdfHooks<'a>>,
@@ -700,6 +704,7 @@ pub fn scan_with_file_magic_result(
         skipped_object: false,
         handler_omission: false,
         first_limit: None,
+        gzip_recursion_only: false,
         deferred_heuristic: None,
         last_handler_hash: [0; 16],
         pdf_hooks: rules.pdf_hooks,
@@ -823,6 +828,7 @@ impl Traversal<'_> {
     }
 
     fn record_limit(&mut self, limit: Limit) -> (Limit, bool) {
+        self.gzip_recursion_only = false;
         // Stock considers only the first limit, even if its alert is allowlisted.
         *self.first_limit.get_or_insert((limit, self.allowed))
     }
@@ -2371,6 +2377,24 @@ impl ChildSink for Traversal<'_> {
 
     fn recorded_limit(&self) -> Option<Limit> {
         self.first_limit.map(|(limit, _)| limit)
+    }
+
+    fn record_gzip_recursion_denial(&mut self) {
+        self.record_limit(Limit::MaxRecursion);
+        self.gzip_recursion_only = self.normalized_depth == 0
+            && self.parents.iter().enumerate().all(|(depth, layer)| {
+                layer.file_type
+                    == if depth % 2 == 0 {
+                        "CL_TYPE_GZ"
+                    } else {
+                        "CL_TYPE_POSIX_TAR"
+                    }
+            });
+        self.record_native_stage(Stage::GzipRecursionDenial, StageOutcome::Unrecognized);
+    }
+
+    fn gzip_recursion_only(&self) -> bool {
+        self.gzip_recursion_only && !self.consumed_stop && self.deferred_heuristic.is_none()
     }
 
     fn record_file_limit(&mut self) {

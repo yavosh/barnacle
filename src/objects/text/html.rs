@@ -4,6 +4,7 @@ mod links;
 mod script;
 mod value;
 use super::{ChildSink, Handling, Target};
+use crate::objects::{Stage, StageOutcome};
 use std::io::{self, BufWriter, Seek, Write};
 use tempfile::SpooledTempFile;
 
@@ -97,6 +98,14 @@ impl View {
             // Stock checks the normalized size before file count and recursion.
             if sink.skip_declared_size(self.count) || !sink.can_enter_child() {
                 break;
+            }
+            if self.count <= 5 {
+                sink.check()?;
+                sink.record_native_stage(
+                    Stage::HtmlProjectionMinimumSize,
+                    StageOutcome::Unrecognized,
+                );
+                continue;
             }
             file.rewind()?;
             if sink.child(&mut file, Some(target), Some(name))? {

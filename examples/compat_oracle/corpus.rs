@@ -122,14 +122,15 @@ fn scan(
     let mut results = BTreeMap::new();
     for (name, path) in corpus {
         let frame = daemon::stream_frame(&fs::read(path)?)?;
-        let result = daemon::unix_request(&socket, &frame)
-            .and_then(checked_scan_result)
-            .map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("{daemon_name} INSTREAM {name}: {error}"),
-                )
-            })?;
+        let result =
+            daemon::unix_request_with_timeout(&socket, &frame, std::time::Duration::from_secs(120))
+                .and_then(checked_scan_result)
+                .map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!("{daemon_name} INSTREAM {name}: {error}"),
+                    )
+                })?;
         results.insert(name.clone(), result);
     }
     Ok((version, results))

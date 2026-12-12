@@ -1,5 +1,5 @@
 //! Extract archive members in the pinned scanner's order. Member names are metadata only.
-use super::{ChildSink, Handling};
+use super::{ChildSink, Handling, Limit, Stage, StageOutcome};
 use bzip2::read::BzDecoder;
 use flate2::read::MultiGzDecoder;
 use lzma_rust2::XzReader;
@@ -113,7 +113,7 @@ pub(super) fn extract_as(
         "CL_TYPE_SIS" => sis::extract(bytes, sink),
         "CL_TYPE_MSSZDD" => szdd::extract(bytes, sink),
         // Stock concatenates all gzip members into a single child.
-        "CL_TYPE_GZ" => decoded(MultiGzDecoder::new(bytes), None, true, sink),
+        "CL_TYPE_GZ" => gzip(bytes, sink),
         "CL_TYPE_BZ" => decoded(BzDecoder::new(bytes), None, false, sink),
         "CL_TYPE_XZ" => xz(bytes, sink),
         "CL_TYPE_POSIX_TAR" | "CL_TYPE_OLD_TAR" => {
@@ -124,6 +124,33 @@ pub(super) fn extract_as(
         }
         _ => Ok(Handling::Unrecognized),
     }
+}
+
+fn gzip(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
+    if sink.child_limit() == Some(Limit::MaxRecursion) && sink.recorded_limit().is_none() {
+        // Stock inflates the member before denying its child map. Verify the stream
+        // and its TAR header before using this denial to qualify a later sibling.
+        let mut reader = MultiGzDecoder::new(bytes).take(sink.remaining().saturating_add(1));
+        let mut header = [0; 512];
+        sink.check()?;
+        if reader.read_exact(&mut header).is_ok()
+            && structural_tar(&header) == Some("CL_TYPE_POSIX_TAR")
+        {
+            let mut block = [0; 8192];
+            loop {
+                sink.check()?;
+                match reader.read(&mut block) {
+                    Ok(0) if reader.limit() > 0 => {
+                        sink.record_gzip_recursion_denial();
+                        return Ok(Handling::Complete);
+                    }
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => (),
+                }
+            }
+        }
+    }
+    decoded(MultiGzDecoder::new(bytes), None, true, sink)
 }
 
 fn xz(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
@@ -229,6 +256,9 @@ fn decoded(
         Err(_) if failed && !allow_partial => return Ok(Handling::Incomplete),
         result => result?,
     };
+    if failed && allow_partial {
+        sink.record_handler_omission();
+    }
     if let Some(snapshot) = snapshot
         && sink.visit_snapshot(snapshot, None, name)?
     {
@@ -279,6 +309,7 @@ pub(super) fn structural_tar(bytes: &[u8]) -> Option<&'static str> {
 }
 
 pub(super) fn tar(mut bytes: &[u8], posix: bool, sink: &mut dyn ChildSink) -> io::Result<Handling> {
+    let mut denied_prior_member = false;
     while !bytes.is_empty() {
         sink.check()?;
         let Some((header, rest)) = bytes.split_at_checked(512) else {
@@ -297,9 +328,17 @@ pub(super) fn tar(mut bytes: &[u8], posix: bool, sink: &mut dyn ChildSink) -> io
         match header[156] {
             0 | b'0' | b'7' | b'M' if available != 0 => {
                 let name = header[..100].split(|&b| b == 0).next();
+                let no_prior_limit = sink.recorded_limit().is_none();
+                if available < size {
+                    sink.record_handler_omission();
+                }
                 if sink.child_bytes(&rest[..available], name)? {
+                    if posix && denied_prior_member && sink.gzip_recursion_only() {
+                        sink.record_native_stage(Stage::TarSiblingFinding, StageOutcome::Stopped);
+                    }
                     return Ok(Handling::Stopped);
                 }
+                denied_prior_member |= no_prior_limit && sink.gzip_recursion_only();
             }
             0
             | b'0'

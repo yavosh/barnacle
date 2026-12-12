@@ -958,12 +958,36 @@ fn compare_data_disasm_records(executable: &Path, miss: &str) -> io::Result<()> 
         );
     }
 
+    // The pinned InstallShield scans reach an indirect CALL and an SGDT instruction.
+    add(
+        &[0xff, 0x15, 0x58, 0x21, 0x41, 0x00],
+        17,
+        [0; 2],
+        [mem(2, 54, 54, 0, 0x412158), [0; 10]],
+    );
+    add(&[0x66, 0xff, 0xd2], 17, [1, 0], [reg(10), [0; 10]]);
+    add(
+        &[0x0f, 0x01, 0x45, 0xf8],
+        167,
+        [0; 2],
+        [mem(3, 5, 54, 1, 0xfffffff8), [0; 10]],
+    );
+    add(
+        &[0x67, 0x0f, 0x01, 0x45, 0xf8],
+        167,
+        [0, 1],
+        [mem(3, 15, 54, 1, 0xfffffff8), [0; 10]],
+    );
+
     let mut failure = [0xa5; 64];
     failure[35..].fill(0);
     for instruction in [
         &[0x0f, 0xbc][..],
         &[0x0f, 0xba, 0xe1][..],
         &[0x0f, 0x94, 0x45][..],
+        &[0xff, 0x15, 0x58][..],
+        &[0x0f, 0x01, 0x45][..],
+        &[0x0f, 0x01, 0xc0][..],
     ] {
         let mut receipt = b"receipt".to_vec();
         receipt.extend(u32::MAX.to_le_bytes());
@@ -1204,6 +1228,17 @@ fn compare_memory_and_pe_queries(executable: &Path, miss: &str) -> io::Result<()
     larger_section[208..212].copy_from_slice(&12288u32.to_le_bytes());
     let mut nonzero_entry = image.clone();
     nonzero_entry[168..172].copy_from_slice(&0x1040u32.to_le_bytes());
+    run_program(
+        executable,
+        &scalar::no_pe_entry(),
+        options,
+        &[
+            (b"A receipt without an executable header.", true),
+            (&image, true),
+            (&nonzero_entry, false),
+        ],
+        miss,
+    )?;
     for target in [0, 1] {
         run_program(
             executable,

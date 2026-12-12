@@ -827,10 +827,14 @@ impl Generation {
         }
         let result = verdict?;
         observe(&result);
-        // No official type group qualifies for deferred findings or recorded omissions yet.
+        // A later TAR sibling can establish a synchronous finding after a gzip recursion denial.
         if self.has_archive
             && (result.deferred_finding
-                || result.limit_reached
+                || (result.limit_reached
+                    && !coverage::permits_tar_sibling(
+                        self.qualification_identity.as_ref(),
+                        &result,
+                    ))
                 || result.skipped_object
                 || result.handler_omission
                 || result.verdict == Verdict::Skipped)
