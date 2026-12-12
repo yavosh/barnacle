@@ -10,7 +10,7 @@ mod pdf_page;
 mod scalar;
 
 use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
-use pdf_artwork::{ARTWORK, artwork_page};
+use pdf_artwork::{ARTWORK, BLUE, artwork_page, image_and_attachment};
 use pdf_page::{ORDINARY_PAGE_CONTENT, ORDINARY_PAGE_TEXT, document, flate_page};
 use std::fs;
 use std::io;
@@ -185,13 +185,7 @@ fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
         ),
         ("incremental", &updated, ORDINARY_PAGE_CONTENT, false, false),
         ("preceding page", &attachment, ARTWORK, true, true),
-        (
-            "unverified image",
-            &image,
-            ORDINARY_PAGE_CONTENT,
-            false,
-            true,
-        ),
+        ("passive image", &image, ORDINARY_PAGE_CONTENT, true, true),
         (
             "ordinary",
             open,
@@ -258,6 +252,16 @@ fn scan_pdf(
     hook: Option<String>,
     max_files: usize,
 ) -> io::Result<(barnacle::objects::TraversalResult, Vec<Vec<u8>>)> {
+    scan_pdf_with_limits(file, target, hook, max_files, 0)
+}
+
+fn scan_pdf_with_limits(
+    file: &[u8],
+    target: Option<&[u8]>,
+    hook: Option<String>,
+    max_files: usize,
+    max_scan_size: u64,
+) -> io::Result<(barnacle::objects::TraversalResult, Vec<Vec<u8>>)> {
     use barnacle::bytecode::Program;
     use barnacle::objects::{Options, PdfHooks, ScanRules, Verdict, scan_with_file_magic_result};
     let scratch = tempfile::tempdir()?;
@@ -279,6 +283,7 @@ fn scan_pdf(
         &Options {
             scan_html: false,
             max_files,
+            max_scan_size,
             ..Options::default()
         },
         scratch.path(),
@@ -308,6 +313,140 @@ fn scan_pdf(
         || Ok(()),
     )?;
     Ok((result, visits))
+}
+
+#[test]
+fn pdf_images_follow_physical_order_through_the_winning_stream() -> io::Result<()> {
+    use barnacle::objects::{
+        ReceiptStage::*,
+        ReceiptStep::{Call, Child},
+        Stage,
+        StageOutcome::*,
+        StageScope, Verdict,
+    };
+    let note = ORDINARY_PAGE_TEXT;
+    for filter in [None, Some("FlateDecode"), Some("DCTDecode"), Some("DCT")] {
+        let jpeg = matches!(filter, Some("DCTDecode" | "DCT"));
+        for image_first in [true, false] {
+            let file = image_and_attachment(filter, image_first, note)?;
+            let maps: &[&[u8]] = match (jpeg, image_first) {
+                (true, true) => &[BLUE, note],
+                (true, false) => &[note, BLUE],
+                (false, _) => &[note],
+            };
+            for stop in 0..=maps.len() {
+                let target = maps.get(stop).copied();
+                let (result, visits) = scan_pdf(&file, target, None, 0)?;
+                assert_eq!(visits, &maps[..(stop + 1).min(maps.len())]);
+                let (verdict, outcome) = if target.is_some() {
+                    (Verdict::Found("Local".into()), Stopped)
+                } else {
+                    (Verdict::Miss, Returned)
+                };
+                assert_eq!(result.verdict, verdict);
+                assert!(!result.limit_reached);
+                assert!(result.stage_evidence.receipts_accounted());
+                let scope = StageScope::Object("CL_TYPE_PDF");
+                let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+                let reached = image_first || stop > 0;
+                let skipped = u64::from(reached && !jpeg);
+                assert_eq!(
+                    count(Stage::PdfPrecedence, outcome),
+                    1,
+                    "{filter:?} {image_first} {stop}"
+                );
+                assert_eq!(count(Stage::PdfImage, Returned), u64::from(reached && jpeg));
+                assert_eq!(count(Stage::PdfImage, Unrecognized), skipped);
+                assert_eq!(count(Stage::PdfPhysicalObject, Unrecognized), 3 + skipped);
+                for stage in [Stage::PdfPhysicalObject, Stage::PdfStream] {
+                    assert_eq!(count(stage, Returned), stop as u64);
+                    assert_eq!(count(stage, Stopped), u64::from(target.is_some()));
+                    assert_eq!(count(stage, Incomplete), 0);
+                }
+                let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+                let steps = &order.last().unwrap().steps;
+                let pair = if jpeg {
+                    [Call(PdfImage, Returned), Child(u16::from(!image_first))]
+                } else {
+                    [
+                        Call(PdfImage, Unrecognized),
+                        Call(PdfPhysicalObject, Unrecognized),
+                    ]
+                };
+                assert_eq!(steps.windows(2).any(|s| s == pair), reached);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pdf_image_admission_requires_file_and_byte_budget() -> io::Result<()> {
+    use barnacle::objects::{Stage, StageOutcome::*, StageScope, Verdict};
+    let note = ORDINARY_PAGE_TEXT;
+    let file = image_and_attachment(Some("DCTDecode"), false, note)?;
+    let bytes = (file.len() + note.len() + BLUE.len()) as u64;
+    let (result, visits) = scan_pdf_with_limits(&file, Some(BLUE), None, 3, bytes)?;
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    assert!(!result.limit_reached);
+    assert_eq!(result.verdict, Verdict::Found("Local".into()));
+    assert_eq!(visits, [note, BLUE]);
+    assert_eq!(
+        result
+            .stage_evidence
+            .count(scope, Stage::PdfPrecedence, Stopped),
+        1
+    );
+    for (files, size) in [(2, 0), (0, bytes - 1)] {
+        let (result, visits) = scan_pdf_with_limits(&file, Some(BLUE), None, files, size)?;
+        assert!(result.limit_reached);
+        assert_eq!(result.verdict, Verdict::Miss);
+        assert_eq!(visits, [note]);
+        let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+        assert_eq!(count(Stage::PdfStream, Incomplete), 1);
+        assert_eq!(count(Stage::PdfPhysicalObject, Incomplete), 1);
+        assert_eq!(count(Stage::PdfImage, Returned), 0);
+        assert_eq!(count(Stage::PdfPrecedence, Returned), 0);
+        assert_eq!(count(Stage::PdfPrecedence, Stopped), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn pdf_images_require_exact_lengths_and_unique_dictionary_fields() -> io::Result<()> {
+    use barnacle::objects::{Stage, StageOutcome::*, StageScope, Verdict};
+    let note = ORDINARY_PAGE_TEXT;
+    let file = image_and_attachment(Some("DCTDecode"), false, note)?;
+    for (field, replacement) in [
+        ("/Length 224", "/Length 223"),
+        ("/Length 224", "/Length 225"),
+        ("/Height 16", "/Width  16"),
+        ("/Width 16", "/Width 00"),
+    ] {
+        let mut changed = file.clone();
+        let at = changed
+            .windows(field.len())
+            .position(|w| w == field.as_bytes())
+            .unwrap();
+        changed[at..at + field.len()].copy_from_slice(replacement.as_bytes());
+        for target in [Some(note), None] {
+            let (result, visits) = scan_pdf(&changed, target, None, 0)?;
+            if target.is_some() {
+                assert_eq!(visits, [note]);
+                assert_eq!(result.verdict, Verdict::Found("Local".into()));
+            } else {
+                assert_eq!(result.verdict, Verdict::Miss);
+            }
+            let scope = StageScope::Object("CL_TYPE_PDF");
+            let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+            assert_eq!(count(Stage::PdfCrossReference, Returned), 1);
+            assert_eq!(count(Stage::PdfImage, Returned), 0);
+            assert_eq!(count(Stage::PdfImage, Unrecognized), 0);
+            assert_eq!(count(Stage::PdfPrecedence, Returned), 0);
+            assert_eq!(count(Stage::PdfPrecedence, Stopped), 0);
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -416,18 +555,44 @@ fn stale_page_offsets_require_independent_physical_order() -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn unrelated_offset_requires_known_flags_even_when_the_hook_continues() -> io::Result<()> {
-    use barnacle::objects::{Stage, StageOutcome::*, StageScope, Verdict};
+fn continuing_hook_until_end() -> String {
     // The stream stops before END, so this hook never queries the flag word.
-    let hook = scalar::pdf_hook(scalar::PdfProbe {
+    scalar::pdf_hook(scalar::PdfProbe {
         phase: barnacle::bytecode::PdfPhase::End as u64,
         flags: 0,
         first_offset: None,
         first_size: 0,
         first_byte: b'%',
         stop_pdf: true,
-    });
+    })
+}
+
+#[test]
+fn pdf_image_requires_known_resource_name_with_continuing_hook() -> io::Result<()> {
+    use barnacle::objects::{Stage, StageOutcome::*, StageScope, Verdict};
+    let image = image_and_attachment(Some("DCTDecode"), true, ORDINARY_PAGE_TEXT)?;
+    let mut renamed = image.clone();
+    let at = renamed.windows(5).position(|w| w == b"/Tile").unwrap();
+    renamed[at..at + 5].copy_from_slice(b"/Logo");
+    for (file, proved) in [(&image, 1), (&renamed, 0)] {
+        let (result, visits) = scan_pdf(file, Some(BLUE), Some(continuing_hook_until_end()), 0)?;
+        assert_eq!(visits, [BLUE]);
+        assert_eq!(result.verdict, Verdict::Found("Local".into()));
+        let scope = StageScope::Object("CL_TYPE_PDF");
+        let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+        assert_eq!(count(Stage::PdfCrossReference, Returned), 1);
+        assert_eq!(count(Stage::PdfHookParsed, Returned), 1);
+        assert_eq!(count(Stage::PdfStream, Stopped), 1);
+        assert_eq!(count(Stage::PdfImage, Returned), proved);
+        assert_eq!(count(Stage::PdfPrecedence, Stopped), proved);
+    }
+    Ok(())
+}
+
+#[test]
+fn unrelated_offset_requires_known_flags_even_when_the_hook_continues() -> io::Result<()> {
+    use barnacle::objects::{Stage, StageOutcome::*, StageScope, Verdict};
+    let hook = continuing_hook_until_end();
     let mut page = flate_page(ORDINARY_PAGE_CONTENT)?;
     let row = page.windows(10).position(|w| w == b"0000000015").unwrap();
     page[row..row + 10].fill(b'0');

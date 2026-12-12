@@ -101,6 +101,7 @@ fn disposition(stage: ReceiptStage) -> StageDisposition {
         | PdfPackedDirectory
         | PdfPackedContents
         | PdfPackedMembers
+        | PdfImage
         | PdfPhysicalObject
         | PdfSecurity
         | PdfStream

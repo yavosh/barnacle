@@ -82,7 +82,19 @@ Otherwise, each offset must identify its object header or the whitespace immedia
 In that case, the declared table position must still fall within the table header or first subsection header.
 Missing table pointers and unresolved references block the proof.
 The proof bounds the input and each decoded stream to 64 KiB.
-Image and incremental paths remain unqualified. No cross-reference exception applies to a clean verdict.
+Incremental updates remain unqualified. No cross-reference exception applies to an image or a clean verdict.
+
+For images, the gate requires an unencrypted classic PDF with an exact table and a complete physical inventory.
+Each image needs a direct length, positive dimensions and an eight-bit RGB or grayscale color space.
+The declared raster must fit in 64 KiB. The gate rejects images used as page contents.
+It checks the stored raster size. It does not validate decoded pixels.
+The signed controls use the resource name `/Tile`. An unknown name such as `/Logo` leaves hook flags unresolved.
+The gate then withholds the finding. For DCT images, each stream child must have the JPEG classification.
+[Stock selects image objects](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1484-L1494) before decoding streams.
+Stored and Flate images produce an exclusion. A single direct `DCT` or `DCTDecode` filter requires a JPEG child visit.
+[Stock counts matching filter names](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L2469-L2482).
+Three [table entries](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1925-L1930) share the DCT flag.
+This sets `MANY_FILTERS`, so a completed DCT document requires a successful end hook on both signed profiles.
 
 The [standard security handler](../src/objects/pdf/security.rs) supplies access evidence for openable, classic AES PDFs.
 The gate requires a direct Standard dictionary, an exact cross-reference table and complete evidence for each stream.
@@ -466,6 +478,7 @@ The ledger also observes these native document calls.
 | `PdfPackedDirectory` | An inspected carrier needs the declared member count, nonempty bodies, and a consumed numeric index. Its IDs must be distinct from all discovered physical objects and previously inspected packed members. A verified spaced carrier records `Unrecognized`. Other uninspected carriers record `Incomplete` on normal return. |
 | `PdfPackedContents` | Before each verified compact AES stream, `Returned` requires page text after the dump. `Unrecognized` excludes a text visit. |
 | `PdfPackedMembers` | The deferred member pass records its outcome or the verified exclusion for a spaced carrier. A denied member or page-text view records `Incomplete`, even if the pass can continue. |
+| `PdfImage` | `Unrecognized` pairs with a physical exclusion. `Returned` requires a stream child in physical order. |
 | `PdfPhysicalObject` | Each accounted physical object records its dump or exclusion outcome on the enclosing PDF. A denied selected view, unresolved exclusion, or inventory discrepancy records `Incomplete`. |
 | `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |
 | `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. A verified zero flag word records the end hook as `Unrecognized`. |
@@ -570,7 +583,7 @@ cargo test --release --locked --test coverage_gate_pdf_text \
   verified_archive_pdf_xref_shapes_preserve_scan_order -- --ignored --nocapture
 ```
 
-Stock applies dump flags per object and skips non-DCT images unless bytecode forces a dump. [Stock dump selection](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1379-L1395)
+Stock applies dump flags per object and skips non-DCT images unless bytecode forces a dump. [Stock dump selection](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1484-L1494)
 Barnacle reconciles parser discoveries with retained objects and ordinary no-dump objects.
 It also accounts for passive destinations promoted into the scan list.
 When PDF hooks apply, dump exclusions with unresolved override behavior remain incomplete.
@@ -579,8 +592,8 @@ The local controls compare object counts, a passive destination, and separate fi
 A valid incremental font update also repeats a physical object identity. The earlier revision returned inventory evidence for this file. The revised receipt marks the inventory incomplete.
 The paired controls use the same inert bytes as an image and as an attachment, with bytecode disabled.
 They also check the earlier page-stream finding and the attachment's exact file-count boundary.
-All 10 comparisons produced the expected replies, with six exact findings and four incomplete replies.
-The signed receipt test checks how enabling bytecode changes the image exclusion on both feeds.
+Stock reported six attachment or page findings, two file limits and two misses. Barnacle returned incomplete for all 10 modified-database scans.
+The signed receipt test checks the same Flate image exclusion with bytecode enabled and disabled on both feeds.
 
 ```sh
 cargo test --locked --test coverage_gate_pdf_text pdf_physical_receipts_account_for_inventory_and_admission

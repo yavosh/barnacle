@@ -11,6 +11,7 @@ mod packed_aes;
 #[path = "../../../../tests/common/pdf_streams.rs"]
 mod pdf_streams;
 
+mod images;
 mod small_members;
 mod workbook;
 

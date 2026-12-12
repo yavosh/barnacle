@@ -71,20 +71,19 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                 let [Call(Classification, Returned), calls @ ..] = steps else {
                     return false;
                 };
+                let classified = |id: u16| {
+                    let frame = order[..index].get(usize::from(id))?;
+                    let child = &patterns[usize::from(frame.pattern_index)].pattern;
+                    (child.kind == ReceiptKind::Classified).then_some(child.initial_type)
+                };
+                let is_jpeg = |id| classified(id) == Some("CL_TYPE_JPEG");
                 match kind {
                     "CL_TYPE_MSOLE2" => {
                         if terminal == Stopped && stopping_child.is_none() {
                             return false;
                         }
-                        let classified = |id: u16| {
-                            let frame = order[..index].get(usize::from(id))?;
-                            let child = &patterns[usize::from(frame.pattern_index)].pattern;
-                            (child.kind == ReceiptKind::Classified).then_some(child.initial_type)
-                        };
                         if let Some(report) = workbook_report.take() {
-                            drawing(calls, terminal, report, |id| {
-                                classified(id) == Some("CL_TYPE_JPEG")
-                            })
+                            drawing(calls, terminal, report, is_jpeg)
                         } else {
                             let raw_walk = calls.contains(&Call(OleTemporaryPass, Returned))
                                 || calls.contains(&Call(OleTemporaryPass, Stopped))
@@ -101,7 +100,8 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                         }
                     }
                     "CL_TYPE_PDF" => {
-                        (terminal == Returned || stopping_child.is_some()) && pdf(calls, terminal)
+                        (terminal == Returned || stopping_child.is_some())
+                            && pdf(calls, terminal, is_jpeg)
                     }
                     "CL_TYPE_OOXML_WORD" | "CL_TYPE_OOXML_XL" | "CL_TYPE_OOXML_PPT"
                     | "CL_TYPE_ZIP" => zip(
@@ -699,7 +699,7 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     }
 }
 
-fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
+fn pdf(steps: &[ReceiptStep], terminal: StageOutcome, is_jpeg: impl Fn(u16) -> bool) -> bool {
     if !ordered_children(steps) {
         return false;
     }
@@ -744,7 +744,12 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         (Incomplete, [Call(PdfPhysicalOrder, Returned), rest @ ..]) if !encrypted => rest,
         _ => return false,
     };
-    let mut objects = match (terminal, encrypted, body) {
+    let classic = !encrypted
+        && *xref == Returned
+        && !matches!(body.first(), Some(Call(PdfPackedDirectory, _)));
+    // Stock counts the DCT filter names separately, so a DCT image requires END.
+    let needs_end = encrypted || body.contains(&Call(PdfImage, Returned));
+    let mut objects = match (terminal, needs_end, body) {
         (Returned, false, [objects @ .., Call(PdfHookEnd, Unrecognized)]) => objects,
         (Returned, true, [objects @ .., Call(PdfHookEnd, Returned)]) => objects,
         (Stopped, _, objects) => objects,
@@ -772,9 +777,33 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         }
     }
     loop {
-        let [Child(_), Call(PdfStream, outcome), rest @ ..] = objects else {
+        if let [
+            Call(PdfImage, Unrecognized),
+            Call(PdfPhysicalObject, Unrecognized),
+            next @ ..,
+        ] = objects
+        {
+            if !classic || next.is_empty() {
+                return classic && terminal == Returned;
+            }
+            objects = next;
+            continue;
+        }
+        let image = if let [Call(PdfImage, Returned), next @ ..] = objects {
+            if !classic {
+                return false;
+            }
+            objects = next;
+            true
+        } else {
+            false
+        };
+        let [Child(id), Call(PdfStream, outcome), rest @ ..] = objects else {
             return false;
         };
+        if image && !is_jpeg(*id) {
+            return false;
+        }
         let stopped = |tail: &[ReceiptStep]| {
             terminal == Stopped && matches!(tail, [Call(PdfPhysicalObject, Stopped)])
         };
@@ -784,7 +813,9 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         let [Call(PdfHookPostDump, Returned), rest @ ..] = rest else {
             return false;
         };
-        if *outcome != Returned {
+        if *outcome != Returned
+            || image && !matches!(rest.first(), Some(Call(PdfPhysicalObject, Returned)))
+        {
             return false;
         }
         objects = match rest {
