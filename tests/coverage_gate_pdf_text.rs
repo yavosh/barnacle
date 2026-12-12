@@ -297,20 +297,20 @@ fn verified_archive_pdf_physical_selection_matches_stock() -> io::Result<()> {
             OPTIONS.to_owned(),
             &[
                 ("image", &image, MISS, INCOMPLETE),
-                ("attachment", &attachment, ATTACHMENT, ATTACHMENT),
+                ("attachment", &attachment, ATTACHMENT, INCOMPLETE),
             ][..],
         ),
         (
             "competing page and attachment",
             &competing_rules,
             OPTIONS.to_owned(),
-            &[("attachment", &attachment, STREAM, STREAM)],
+            &[("attachment", &attachment, STREAM, INCOMPLETE)],
         ),
         (
             "exact file count",
             &attachment_rule,
             format!("{OPTIONS}MaxFiles 4\nAlertExceedsMax yes\n"),
-            &[("attachment", &attachment, ATTACHMENT, ATTACHMENT)],
+            &[("attachment", &attachment, ATTACHMENT, INCOMPLETE)],
         ),
         (
             "one fewer slot",
@@ -361,15 +361,15 @@ fn verified_archive_pdf_xref_shapes_preserve_scan_order() -> io::Result<()> {
             &text,
             OPTIONS.to_owned(),
             &[
-                ("split", &split, TEXT, TEXT),
-                ("incremental", &incremental, TEXT, TEXT),
+                ("split", &split, TEXT, INCOMPLETE),
+                ("incremental", &incremental, TEXT, INCOMPLETE),
             ][..],
         ),
         (
             "competing stream",
             &competing,
             OPTIONS.to_owned(),
-            &[("split", &split, STREAM, STREAM)],
+            &[("split", &split, STREAM, INCOMPLETE)],
         ),
         (
             "unrelated local signature",
@@ -477,7 +477,7 @@ fn verified_archive_pdf_page_text_matches_stock() -> io::Result<()> {
                     MISS,
                     INCOMPLETE,
                 ),
-                ("ordinary page", &page, TEXT, TEXT),
+                ("ordinary page", &page, TEXT, INCOMPLETE),
             ],
         )?;
         // The local reference scans the decoded page stream before the normalized text.
@@ -492,7 +492,7 @@ fn verified_archive_pdf_page_text_matches_stock() -> io::Result<()> {
                     STREAM,
                     STREAM,
                 ),
-                ("ordinary page", &page, STREAM, STREAM),
+                ("ordinary page", &page, STREAM, INCOMPLETE),
             ],
         )?;
         compare(
@@ -505,7 +505,7 @@ fn verified_archive_pdf_page_text_matches_stock() -> io::Result<()> {
             "decoded-stream-budget-exact",
             &competing_rules,
             &format!("MaxScanSize {stream_budget}\nAlertExceedsMax yes\n"),
-            &[("ordinary page", &page, STREAM, STREAM)],
+            &[("ordinary page", &page, STREAM, INCOMPLETE)],
         )?;
         compare(
             "decoded-stream-budget-short",
@@ -537,7 +537,7 @@ fn verified_archive_pdf_page_text_matches_stock() -> io::Result<()> {
             "normalized-budget-html-disabled",
             &text_rule,
             &format!("{exact}ScanHTML no\n"),
-            &[("ordinary page", &page, TEXT, TEXT)],
+            &[("ordinary page", &page, TEXT, INCOMPLETE)],
         )?;
     }
     eprintln!(
@@ -549,6 +549,6 @@ fn verified_archive_pdf_page_text_matches_stock() -> io::Result<()> {
         gaps.is_empty() && mismatches.is_empty(),
         "Stock applicability gaps: {gaps:?}, reply mismatches: {mismatches:?}"
     );
-    assert_eq!((pairs, exact_findings, incomplete), (24, 12, 12));
+    assert_eq!((pairs, exact_findings, incomplete), (24, 4, 20));
     Ok(())
 }

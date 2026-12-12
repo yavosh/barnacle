@@ -9,6 +9,7 @@ fn modeled_identity(scratch_root: &Path) -> QualificationIdentity {
         ..Config::default()
     };
     QualificationIdentity {
+        inputs: Inputs::Archives,
         archive_provenance: vec![
             "modeled-main".into(),
             "modeled-daily".into(),
@@ -90,7 +91,7 @@ fn observe_map(
 fn modeled_scope(identity: &QualificationIdentity, result: &TraversalResult) -> ApprovedScope {
     // Model an exact receipt separately from the authored policy for the ordinary text fixture.
     ApprovedScope {
-        identity: identity.clone(),
+        identity: ApprovedIdentity::Modeled(Box::new(identity.clone())),
         scratch_ordering: ScratchOrderingEvidence::ModeledVerified(identity.scratch.clone()),
         root_type: result.root_type.unwrap(),
         encountered_types: result.encountered_types.clone(),
@@ -451,6 +452,9 @@ fn clean_gate_rejects_incomplete_or_stopped_traversal() -> io::Result<()> {
     result.finished = false;
     assert!(!scope.permits(&identity, root.path(), &result));
     result.finished = true;
+    result.consumed_stop = true;
+    assert!(!scope.permits(&identity, root.path(), &result));
+    result.consumed_stop = false;
     result.deferred_finding = true;
     assert!(!scope.permits(&identity, root.path(), &result));
     result.deferred_finding = false;
@@ -620,7 +624,21 @@ fn only_the_verified_tar_sibling_finding_can_survive_a_recursion_denial() -> io:
     let positive = scan(&[&deep, &nested], &options)?;
     assert_eq!(positive.verdict, Verdict::Found("Inner".into()));
     assert!(positive.limit_reached);
+    assert!(!positive.consumed_stop);
     assert!(permits_tar_sibling(Some(&identity), &positive));
+    let db = tempfile::tempdir()?;
+    fs::write(
+        db.path().join("receipt.ndb"),
+        "Receipt:0:*:526563656970742e\n",
+    )?;
+    let generation = super::super::Generation::load(&Config {
+        database_directory: db.path().to_owned(),
+        ..config
+    })?;
+    assert!(super::super::precedence::permits_finding(
+        &generation,
+        &positive
+    ));
     for rejected in [
         scan(&[&deep], &options)?,
         scan(&[&deep, &deep, &nested], &options)?,
@@ -638,5 +656,109 @@ fn only_the_verified_tar_sibling_finding_can_survive_a_recursion_denial() -> io:
     identity.requested.disable_cache = true;
     identity.archive_provenance[0].push('x');
     assert!(!permits_tar_sibling(Some(&identity), &positive));
+    Ok(())
+}
+
+#[test]
+fn local_receipt_identity_rejects_changed_rules_and_overlays() -> io::Result<()> {
+    use super::super::Generation;
+    let root = tempfile::tempdir()?;
+    let config = Config {
+        database_directory: root.path().join("db"),
+        temporary_directory: root.path().to_owned(),
+        ..Config::default()
+    };
+    fs::create_dir(&config.database_directory)?;
+    let rule = config.database_directory.join("receipt.hdb");
+    fs::write(&rule, b"372d30dd2849813ef674855253900679:9:Receipt\n")?;
+    let generation = Generation::load(&config)?;
+    assert!(generation.qualification_identity.is_some());
+    fs::write(&rule, b"372d30dd2849813ef674855253900679:9:Invoice\n")?;
+    assert!(
+        Generation::reload(&config)?
+            .qualification_identity
+            .is_none()
+    );
+    fs::write(&rule, b"372d30dd2849813ef674855253900679:9:Receipt\n")?;
+    fs::write(config.database_directory.join("notes.txt"), b"inventory")?;
+    assert!(
+        Generation::reload(&config)?
+            .qualification_identity
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn short_text_scope_requires_the_audited_profile_and_a_single_complete_map() -> io::Result<()> {
+    use super::super::{Generation, ScanResult};
+    let root = tempfile::tempdir()?;
+    let config = Config {
+        database_directory: root.path().join("db"),
+        temporary_directory: root.path().to_owned(),
+        ..Config::default()
+    };
+    fs::create_dir(&config.database_directory)?;
+    fs::write(config.database_directory.join("receipt.hdb"), LOCAL_RECEIPT)?;
+    let mut generation = Generation::load(&config)?;
+    let scan = |db: &Generation, bytes: &[u8]| db.scan_checked(bytes, || Ok(()));
+    assert!(matches!(
+        scan(&generation, b"ledger")?,
+        ScanResult::Incomplete
+    ));
+
+    // Model only the release attestation. Use the actual generation, rules and traversal.
+    let identity = generation.qualification_identity.as_mut().unwrap();
+    identity.build.identity = BuildIdentity::ModeledVerified("reviewed-release");
+    identity.build.candidate_os = "linux";
+    identity.build.candidate_arch = "aarch64";
+    identity.build.debug_assertions = false;
+    identity.build.qualification_instrumentation = false;
+    let approved = identity.clone();
+    for bytes in [b"ledger".as_slice(), &[b'a'; 64]] {
+        assert!(matches!(scan(&generation, bytes)?, ScanResult::Clean));
+    }
+    assert!(
+        matches!(scan(&generation, b"warehouse")?, ScanResult::Found(hit)
+        if hit.name == "Receipt.UNOFFICIAL")
+    );
+    // The raw matcher also declines some lowercase words with reserved markers.
+    for bytes in [
+        b"Ledger".as_slice(),
+        b"an entry",
+        &[b'a'; 65],
+        b"ledger\n",
+        b"xavier",
+        b"mimetype",
+    ] {
+        assert!(matches!(scan(&generation, bytes)?, ScanResult::Incomplete));
+    }
+    assert!(!short_text(b"short"));
+
+    let directory = root.path();
+    let result = observe_map(directory, b"ledger", &generation.objects, |_| Verdict::Miss)?;
+    let permits =
+        |identity: &QualificationIdentity| permits_clean(Some(identity), directory, &result);
+    assert!(permits(&approved));
+    let mut changed = approved.clone();
+    changed.inputs = Inputs::Archives;
+    assert!(!permits(&changed));
+    changed = approved.clone();
+    changed.archive_provenance.push("daily".into());
+    assert!(!permits(&changed));
+    changed = approved.clone();
+    changed.build.identity = BuildIdentity::Unverified;
+    assert!(!permits(&changed));
+    changed = approved.clone();
+    changed.build.qualification_instrumentation = true;
+    assert!(!permits(&changed));
+    changed = approved.clone();
+    changed.requested.disable_cache = true;
+    assert!(!permits(&changed));
+    changed = approved.clone();
+    changed.effective.allowlist_active = true;
+    assert!(!permits(&changed));
+    let extra_view = observed_receipt_for(directory, b"ledger", Verdict::Miss)?;
+    assert!(!permits_clean(Some(&approved), directory, &extra_view));
     Ok(())
 }

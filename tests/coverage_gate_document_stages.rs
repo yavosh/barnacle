@@ -120,11 +120,11 @@ fn verified_archive_document_stages_match_stock() -> io::Result<()> {
                     Some("InventoryImage"),
                     true,
                 ),
-                ("PDF attachment", PDF, Some("PdfAttachment"), true),
-                ("DOCX image", DOCX, Some("InventoryImage"), true),
-                ("PPTX image", PPTX, Some("InventoryImage"), true),
-                ("XLSX image", XLSX, Some("InventoryImage"), true),
-                ("XLS picture", XLS, Some("InventoryImage"), true),
+                ("PDF attachment", PDF, Some("PdfAttachment"), false),
+                ("DOCX image", DOCX, Some("InventoryImage"), false),
+                ("PPTX image", PPTX, Some("InventoryImage"), false),
+                ("XLSX image", XLSX, Some("InventoryImage"), false),
+                ("XLS picture", XLS, Some("InventoryImage"), false),
             ],
         )?;
         compare(
@@ -142,11 +142,11 @@ fn verified_archive_document_stages_match_stock() -> io::Result<()> {
             &competing,
             "",
             &[
-                ("PDF envelope wins", PDF, Some("PdfEnvelope"), true),
-                ("DOCX image wins", DOCX, Some("InventoryImage"), true),
-                ("PPTX image wins", PPTX, Some("InventoryImage"), true),
-                ("XLSX image wins", XLSX, Some("InventoryImage"), true),
-                ("XLS picture wins", XLS, Some("InventoryImage"), true),
+                ("PDF envelope wins", PDF, Some("PdfEnvelope"), false),
+                ("DOCX image wins", DOCX, Some("InventoryImage"), false),
+                ("PPTX image wins", PPTX, Some("InventoryImage"), false),
+                ("XLSX image wins", XLSX, Some("InventoryImage"), false),
+                ("XLS picture wins", XLS, Some("InventoryImage"), false),
             ],
         )?;
         compare(
@@ -154,16 +154,16 @@ fn verified_archive_document_stages_match_stock() -> io::Result<()> {
             &all_stages,
             "",
             &[
-                ("PDF envelope wins", PDF, Some("PdfEnvelope"), true),
-                ("DOCX XML wins", DOCX, Some("WordXml"), true),
-                ("PPTX XML wins", PPTX, Some("SlideXml"), true),
+                ("PDF envelope wins", PDF, Some("PdfEnvelope"), false),
+                ("DOCX XML wins", DOCX, Some("WordXml"), false),
+                ("PPTX XML wins", PPTX, Some("SlideXml"), false),
                 (
                     "XLSX full-feed sheet XML wins",
                     XLSX,
                     Some("SheetXml"),
-                    true,
+                    false,
                 ),
-                ("XLS report wins", XLS, Some("BiffReport"), true),
+                ("XLS report wins", XLS, Some("BiffReport"), false),
             ],
         )?;
         // These fixed documents contain only the known benign children, not mixed document formats.
@@ -184,15 +184,15 @@ fn verified_archive_document_stages_match_stock() -> io::Result<()> {
             "competing-stages-html-disabled",
             &all_stages,
             "ScanHTML no\n",
-            &[("XLSX same sheet XML wins", XLSX, Some("SheetXml"), true)],
+            &[("XLSX same sheet XML wins", XLSX, Some("SheetXml"), false)],
         )?;
         // Existing local reference tests cover these exact child scan-size boundaries.
-        // Both exact budgets published their child finding. Both short budgets stayed incomplete.
+        // Stock reports the child at the exact budget. Neither budget qualifies for publication.
         for (label, document, child_size, finding) in [
             ("PDF", PDF, NOTE.len(), "PdfAttachment"),
             ("XLS", XLS, IMAGE.len(), "InventoryImage"),
         ] {
-            for (short, expected, publish) in [(0, finding, true), (1, SCAN_SIZE, false)] {
+            for (short, expected) in [(0, finding), (1, SCAN_SIZE)] {
                 compare(
                     &format!("{label}-budget-short-{short}"),
                     &children,
@@ -200,7 +200,7 @@ fn verified_archive_document_stages_match_stock() -> io::Result<()> {
                         "MaxScanSize {}\nAlertExceedsMax yes\n",
                         document.len() + child_size - short
                     ),
-                    &[(label, document, Some(expected), publish)],
+                    &[(label, document, Some(expected), false)],
                 )?;
             }
         }
@@ -214,7 +214,7 @@ fn verified_archive_document_stages_match_stock() -> io::Result<()> {
         gaps.is_empty() && mismatches.is_empty(),
         "Stock applicability gaps: {gaps:?}; reply mismatches: {mismatches:?}"
     );
-    assert_eq!((pairs, exact, incomplete), (60, 40, 20));
+    assert_eq!((pairs, exact, incomplete), (60, 4, 56));
     Ok(())
 }
 

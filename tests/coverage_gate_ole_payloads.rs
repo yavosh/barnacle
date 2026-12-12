@@ -581,11 +581,12 @@ fn verified_archive_ole_payload_stages_match_stock() -> io::Result<()> {
             let inputs: Vec<_> = cases.iter().map(|(_, input, _)| *input).collect();
             let replies = paired_scan(root.path(), &db, version, &context, options, &inputs)?;
             assert_eq!(replies.len(), cases.len(), "{context}");
-            for ((label, _, name), (stock, candidate)) in cases.iter().zip(replies) {
+            for ((label, input, name), (stock, candidate)) in cases.iter().zip(replies) {
                 let expected_stock = expected_reply(*name);
-                let expected_candidate = match name {
-                    None | Some(SCAN_SIZE) => INCOMPLETE,
-                    Some(_) => &expected_stock,
+                let expected_candidate = if *input == PACKAGE_NOTE || *input == PPT_NOTE {
+                    &expected_stock
+                } else {
+                    INCOMPLETE
                 };
                 pairs += 1;
                 if stock != expected_stock || candidate != expected_candidate {
@@ -658,7 +659,7 @@ fn verified_archive_ole_payload_stages_match_stock() -> io::Result<()> {
         mismatches.len()
     );
     assert!(mismatches.is_empty(), "Reply mismatches: {mismatches:?}");
-    assert_eq!((pairs, exact, incomplete), (38, 22, 16));
+    assert_eq!((pairs, exact, incomplete), (38, 4, 34));
     Ok(())
 }
 
@@ -678,31 +679,25 @@ fn verified_archive_ole_short_package_copy_matches_stock() -> io::Result<()> {
         + &rule(&tail, "ShortTailEnvelope")?
         + &rule(&long[..2 * PACKAGE_BLOCK], "RetainedPackage")?;
     let cases = [
-        ("complete Package", complete.as_slice(), PACKAGE, false),
+        ("complete Package", complete.as_slice(), PACKAGE),
         (
             "short first block",
             short.as_slice(),
             "ShortPackageEnvelope",
-            true,
         ),
-        ("short tail", tail.as_slice(), "RetainedPackage", true),
+        ("short tail", tail.as_slice(), "RetainedPackage"),
     ];
-    let inputs: Vec<_> = cases.iter().map(|(_, input, _, _)| *input).collect();
+    let inputs: Vec<_> = cases.iter().map(|(_, input, _)| *input).collect();
     for (generation, db, version) in verified_generations(root.path())? {
         let context = format!("{generation} ole-short-package-copy");
         fs::write(db.join("ole-short-package.hdb"), &rules)?;
         let replies = paired_scan(root.path(), &db, version, &context, "", &inputs)?;
         assert_eq!(replies.len(), cases.len(), "{context}");
-        for ((label, _, name, omitted), (stock, candidate)) in cases.iter().zip(replies) {
+        for ((label, _, name), (stock, candidate)) in cases.iter().zip(replies) {
             let expected_stock = expected_reply(Some(name));
-            let expected_candidate = if *omitted {
-                INCOMPLETE
-            } else {
-                &expected_stock
-            };
             eprintln!("{context} {label}: stock {stock:?}, candidate {candidate:?}");
             assert_eq!(stock, expected_stock, "{context} {label}");
-            assert_eq!(candidate, expected_candidate, "{context} {label}");
+            assert_eq!(candidate, INCOMPLETE, "{context} {label}");
         }
     }
     Ok(())

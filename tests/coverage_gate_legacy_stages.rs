@@ -115,7 +115,7 @@ fn verified_legacy_raw_stream_stages_match_stock() -> io::Result<()> {
             "",
             &[
                 ("direct slide stream", &slide, Some(SLIDE), true),
-                ("PPT slide stream", PPT, Some(SLIDE), true),
+                ("PPT slide stream", PPT, Some(SLIDE), false),
                 ("unrelated note", NOTE, None, false),
             ],
         )?;
@@ -132,7 +132,7 @@ fn verified_legacy_raw_stream_stages_match_stock() -> io::Result<()> {
             "child-competes-with-envelope",
             &competing,
             "",
-            &[("PPT", PPT, Some(SLIDE), true)],
+            &[("PPT", PPT, Some(SLIDE), false)],
         )?;
         compare(
             "ole-parser-disabled",
@@ -146,7 +146,7 @@ fn verified_legacy_raw_stream_stages_match_stock() -> io::Result<()> {
             "",
             &[
                 ("direct workbook image", DOTS, Some(WORKBOOK_IMAGE), true),
-                ("arithmetic XLS", XLS, Some(WORKBOOK_IMAGE), true),
+                ("arithmetic XLS", XLS, Some(WORKBOOK_IMAGE), false),
                 ("unrelated PPT", PPT, None, false),
             ],
         )?;
@@ -154,7 +154,7 @@ fn verified_legacy_raw_stream_stages_match_stock() -> io::Result<()> {
             "workbook-child-competes-with-envelope",
             &competing_workbook,
             "GenerateMetadataJson no\n",
-            &[("arithmetic XLS", XLS, Some(WORKBOOK_IMAGE), true)],
+            &[("arithmetic XLS", XLS, Some(WORKBOOK_IMAGE), false)],
         )?;
         compare(
             "workbook-parser-disabled",
@@ -181,7 +181,7 @@ fn verified_legacy_raw_stream_stages_match_stock() -> io::Result<()> {
         gaps.len(),
         mismatches.len()
     );
-    assert_eq!((pairs, exact, incomplete), (28, 14, 14));
+    assert_eq!((pairs, exact, incomplete), (28, 6, 22));
     assert!(
         gaps.is_empty() && mismatches.is_empty(),
         "Stock applicability gaps: {gaps:?}; reply mismatches: {mismatches:?}"

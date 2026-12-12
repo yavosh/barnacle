@@ -46,13 +46,14 @@ A zero `MaxFileSize` leaves `StreamMaxLength` as the storage limit.
 The experimental Stage 1 candidate scans authenticated official generations and can report immediate findings.
 It returns incomplete coverage for misses, traversal skips, deferred findings, and recorded limits or handler omissions.
 The root size and tiny-file policies remain separate.
-No type group qualifies for clean verdicts yet. [Qualification evidence](coverage-gates.md)
-The private clean-verdict policy requires an approved generation, profile, and per-object receipt scope.
-Its production approval registry is empty.
+Signed scans also withhold findings after encountering PDF, Office XML, or OLE2, including earlier siblings.
+The [local text scope](coverage-gates.md#local-text-scope) admits only one reviewed hash database and short lowercase ASCII input.
+A clean reply requires a complete matching traversal and an independently verified release.
+No document or signed generation qualifies for a clean verdict.
 See the [body signature inventory and comparison](body-patterns.md).
 Set `ExtendedDetectionInfo yes` to include the file's MD5 and byte count in detection logs.
 INSTREAM log entries identify the Unix connection or IPv4 peer. FILDES logs the resolved path when available.
-An unmatched file, an unsupported detection stage, or an ambiguous winner produces an error.
+A miss outside the approved scope, an unsupported detection stage, or an ambiguous winner produces an error.
 With `AlertExceedsMax no`, scan-time expiry returns the incomplete-scan error.
 Keep stock clamd authoritative for complete scan verdicts. An ordinary unmatched upload produces the following NUL-terminated reply.
 

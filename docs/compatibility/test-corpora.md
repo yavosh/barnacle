@@ -90,6 +90,9 @@ Both scanners returned `Clamav.Test.File-6` for every file. [Per-file results](c
 | Nested gzip and TAR | Record the recursion denial in the first branch and publish the immediate finding in the later sibling. |
 
 The PE comparison checks each rebuilt child against its stock size and SHA-256.
+The new gate withholds four findings on each feed.
+The [internal checks](../../src/daemon/engine/tests/document_precedence.rs) still require the stock name for all four.
+`clam.pdf` reaches the PDF handler. `clam.ole.doc`, `clam.ppt`, and `clam_ISmsi_int.exe` reach OLE2.
 The paired daemon test checks the Debian fixtures with both pinned daily generations. [PE child comparisons](../../tests/object_debian_packers.rs) · [Paired daemon tests](../../tests/coverage_gate_debian_corpus.rs)
 
 This result covers the pinned corpus and scan profile. Stock clamd remains authoritative for deployment.

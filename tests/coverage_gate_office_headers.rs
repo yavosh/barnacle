@@ -56,9 +56,9 @@ fn verified_archive_office_header_rules_match_stock() -> io::Result<()> {
     }
     let competing_hashes = envelopes.clone() + MEMBER_RULES;
     let envelope_cases = [
-        ("Word", DOCX, ENVELOPE, ENVELOPE),
-        ("Excel", XLSX, ENVELOPE, ENVELOPE),
-        ("PowerPoint", PPTX, ENVELOPE, ENVELOPE),
+        ("Word", DOCX, ENVELOPE, INCOMPLETE),
+        ("Excel", XLSX, ENVELOPE, INCOMPLETE),
+        ("PowerPoint", PPTX, ENVELOPE, INCOMPLETE),
     ];
 
     let mut pairs = 0;
@@ -103,9 +103,9 @@ fn verified_archive_office_header_rules_match_stock() -> io::Result<()> {
             &competing_hashes,
             "",
             &[
-                ("last Word header", DOCX, WORD_LAST, WORD_LAST),
-                ("Excel header", XLSX, SHEET, SHEET),
-                ("PowerPoint header", PPTX, SLIDE, SLIDE),
+                ("last Word header", DOCX, WORD_LAST, INCOMPLETE),
+                ("Excel header", XLSX, SHEET, INCOMPLETE),
+                ("PowerPoint header", PPTX, SLIDE, INCOMPLETE),
                 (
                     "plain office note",
                     b"ordinary inventory note",
@@ -120,7 +120,7 @@ fn verified_archive_office_header_rules_match_stock() -> io::Result<()> {
             "",
             "",
             &[
-                ("single Word header", DOCX, WORD_FIRST, WORD_FIRST),
+                ("single Word header", DOCX, WORD_FIRST, INCOMPLETE),
                 ("missing Excel member name", XLSX, MISS, INCOMPLETE),
                 (
                     "PowerPoint with only Word and Excel rules",
@@ -143,9 +143,9 @@ fn verified_archive_office_header_rules_match_stock() -> io::Result<()> {
             "",
             "",
             &[
-                ("Word", DOCX, GENERIC, GENERIC),
-                ("Excel", XLSX, GENERIC, GENERIC),
-                ("PowerPoint", PPTX, GENERIC, GENERIC),
+                ("Word", DOCX, GENERIC, INCOMPLETE),
+                ("Excel", XLSX, GENERIC, INCOMPLETE),
+                ("PowerPoint", PPTX, GENERIC, INCOMPLETE),
             ],
         )?;
         compare(

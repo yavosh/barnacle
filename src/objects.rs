@@ -666,6 +666,8 @@ pub struct TraversalResult {
     pub skipped_object: bool,
     /// A tracked native handler omitted a stage without producing a traversal limit or stop.
     pub handler_omission: bool,
+    /// A handler consumed a stop before the traversal returned its final verdict.
+    pub consumed_stop: bool,
     /// Finalization was reached without a pending or consumed stop verdict.
     pub finished: bool,
 }
@@ -726,6 +728,7 @@ pub fn scan_with_file_magic_result(
             limit_reached,
             skipped_object: walk.skipped_object,
             handler_omission: walk.handler_omission,
+            consumed_stop: walk.consumed_stop,
             finished: false,
         });
     }
@@ -757,6 +760,7 @@ pub fn scan_with_file_magic_result(
         limit_reached,
         skipped_object: walk.skipped_object,
         handler_omission: walk.handler_omission,
+        consumed_stop: walk.consumed_stop,
         finished: !walk.consumed_stop,
         verdict,
     })

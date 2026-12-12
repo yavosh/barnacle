@@ -91,7 +91,7 @@ fn verified_archive_zip_descriptors_follow_raw_and_directory_paths() -> io::Resu
             &[
                 ("raw descriptor", &raw_streamed, HEADER, HEADER),
                 ("normal directory", &streamed, CHILD, CHILD),
-                ("streaming Word package", &word, WORD_HEADER, WORD_HEADER),
+                ("streaming Word package", &word, WORD_HEADER, INCOMPLETE),
             ],
         )?;
         fs::write(&hashes, &competing)?;
