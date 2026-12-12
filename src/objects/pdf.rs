@@ -633,7 +633,7 @@ fn parse<'a>(
                 && !hooks::passive_token(tok)
                 && !ordinary_header_end.is_some_and(|end| input.pos <= end)
             {
-                hooks.unknown_flags();
+                hooks.check_name(tok);
             }
 
             match tok {
@@ -789,7 +789,8 @@ fn parse<'a>(
                 .or_else(|| hooks::flate_start(&data[obj.start..input.pos - 6], encoded));
         }
         if let Some(hooks) = hooks.as_deref_mut() {
-            if saw_filter && (obj.flate_start.is_none() || !hooks.can_verify_object()) {
+            if saw_filter && !obj.image && (obj.flate_start.is_none() || !hooks.can_verify_object())
+            {
                 hooks.unknown_flags();
             }
             if obj.filters.contains(&Filter::Jpeg) || obj.filters.len() > 1 {
@@ -966,6 +967,27 @@ pub(super) fn extract(
     {
         return Ok(Handling::Stopped);
     }
+    let classic = if start == 0
+        && (cross_reference_verified || pdf.security.is_none())
+        && hooks.as_ref().is_none_or(Hooks::continued)
+    {
+        precedence::inventory(data, &pdf)
+    } else {
+        None
+    };
+    let images = pdf.objects.iter().any(|obj| obj.image);
+    let dct = images
+        && pdf
+            .objects
+            .iter()
+            .any(|obj| obj.image && obj.filters == [Filter::Jpeg]);
+    let verified_images = images
+        && cross_reference_verified
+        && classic.is_some_and(|(table, _)| xref::declared_at(data, table))
+        && hooks.as_ref().is_none_or(|hooks| hooks.image_flags(dct));
+    if let Some(hooks) = &mut hooks {
+        hooks.validate_images(verified_images);
+    }
     if let Some(hooks) = &hooks
         && let Some(result) = hooks.parent_phase(PdfPhase::Parsed, sink)?
     {
@@ -1015,11 +1037,7 @@ pub(super) fn extract(
         (pdf.undumped_objects, true)
     } else if ordinary_packed {
         (Some(0), true)
-    } else if start == 0
-        && (cross_reference_verified || pdf.security.is_none())
-        && hooks.as_ref().is_none_or(Hooks::continued)
-        && let Some((table, count)) = precedence::inventory(data, &pdf)
-    {
+    } else if let Some((table, count)) = classic {
         let exact = xref::declared_at(data, table);
         require_zero_flags = !cross_reference_verified
             && exact
@@ -1035,7 +1053,7 @@ pub(super) fn extract(
     } else {
         (None, false)
     };
-    let mut verified = passive.is_some();
+    let mut verified = passive.is_some() && (!images || verified_images);
     if verified && !cross_reference_verified {
         sink.record_native_stage(Stage::PdfPhysicalOrder, StageOutcome::Returned);
     }
@@ -1052,6 +1070,12 @@ pub(super) fn extract(
     }
     for mut obj in std::mem::take(&mut pdf.objects) {
         sink.check()?;
+        if verified && obj.image && !obj.filters.contains(&Filter::Jpeg) {
+            sink.record_native_stage(Stage::PdfImage, StageOutcome::Unrecognized);
+            sink.record_native_stage(Stage::PdfPhysicalObject, StageOutcome::Unrecognized);
+            accounted += 1;
+            continue;
+        }
         let mut verified_stream = false;
         let outcome = 'object: {
             if obj.unsupported {
@@ -1299,7 +1323,9 @@ pub(super) fn extract(
                 return Ok(incomplete_physical_object(sink));
             }
             if let Some(hooks) = &mut hooks
-                && ((!obj.filters.is_empty() && obj.flate_start.is_none())
+                && ((!obj.filters.is_empty()
+                    && obj.flate_start.is_none()
+                    && !(verified_images && obj.image))
                     || (length > 0 && bytes.len() > length.saturating_add(20)))
             {
                 hooks.unknown_flags();
@@ -1458,6 +1484,9 @@ pub(super) fn extract(
                 if compact_encrypted && verified_stream {
                     record_packed_contents(content, sink);
                 }
+                if verified_stream && obj.image {
+                    sink.record_native_stage(Stage::PdfImage, StageOutcome::Returned);
+                }
                 let (outcome, text) = visit_stream_stages(data, content, hooks.as_ref(), sink)?;
                 text_complete &= !content || text == Some(Handling::Complete);
                 outcome
@@ -1478,7 +1507,9 @@ pub(super) fn extract(
         verified = verified_stream
             && sink.recorded_limit().is_none()
             && hooks.as_ref().is_none_or(|hooks| {
-                if require_zero_flags {
+                if images {
+                    hooks.image_flags(dct)
+                } else if require_zero_flags {
                     hooks.end_excluded()
                 } else {
                     hooks.continued()
@@ -1535,14 +1566,14 @@ pub(super) fn extract(
         && text_complete
         && sink.recorded_limit().is_none()
         && hooks.as_ref().is_none_or(|hooks| {
-            if pdf.security.is_some() {
+            if pdf.security.is_some() || dct {
                 hooks.end_returned()
             } else {
                 hooks.end_excluded()
             }
         })
     {
-        if hooks.is_some() && pdf.security.is_none() {
+        if hooks.is_some() && pdf.security.is_none() && !dct {
             sink.record_native_stage(Stage::PdfHookEnd, StageOutcome::Unrecognized);
         }
         sink.record_native_stage(Stage::PdfPrecedence, StageOutcome::Returned);

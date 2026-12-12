@@ -280,6 +280,79 @@ fn returned_pdf_requires_verified_traversal_text_and_end_decision() {
 }
 
 #[test]
+fn classic_pdf_images_require_matching_visits_and_end_hook() {
+    let calls = [
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(PdfHookPre, Returned),
+        Call(PdfInventory, Returned),
+        Call(PdfCrossReference, Returned),
+        Call(PdfHookParsed, Returned),
+        Call(PdfImage, Returned),
+        Child(0),
+        Call(PdfStream, Returned),
+        Call(PdfHookPostDump, Returned),
+        Call(PdfPhysicalObject, Returned),
+        Call(PdfHookEnd, Returned),
+        Call(PdfPrecedence, Returned),
+        Call(AfterRawDispatch, Returned),
+    ];
+    requires_each_step(&calls, |steps| pdf(steps, Returned));
+    let mut skipped_end = calls;
+    skipped_end[14] = Call(PdfHookEnd, Unrecognized);
+    assert!(!pdf(&skipped_end, Returned));
+    let mut extra = calls.to_vec();
+    extra.splice(13..13, [Child(1), Call(PdfText, Returned)]);
+    assert!(!pdf(&extra, Returned));
+    let mut stale = calls.to_vec();
+    stale[7] = Call(PdfCrossReference, Incomplete);
+    stale.insert(9, Call(PdfPhysicalOrder, Returned));
+    assert!(!pdf(&stale, Returned));
+    let mut encrypted = calls.to_vec();
+    encrypted.insert(6, Call(PdfSecurity, Returned));
+    assert!(!pdf(&encrypted, Returned));
+
+    let mut stop = calls[..11].to_vec();
+    stop.extend([
+        Call(PdfStream, Stopped),
+        Call(PdfPhysicalObject, Stopped),
+        Call(PdfPrecedence, Stopped),
+        Call(AfterRawDispatch, Stopped),
+    ]);
+    assert!(pdf(&stop, Stopped));
+    stop[9] = Call(PdfImage, Unrecognized);
+    assert!(!pdf(&stop, Stopped));
+    stop[9] = Call(PdfImage, Incomplete);
+    assert!(!pdf(&stop, Stopped));
+
+    let mut steps = calls.to_vec();
+    steps.remove(9);
+    steps.insert(13, Call(PdfImage, Unrecognized));
+    steps.insert(14, Call(PdfPhysicalObject, Unrecognized));
+    steps[15] = Call(PdfHookEnd, Unrecognized);
+    requires_each_step(&steps, |calls| pdf(calls, Returned));
+    steps.truncate(15);
+    steps.extend([
+        Child(1),
+        Call(PdfStream, Stopped),
+        Call(PdfPhysicalObject, Stopped),
+        Call(PdfPrecedence, Stopped),
+        Call(AfterRawDispatch, Stopped),
+    ]);
+    requires_each_step(&steps, |calls| pdf(calls, Stopped));
+    steps[13] = Call(PdfImage, Returned);
+    assert!(!pdf(&steps, Stopped));
+    steps[13] = Call(PdfImage, Incomplete);
+    assert!(!pdf(&steps, Stopped));
+    steps[13] = Call(PdfImage, Unrecognized);
+    steps.insert(9, Call(PdfPackedDirectory, Unrecognized));
+    assert!(!pdf(&steps, Stopped));
+}
+
+#[test]
 fn returned_compound_checks_every_stream_before_raw_matching() {
     let mut steps = [
         Call(OleInventory, Returned),

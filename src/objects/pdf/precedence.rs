@@ -206,7 +206,6 @@ pub(super) fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -
     if obj.unsupported
         || obj.raw_destination
         || obj.extra_stream_lf
-        || obj.image
         || obj.xref
         || obj.object_stream
         || obj.directory.is_some()
@@ -238,6 +237,11 @@ pub(super) fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -
         || !header.trim_ascii_end().ends_with(b">>")
     {
         return false;
+    }
+    if obj.image {
+        return pdf.security.is_none()
+            && !pdf.contents.contains(&obj.id)
+            && image(header, obj, encoded);
     }
     let mut tokens = Tokens {
         data: header,
@@ -340,6 +344,99 @@ pub(super) fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -
             || !flate
                 && obj.filters.is_empty()
                 && (obj.length == Some(length) || obj.length_ref.is_some()))
+}
+
+// Stock sets OBJ_IMAGE only in the initial name state. A preceding Filter
+// can change that state, so require Image first and exactly one direct filter
+// for compressed images. Non-DCT images never enter the decoder.
+fn image(header: &[u8], obj: &Object<'_>, encoded: &[u8]) -> bool {
+    if obj.length_ref.is_some() || obj.embedded || obj.metadata {
+        return false;
+    }
+    let mut tokens = Tokens {
+        data: header,
+        pos: 0,
+    };
+    if tokens.next() != Some(b"<<") {
+        return false;
+    }
+    let (mut typed, mut image, mut eight_bit) = (false, false, false);
+    let (mut width, mut height, mut channels) = (None, None, None);
+    let mut filter = None;
+    let mut length = None;
+    loop {
+        let Some(key) = tokens.next() else {
+            return false;
+        };
+        if key == b">>" && tokens.next().is_none() {
+            break;
+        }
+        let Some(value) = tokens.next() else {
+            return false;
+        };
+        match key {
+            b"/Type" if !typed && value == b"/XObject" => typed = true,
+            b"/Subtype" if !image && value == b"/Image" => image = true,
+            b"/Width" if width.is_none() => width = Some(value),
+            b"/Height" if height.is_none() => height = Some(value),
+            b"/ColorSpace" if channels.is_none() => {
+                channels = Some(match value {
+                    b"/DeviceRGB" => 3,
+                    b"/DeviceGray" => 1,
+                    _ => return false,
+                })
+            }
+            b"/BitsPerComponent" if !eight_bit && value == b"8" => eight_bit = true,
+            b"/Filter" if image && filter.is_none() => {
+                filter = Some(match value {
+                    b"/FlateDecode" => Filter::Flate,
+                    b"/DCTDecode" | b"/DCT" => Filter::Jpeg,
+                    _ => return false,
+                })
+            }
+            b"/Length" if length.is_none() => length = Some(value),
+            _ => return false,
+        }
+    }
+    let (Some(width), Some(height), Some(channels), Some(length)) = (
+        width.and_then(number),
+        height.and_then(number),
+        channels,
+        length.and_then(number),
+    ) else {
+        return false;
+    };
+    if !typed
+        || !image
+        || !eight_bit
+        || length == 0
+        || !matches!(encoded.get(length..), Some(b"\n" | b"\r\n"))
+        || obj.filters != filter.as_slice()
+    {
+        return false;
+    }
+    let Some(size) = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(channels))
+    else {
+        return false;
+    };
+    if !(1..=TOKEN_BLOCK).contains(&size) {
+        return false;
+    }
+    match filter {
+        None => length == size,
+        Some(Filter::Flate) => true,
+        // A space after the integer sends find_length down its indirect path.
+        // Require the direct length that stock passes unchanged to the matcher.
+        Some(Filter::Jpeg) => {
+            obj.length == Some(length)
+                && bounded(&encoded[..length], false)
+                && encoded.starts_with(&[0xff, 0xd8, 0xff])
+                && encoded[..length].ends_with(&[0xff, 0xd9])
+        }
+        _ => false,
+    }
 }
 
 // Match the direct Standard dictionary used by qpdf. Stock scans raw names,

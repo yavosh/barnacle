@@ -34,6 +34,7 @@ pub(super) struct Hooks<'a> {
     continued: std::cell::Cell<bool>,
     flags: Option<u32>,
     known_nonzero: bool,
+    image_names: bool,
     ordinary: Option<ordinary::Layout>,
 }
 
@@ -48,6 +49,7 @@ impl<'a> Hooks<'a> {
             continued: std::cell::Cell::new(true),
             flags,
             known_nonzero: flags.is_some_and(|v| v != 0),
+            image_names: false,
             ordinary: None,
         }
     }
@@ -200,6 +202,36 @@ impl<'a> Hooks<'a> {
         if self.objects.is_some() && many_filters(body, dictionary) {
             self.set_flag(1 << 14);
         }
+    }
+
+    // Defer image names only until the complete physical layout is available.
+    pub fn check_name(&mut self, token: &[u8]) {
+        if matches!(
+            token,
+            b"/XObject"
+                | b"/Tile"
+                | b"/Image"
+                | b"/Width"
+                | b"/Height"
+                | b"/ColorSpace"
+                | b"/DeviceRGB"
+                | b"/DeviceGray"
+                | b"/BitsPerComponent"
+        ) {
+            self.image_names = true;
+        } else {
+            self.unknown_flags();
+        }
+    }
+
+    pub fn validate_images(&mut self, verified: bool) {
+        if self.image_names && !verified {
+            self.unknown_flags();
+        }
+    }
+
+    pub fn image_flags(&self, dct: bool) -> bool {
+        self.continued() && self.flags == Some(u32::from(dct) << 14) && self.known_nonzero == dct
     }
 
     pub fn unknown_flags(&mut self) {

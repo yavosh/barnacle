@@ -370,6 +370,19 @@ A PDF generation mismatch blocked each of the eight later Word findings on both 
 A separate document contained two matching notes. Barnacle withheld that finding on both feeds.
 Enabling the cache disabled replay and kept all 53 Office controls per feed incomplete.
 
+The [classic PDF image comparisons](../src/daemon/engine/tests/document_precedence/images.rs) cover stored, Flate, `DCT` and `DCTDecode` images.
+Each image appears before and after a compressed attachment.
+On each feed, Barnacle published eight attachment findings and nine findings in later ZIP entries.
+All 17 names matched stock. The ninth ZIP case included page text and a Flate image.
+Stock also found the later control after a stale table offset or a zero image width.
+Barnacle withheld both findings on each feed.
+With local image and attachment rules, the internal matcher agreed with stock on 12 findings and four misses per feed.
+All 16 public replies remained incomplete under the modified databases.
+
+```sh
+cargo test --release --locked --bin barnacle signed_classic_image -- --ignored --nocapture --test-threads=1
+```
+
 The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 61 documents before and after the standard EICAR control.
 It covers 30 PDFs, 23 compound documents and eight Office ZIP packages on each feed.
 Stock selected EICAR in all 244 cases. Barnacle published 240 matching findings and withheld four.

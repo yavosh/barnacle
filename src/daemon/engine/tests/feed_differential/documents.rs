@@ -206,10 +206,18 @@ fn signed_pdf_native_stage_receipts_follow_profile() -> io::Result<()> {
                         evidence.count(scope, Stage::PdfHookParsed, StageOutcome::Returned),
                         u64::from(enabled)
                     );
+                    assert_eq!(
+                        evidence.count(scope, Stage::PdfImage, StageOutcome::Unrecognized),
+                        1
+                    );
+                    assert_eq!(
+                        evidence.count(scope, Stage::PdfPrecedence, StageOutcome::Returned),
+                        1
+                    );
                     for (outcome, count) in [
                         (StageOutcome::Returned, 1),
-                        (StageOutcome::Unrecognized, if enabled { 0 } else { 5 }),
-                        (StageOutcome::Incomplete, if enabled { 5 } else { 0 }),
+                        (StageOutcome::Unrecognized, 5),
+                        (StageOutcome::Incomplete, 0),
                     ] {
                         assert_eq!(
                             evidence.count(scope, Stage::PdfPhysicalObject, outcome),

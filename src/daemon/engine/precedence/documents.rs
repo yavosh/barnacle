@@ -744,7 +744,12 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         (Incomplete, [Call(PdfPhysicalOrder, Returned), rest @ ..]) if !encrypted => rest,
         _ => return false,
     };
-    let mut objects = match (terminal, encrypted, body) {
+    let classic = !encrypted
+        && *xref == Returned
+        && !matches!(body.first(), Some(Call(PdfPackedDirectory, _)));
+    // Stock counts the DCT filter names separately, so a DCT image requires END.
+    let needs_end = encrypted || body.contains(&Call(PdfImage, Returned));
+    let mut objects = match (terminal, needs_end, body) {
         (Returned, false, [objects @ .., Call(PdfHookEnd, Unrecognized)]) => objects,
         (Returned, true, [objects @ .., Call(PdfHookEnd, Returned)]) => objects,
         (Stopped, _, objects) => objects,
@@ -772,6 +777,27 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         }
     }
     loop {
+        if let [
+            Call(PdfImage, Unrecognized),
+            Call(PdfPhysicalObject, Unrecognized),
+            next @ ..,
+        ] = objects
+        {
+            if !classic || next.is_empty() {
+                return classic && terminal == Returned;
+            }
+            objects = next;
+            continue;
+        }
+        let image = if let [Call(PdfImage, Returned), next @ ..] = objects {
+            if !classic {
+                return false;
+            }
+            objects = next;
+            true
+        } else {
+            false
+        };
         let [Child(_), Call(PdfStream, outcome), rest @ ..] = objects else {
             return false;
         };
@@ -784,7 +810,9 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         let [Call(PdfHookPostDump, Returned), rest @ ..] = rest else {
             return false;
         };
-        if *outcome != Returned {
+        if *outcome != Returned
+            || image && !matches!(rest.first(), Some(Call(PdfPhysicalObject, Returned)))
+        {
             return false;
         }
         objects = match rest {
