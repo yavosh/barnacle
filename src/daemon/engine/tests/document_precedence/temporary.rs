@@ -152,15 +152,23 @@ fn signed_mixed_office_order() -> io::Result<()> {
                 "{version} case {i}"
             );
         }
-        for bytes in &uncertain {
+        for (i, bytes) in uncertain.iter().enumerate() {
+            let mut observed = false;
             let reply = db.scan_checked_observed(
                 bytes.as_slice(),
                 || Ok(()),
                 |r| {
+                    observed = true;
                     assert_eq!(r.verdict, Verdict::Found("Eicar-Test-Signature".into()));
                     assert!(!r.stage_evidence.office_order_verified());
+                    assert_eq!(
+                        r.stage_evidence
+                            .count(Object("CL_TYPE_MSOLE2"), OlePrecedence, Stopped),
+                        0
+                    );
                 },
             )?;
+            assert!(observed, "{version} withheld case {i}");
             assert!(matches!(reply, ScanResult::Incomplete));
         }
         eprintln!(

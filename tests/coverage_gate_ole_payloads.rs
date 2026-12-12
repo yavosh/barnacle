@@ -1302,6 +1302,28 @@ fn ole_temporary_workbooks_exclude_unverified_layouts() -> io::Result<()> {
         );
     }
 
+    // The survey reads every record, but the worksheet starts at byte 37.
+    let mut unmatched = workbook.clone();
+    unmatched[24..28].copy_from_slice(&38u32.to_le_bytes());
+    let document = compound(&[word, ("/Workbook", &unmatched), ("/Notes", STREAM_NOTE)])?;
+    let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+    let label = "unmatched worksheet offset";
+    assert_receipts(
+        &result,
+        Stage::OleWorkbookSurvey,
+        ReceiptStage::OleWorkbookSurvey,
+        &[(StageOutcome::Returned, 1)],
+        label,
+    );
+    assert_receipts(
+        &result,
+        Stage::OleTemporaryWorkbook,
+        ReceiptStage::OleTemporaryWorkbook,
+        &[],
+        label,
+    );
+    assert_precedence(&result, false, label);
+
     // A successful survey cannot account for another unfinished reader.
     for (name, bytes) in [
         ("/Book", &workbook[..workbook.len() - 1]),
