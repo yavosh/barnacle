@@ -109,14 +109,14 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                         generation.metadata.has_zip(kind),
                         terminal,
                         stopping_child.is_some(),
-                        (kind != "CL_TYPE_ZIP").then_some(|child: u16, header: ReceiptStep| {
+                        (kind != "CL_TYPE_ZIP").then_some(|child: u16, step: ReceiptStep| {
                             let Some(frame) = order[..index].get(usize::from(child)) else {
                                 return false;
                             };
                             let child = &patterns[usize::from(frame.pattern_index)].pattern;
                             child.kind == ReceiptKind::Embedded
                                 && child.initial_type == "CL_TYPE_ZIP"
-                                && frame.steps.contains(&header)
+                                && frame.steps.contains(&step)
                         }),
                     ),
                     "CL_TYPE_MSCAB" => {
@@ -255,6 +255,14 @@ fn embedded_zip(steps: &[ReceiptStep], metadata: bool) -> bool {
             Call(EmbeddedHandler, Returned)
         ] | [
             ZipHeader {
+                descriptor: false,
+                ..
+            },
+            Call(ZipLocalHeader, Returned),
+            Call(ZipMember, Unrecognized),
+            Call(EmbeddedHandler, Returned)
+        ] | [
+            ZipHeader {
                 descriptor: true,
                 ..
             },
@@ -313,6 +321,13 @@ fn zip(
             if (*offset == 0) != (prior == 0) {
                 return false;
             }
+            // The ZIP reader verifies the size and integrity of members under
+            // six bytes before recording that stock admits no child.
+            if let [Call(ZipMember, Unrecognized), rest @ ..] = next {
+                prior += 1;
+                remaining = rest;
+                continue;
+            }
             remaining = next;
         }
         let [Child(_), Call(ZipMember, outcome), next @ ..] = remaining else {
@@ -368,18 +383,25 @@ fn zip(
     };
     let (visits, tail) = suffixes.as_chunks::<3>();
     let primary = &entries[..entries.len() - remaining.len()];
-    let (members, extra) = primary.as_chunks::<3>();
-    tail.is_empty()
-        && extra.is_empty()
-        && visits.len() + 1 == members.len()
-        && visits
-            .iter()
-            .zip(members.iter().skip(1))
-            .all(|(visit, member)| {
-                matches!(visit,
-                    [Call(ZipCandidate, Returned), Child(child), Call(ZipEmbedded, Returned)]
-                        if office_suffix(*child, member[0]))
-            })
+    if !tail.is_empty() || visits.len() + 1 != prior {
+        return false;
+    }
+    let members = primary.split_inclusive(|step| matches!(step, Call(ZipMember, _)));
+    visits.iter().zip(members.skip(1)).all(|(visit, member)| {
+        let [
+            Call(ZipCandidate, Returned),
+            Child(child),
+            Call(ZipEmbedded, Returned),
+        ] = visit
+        else {
+            return false;
+        };
+        let [header @ ZipHeader { descriptor, .. }, .., admission] = member else {
+            return false;
+        };
+        // Stock skips descriptor-only suffixes after their local metadata.
+        office_suffix(*child, *header) && (*descriptor || office_suffix(*child, *admission))
+    })
 }
 
 fn ole_return(steps: &[ReceiptStep]) -> bool {

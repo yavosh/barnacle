@@ -1,4 +1,4 @@
-use super::{ChildSink, Handling, decoded};
+use super::{ChildSink, Decoded, Handling};
 use crate::objects::{Snapshot, Stage, StageOutcome, ZipMetadataHeader};
 use deflate64::InflaterManaged;
 use flate2::{Crc, read::DeflateDecoder};
@@ -66,6 +66,7 @@ struct Entry<'a> {
     compressed: &'a [u8],
     expanded_len: u32,
     consumed: usize,
+    office: bool,
     expected_crc: Option<u32>,
 }
 
@@ -132,6 +133,7 @@ impl<'a> Entry<'a> {
             compressed,
             expanded_len,
             consumed: bytes.len() - rest.len(),
+            office: false,
             expected_crc: expected_crc.filter(|_| plain_member_flags(flags, method)),
         })
     }
@@ -419,18 +421,34 @@ impl<'a> Entry<'a> {
         }
         let probe = remaining.saturating_add(1);
 
-        let mut stream = (&mut reader).take(probe);
-        let result = decoded(&mut stream, Some(self.name), false, sink)?;
-        let size = probe - stream.limit();
+        let mut stream = Decoded {
+            reader: (&mut reader).take(probe),
+            failed: false,
+            allow_partial: false,
+        };
+        let snapshot = match sink.read_child(&mut stream) {
+            Err(_) if stream.failed => return Ok(Handling::Incomplete),
+            result => result?,
+        };
+        let size = probe - stream.reader.limit();
         *complete_size = (size <= remaining
             && reader.verified_stream(self.compressed.len(), self.expected_crc, total_in))
         .then_some(size);
         // Stock leaves the ZIP member loop when its child scanner exceeds MaxScanSize.
         if size > remaining {
-            Ok(Handling::Stopped)
-        } else {
-            Ok(result)
+            return Ok(Handling::Stopped);
         }
+        // Stock never opens a child map for these outputs. Only the Office
+        // header passes can account for the exclusion in their ordered receipts.
+        if self.office && size <= 5 && *complete_size == Some(u64::from(self.expanded_len)) {
+            return Ok(Handling::Complete);
+        }
+        if let Some(snapshot) = snapshot
+            && sink.visit_snapshot(snapshot, None, Some(self.name))?
+        {
+            return Ok(Handling::Stopped);
+        }
+        Ok(Handling::Complete)
     }
 }
 
@@ -862,11 +880,11 @@ pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::
         sink.record_native_stage(Stage::ZipLocalHeader, outcome);
         return Ok(Handling::Complete);
     }
-    let Some(member) = Entry::parse(bytes, None) else {
+    let Some(mut member) = Entry::parse(bytes, None) else {
         sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Incomplete);
         return Ok(Handling::Incomplete);
     };
-    sink.office_zip_header(None, false);
+    member.office = sink.office_zip_header(None, false);
     sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Returned);
     member.visit(sink, false)
 }
@@ -1064,14 +1082,14 @@ fn extract_members(
             let Some(data) = bytes.get(offset..directory_offset) else {
                 return Ok(Handling::Incomplete);
             };
-            let Some(entry) = Entry::parse(data, Some(record)) else {
+            let Some(mut entry) = Entry::parse(data, Some(record)) else {
                 return Ok(Handling::Incomplete);
             };
             if offset < last_end {
                 return Ok(Handling::Incomplete);
             }
             last_end = offset + entry.consumed;
-            sink.office_zip_header(Some(record.key.0), entry.flags & 8 != 0);
+            entry.office = sink.office_zip_header(Some(record.key.0), entry.flags & 8 != 0);
             let status = if track_unpack {
                 entry.visit_counted(sink, &mut unpacked)?
             } else {

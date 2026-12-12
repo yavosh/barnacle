@@ -100,6 +100,124 @@ fn office_zip_checks_both_header_passes_before_entering_a_member() {
 }
 
 #[test]
+fn office_tiny_member_precedes_a_child_stop_only_with_complete_evidence() {
+    let mut steps = [
+        Call(ZipCentralMetadata, Returned),
+        Call(ZipLocalMetadata, Returned),
+        Call(ZipCentralMetadata, Returned),
+        Call(ZipLocalMetadata, Returned),
+        Call(ZipDirectory, Returned),
+        header(0, false),
+        Call(ZipMember, Unrecognized),
+        header(70, true),
+        Child(1),
+        Call(ZipMember, Stopped),
+        Call(ZipMembers, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ];
+    let accepts = |calls: &[ReceiptStep]| zip(calls, true, Stopped, true, Some(|_, _| false));
+    requires_each_step(&steps, accepts);
+    assert!(!accepts(&steps[2..]));
+    let mut extra = steps.to_vec();
+    extra.insert(6, Child(0));
+    assert!(!accepts(&extra));
+    steps[6] = Call(ZipMember, Incomplete);
+    assert!(!accepts(&steps));
+    steps[6] = Call(ZipMember, Returned);
+    assert!(!accepts(&steps));
+
+    let plain = [
+        Call(ZipDirectory, Returned),
+        Call(ZipMember, Unrecognized),
+        Child(0),
+        Call(ZipMember, Stopped),
+        Call(ZipMembers, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ];
+    assert!(!zip(
+        &plain,
+        false,
+        Stopped,
+        true,
+        None::<fn(u16, ReceiptStep) -> bool>
+    ));
+}
+
+#[test]
+fn office_tiny_member_requires_matching_raw_suffixes_in_order() {
+    let tiny = [
+        Call(ZipLocalMetadata, Returned),
+        header(70, false),
+        Call(ZipLocalHeader, Returned),
+        Call(ZipMember, Unrecognized),
+        Call(EmbeddedHandler, Returned),
+    ];
+    let descriptor = [
+        Call(ZipLocalMetadata, Returned),
+        header(145, true),
+        Call(ZipLocalHeader, Unrecognized),
+        Call(EmbeddedHandler, Returned),
+    ];
+    let mut steps = vec![
+        Call(ZipDirectory, Returned),
+        header(0, false),
+        Child(0),
+        Call(ZipMember, Returned),
+        header(70, false),
+        Call(ZipMember, Unrecognized),
+        header(145, true),
+        Child(2),
+        Call(ZipMember, Returned),
+        Call(ZipMembers, Returned),
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(ZipCandidate, Unrecognized),
+        Call(ZipCandidate, Returned),
+        Child(4),
+        Call(ZipEmbedded, Returned),
+        Call(ZipCandidate, Returned),
+        Child(5),
+        Call(ZipEmbedded, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ];
+    let accepts = |calls: &[ReceiptStep]| {
+        zip(
+            calls,
+            false,
+            Returned,
+            false,
+            Some(|id, step| match id {
+                4 => tiny.contains(&step),
+                5 => descriptor.contains(&step),
+                _ => false,
+            }),
+        )
+    };
+    requires_each_step(&steps, accepts);
+    requires_each_step(&tiny, |calls| embedded_zip(calls, true));
+    assert!(!embedded_zip(&tiny, false));
+    assert!(embedded_zip(&tiny[1..], false));
+    let mut extra = tiny.to_vec();
+    extra.insert(3, Child(1));
+    assert!(!embedded_zip(&extra, true));
+    let mut incomplete = tiny;
+    incomplete[3] = Call(ZipMember, Incomplete);
+    assert!(!embedded_zip(&incomplete, true));
+    steps.swap(4, 6);
+    assert!(!accepts(&steps));
+    steps.swap(4, 6);
+    steps[4] = header(70, true);
+    assert!(!accepts(&steps));
+    steps[4] = header(70, false);
+    steps[5] = Call(ZipMember, Returned);
+    steps.insert(5, Child(1));
+    assert!(!accepts(&steps));
+}
+
+#[test]
 fn returned_pdf_requires_verified_traversal_text_and_end_decision() {
     let mut steps = [
         Call(BeforeRawDispatch, Returned),
@@ -193,13 +311,19 @@ fn office_return_requires_the_second_zip_pass() {
             false,
             Returned,
             false,
-            Some(|id, h| id == 3 && h == header(70, false)),
+            Some(|id, step| {
+                id == 3 && [header(70, false), Call(ZipMember, Returned)].contains(&step)
+            }),
         )
     };
     requires_each_step(&steps, accepts);
     let mut missing = steps.to_vec();
     missing.drain(12..16);
     assert!(!accepts(&missing));
+    let mut tiny = steps.to_vec();
+    tiny.remove(5);
+    tiny[5] = Call(ZipMember, Unrecognized);
+    assert!(!accepts(&tiny));
     steps[4] = header(71, false);
     assert!(!accepts(&steps));
     steps[4] = header(70, true);
