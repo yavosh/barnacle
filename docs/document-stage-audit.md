@@ -792,6 +792,10 @@ The partial preflight matched the saved report byte for byte.
 The ignored directory `revision-ole-package-copy/` contains the original six pairs and preflight results.
 The separate [short Package test](../src/daemon/engine/tests/document_precedence.rs) passed 36 comparisons across both feeds.
 It checks six attachment sizes with competing rules for the retained blocks, raw stream and document.
+Six additional policy checks use receipts from local hash matches.
+Each signed profile accepts a finding in the retained attachment.
+It also accepts a raw stream finding after an empty copy or a completed attachment scan.
+The local scans still return incomplete. Direct public findings for these paths remain unverified on signed feeds alone.
 The local controls cover a complete attachment, a short first block, and a retained block before a short tail.
 The [legacy Office stage matrix](../tests/coverage_gate_legacy_stages.rs) passed all 28 comparisons on the two signed feeds.
 It checks the presentation stream and an ordinary arithmetic workbook's embedded image.
@@ -806,7 +810,7 @@ The gate requires a separate disposition for macro analysis and downstream workb
 
 ```sh
 cargo test --locked --test coverage_gate_ole_payloads
-cargo test --release --locked --bin barnacle signed_short_package_precedence -- --ignored --nocapture
+cargo test --release --locked --bin barnacle signed_short_package_ -- --ignored --nocapture --test-threads=1
 cargo test --locked --bin barnacle document_metadata_collection_cannot_be_enabled
 cargo test --locked --lib traversal_evidence_records_ole_budget_omission
 cargo test --release --locked --features qualification --test coverage_gate_ole_payloads \

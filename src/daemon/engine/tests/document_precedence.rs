@@ -136,6 +136,78 @@ fn signed_short_package_precedence() -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "requires both verified daily generations"]
+fn signed_short_package_receipt_policy() -> io::Result<()> {
+    use objects::{Stage::*, StageOutcome::*, StageScope::Object};
+    use std::io::{Cursor, Read};
+    let later = later_daily_from_env()?;
+    let mut cases = Vec::new();
+    let mut rules = String::new();
+    for (available, fill, payload, winner) in [
+        (8191, b'a', Unrecognized, "Stream.UNOFFICIAL"),
+        (8192, b'b', Stopped, "Retained.UNOFFICIAL"),
+        (8193, b'c', Returned, "Stream.UNOFFICIAL"),
+    ] {
+        let text = vec![fill; available];
+        let doc = ole_package::package_document_with_size(&text, available as u32 + 1)?;
+        let mut raw = Vec::new();
+        cfb::CompoundFile::open(Cursor::new(&doc))?
+            .open_stream("/\x01Ole10Native")?
+            .read_to_end(&mut raw)?;
+        rules += &rule(&raw, "Stream");
+        if payload == Stopped {
+            rules += &rule(&text, "Retained");
+        }
+        cases.push((doc, payload, winner));
+    }
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut base = verified_fixture_with_daily(daily)?;
+        let mut local = verified_fixture_with_daily(daily)?;
+        for f in [&mut base, &mut local] {
+            f.config.disable_cache = true;
+            f.config.stream_max_length = 25 << 20;
+        }
+        local.write("package.hdb", &rules);
+        let signed = Generation::load(&base.config)?;
+        let overlay = Generation::load(&local.config)?;
+        assert_eq!(signed.version(), version);
+        assert_eq!(overlay.version(), version);
+        for &(ref doc, payload, winner) in &cases {
+            let mut observed = false;
+            let reply = overlay.scan_checked_observed(
+                doc.as_slice(),
+                || Ok(()),
+                |result| {
+                    observed = true;
+                    assert_eq!(result.verdict, Verdict::Found(winner.into()));
+                    let count = |stage, outcome| {
+                        result
+                            .stage_evidence
+                            .count(Object("CL_TYPE_MSOLE2"), stage, outcome)
+                    };
+                    let copy = if payload == Unrecognized {
+                        Unrecognized
+                    } else {
+                        Returned
+                    };
+                    assert_eq!(count(OlePackageShortCopy, copy), 1);
+                    assert_eq!(count(OleNativePayload, payload), 1);
+                    assert_eq!(count(OleStream, Stopped), u64::from(payload != Stopped));
+                    // Check the observed order against the unmodified signed profile.
+                    assert!(
+                        precedence::permits_finding(&signed, result),
+                        "{version} {payload:?}"
+                    );
+                },
+            )?;
+            assert!(observed);
+            assert!(matches!(reply, ScanResult::Incomplete));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_directory_reader_precedence() -> io::Result<()> {
     let later = later_daily_from_env()?;
