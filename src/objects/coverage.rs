@@ -12,7 +12,9 @@ pub enum Stage {
     PdfPrecedence,
     PdfInventory,
     PdfCrossReference,
+    PdfEncryptedDirectory,
     PdfPackedDirectory,
+    PdfPackedContents,
     PdfPackedMembers,
     PdfPhysicalObject,
     PdfSecurity,
@@ -39,11 +41,16 @@ pub enum Stage {
     OleInventory,
     OleStream,
     OleMso,
+    OlePackageShortCopy,
     OleNativePayload,
     OleOfficeKind,
     OleVbaEligibility,
+    OleVbaProject,
+    OleVbaDirectory,
     OleTemporaryPass,
     OleWorkbookSurvey,
+    OleWorkbookReport,
+    OleWorkbookImage,
     OleWorkbookPass,
     OlePowerPoint,
     Finalization,
@@ -77,7 +84,9 @@ object_receipt_stages! {
     PdfPrecedence,
     PdfInventory,
     PdfCrossReference,
+    PdfEncryptedDirectory,
     PdfPackedDirectory,
+    PdfPackedContents,
     PdfPackedMembers,
     PdfPhysicalObject,
     PdfSecurity,
@@ -105,11 +114,16 @@ object_receipt_stages! {
     OleInventory,
     OleStream,
     OleMso,
+    OlePackageShortCopy,
     OleNativePayload,
     OleOfficeKind,
     OleVbaEligibility,
+    OleVbaProject,
+    OleVbaDirectory,
     OleTemporaryPass,
     OleWorkbookSurvey,
+    OleWorkbookReport,
+    OleWorkbookImage,
     OleWorkbookPass,
     OlePowerPoint,
 }
@@ -128,7 +142,9 @@ impl ReceiptStage {
             Self::PdfPrecedence => Stage::PdfPrecedence,
             Self::PdfInventory => Stage::PdfInventory,
             Self::PdfCrossReference => Stage::PdfCrossReference,
+            Self::PdfEncryptedDirectory => Stage::PdfEncryptedDirectory,
             Self::PdfPackedDirectory => Stage::PdfPackedDirectory,
+            Self::PdfPackedContents => Stage::PdfPackedContents,
             Self::PdfPackedMembers => Stage::PdfPackedMembers,
             Self::PdfPhysicalObject => Stage::PdfPhysicalObject,
             Self::PdfSecurity => Stage::PdfSecurity,
@@ -155,11 +171,16 @@ impl ReceiptStage {
             Self::OleInventory => Stage::OleInventory,
             Self::OleStream => Stage::OleStream,
             Self::OleMso => Stage::OleMso,
+            Self::OlePackageShortCopy => Stage::OlePackageShortCopy,
             Self::OleNativePayload => Stage::OleNativePayload,
             Self::OleOfficeKind => Stage::OleOfficeKind,
             Self::OleVbaEligibility => Stage::OleVbaEligibility,
+            Self::OleVbaProject => Stage::OleVbaProject,
+            Self::OleVbaDirectory => Stage::OleVbaDirectory,
             Self::OleTemporaryPass => Stage::OleTemporaryPass,
             Self::OleWorkbookSurvey => Stage::OleWorkbookSurvey,
+            Self::OleWorkbookReport => Stage::OleWorkbookReport,
+            Self::OleWorkbookImage => Stage::OleWorkbookImage,
             Self::OleWorkbookPass => Stage::OleWorkbookPass,
             Self::OlePowerPoint => Stage::OlePowerPoint,
             Self::Finalization => Stage::Finalization,
@@ -171,7 +192,9 @@ impl ReceiptStage {
             Stage::PdfPrecedence => Self::PdfPrecedence,
             Stage::PdfInventory => Self::PdfInventory,
             Stage::PdfCrossReference => Self::PdfCrossReference,
+            Stage::PdfEncryptedDirectory => Self::PdfEncryptedDirectory,
             Stage::PdfPackedDirectory => Self::PdfPackedDirectory,
+            Stage::PdfPackedContents => Self::PdfPackedContents,
             Stage::PdfPackedMembers => Self::PdfPackedMembers,
             Stage::PdfPhysicalObject => Self::PdfPhysicalObject,
             Stage::PdfSecurity => Self::PdfSecurity,
@@ -197,11 +220,16 @@ impl ReceiptStage {
             Stage::OleInventory => Self::OleInventory,
             Stage::OleStream => Self::OleStream,
             Stage::OleMso => Self::OleMso,
+            Stage::OlePackageShortCopy => Self::OlePackageShortCopy,
             Stage::OleNativePayload => Self::OleNativePayload,
             Stage::OleOfficeKind => Self::OleOfficeKind,
             Stage::OleVbaEligibility => Self::OleVbaEligibility,
+            Stage::OleVbaProject => Self::OleVbaProject,
+            Stage::OleVbaDirectory => Self::OleVbaDirectory,
             Stage::OleTemporaryPass => Self::OleTemporaryPass,
             Stage::OleWorkbookSurvey => Self::OleWorkbookSurvey,
+            Stage::OleWorkbookReport => Self::OleWorkbookReport,
+            Stage::OleWorkbookImage => Self::OleWorkbookImage,
             Stage::OleWorkbookPass => Self::OleWorkbookPass,
             Stage::OlePowerPoint => Self::OlePowerPoint,
             _ => return None,
@@ -235,6 +263,16 @@ pub struct StageCount {
     pub stage: Stage,
     pub outcome: StageOutcome,
     pub count: u64,
+}
+
+impl StageCount {
+    /// A stale PDF cross-reference still requires independent document order evidence.
+    pub fn unresolved_for_finding(self, document: bool) -> bool {
+        self.outcome == StageOutcome::Incomplete
+            && !(document
+                && self.scope == StageScope::Object("CL_TYPE_PDF")
+                && self.stage == Stage::PdfCrossReference)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -285,9 +323,16 @@ pub struct ReceiptCount {
 /// Order within one map. Child indices refer to earlier entries in postorder.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReceiptStep {
-    Map { allowlisted: bool },
+    Map {
+        allowlisted: bool,
+    },
     Call(ReceiptStage, StageOutcome),
     Child(u16),
+    /// The same Office header can appear in the directory pass and a raw ZIP suffix.
+    ZipHeader {
+        offset: u32,
+        descriptor: bool,
+    },
 }
 
 /// A single occurrence of a grouped receipt, including its direct children.
@@ -336,10 +381,21 @@ const MAX_ACTIVE_FRAMES: usize = 128;
 const _: () = assert!(MAX_PATTERNS <= u8::MAX as usize + 1);
 const _: () = assert!(MAX_ORDER_STEPS <= u16::MAX as usize);
 
+// A map's opening ordinal precedes all its stream visits. Its directory
+// inventory gives each stream a stable index independent of scratch order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct OfficeStream {
+    frame: u64,
+    index: usize,
+    nested_digest: Option<[u8; 32]>,
+}
+
 /// Counts call returns and groups identical object receipts. No count proves parser coverage.
 /// Raw type preparation, finishing, and dispatch retain one aggregate stage.
 #[derive(Debug, Default)]
 pub struct StageEvidence {
+    office_target: Option<OfficeStream>,
+    office_stop: Option<OfficeStream>,
     counts: BTreeMap<(StageScope, Stage, StageOutcome), u64>,
     frames: Vec<Frame>,
     receipts: Vec<ReceiptCount>,
@@ -357,6 +413,82 @@ fn increment(count: &mut u64, invalid: &mut bool) {
     }
 }
 impl StageEvidence {
+    pub(super) fn replay_office(target: OfficeStream) -> Self {
+        Self {
+            office_target: Some(target),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn ole_last_stream(&self) -> Option<usize> {
+        let target = self.office_target?;
+        (self.frames.last()?.id == target.frame).then_some(target.index)
+    }
+
+    pub(super) fn ole_stream_stop(
+        &mut self,
+        index: usize,
+        last: bool,
+        allow_replay: Option<&mut dyn FnMut() -> bool>,
+    ) {
+        let Some(frame) = self.frames.last() else {
+            return;
+        };
+        if frame.kind != ReceiptKind::Classified
+            || frame.initial_type != Some("CL_TYPE_MSOLE2")
+            || frame.current_type != frame.initial_type
+        {
+            return;
+        }
+        // Check the profile before retaining a candidate or hashing its map.
+        if let Some(target) = self.office_target {
+            if !last || target.frame != frame.id || target.index != index {
+                return;
+            }
+        } else if last || !allow_replay.is_some_and(|allow| allow()) {
+            return;
+        }
+        self.office_stop = Some(OfficeStream {
+            frame: frame.id,
+            index,
+            nested_digest: None,
+        });
+    }
+
+    // Both passes share the root slice. A nested map at the same ordinal
+    // can come from another member, so bind the stop to its document bytes.
+    pub(super) fn bind_office_map(
+        &mut self,
+        frame: FrameToken,
+        bytes: &[u8],
+        check: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        use sha2::{Digest, Sha256};
+        if let Some(stop) = &mut self.office_stop
+            && stop.frame != 0
+            && stop.frame == frame.id
+        {
+            let mut digest = Sha256::new();
+            for chunk in bytes.chunks(64 * 1024) {
+                check()?;
+                digest.update(chunk);
+            }
+            stop.nested_digest = Some(digest.finalize().into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn early_office_stop(&self) -> Option<OfficeStream> {
+        self.office_stop.filter(|stop| {
+            self.office_target.is_none() && (stop.frame == 0 || stop.nested_digest.is_some())
+        })
+    }
+
+    /// The verification pass visited the original winning stream last.
+    pub fn office_order_verified(&self) -> bool {
+        self.office_target.is_some() && self.office_target == self.office_stop
+    }
+
     pub(super) fn open(
         &mut self,
         kind: ReceiptKind,
@@ -495,6 +627,10 @@ impl StageEvidence {
             self.order_steps += 1;
             frame.steps.push(step);
         }
+    }
+
+    pub(super) fn zip_header(&mut self, offset: u32, descriptor: bool) {
+        self.step(ReceiptStep::ZipHeader { offset, descriptor });
     }
 
     pub(super) fn map_policy(&mut self, allowlisted: bool) {

@@ -3,10 +3,12 @@
 mod coverage_gate;
 #[path = "common/ole_package.rs"]
 mod ole_package;
+#[path = "common/zip.rs"]
+mod zip;
 
 use barnacle::objects::{
-    Limit, Object, Options, ReceiptStage, ScanRules, Stage, StageOutcome, StageScope,
-    TraversalResult, Verdict, scan_with_file_magic_result,
+    Limit, Object, Options, ReceiptStage, ScanInput, ScanRules, Stage, StageOutcome, StageScope,
+    TraversalResult, Verdict, scan_with_document_evidence, scan_with_file_magic_result,
 };
 use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
 use flate2::{Compression, write::ZlibEncoder};
@@ -46,6 +48,21 @@ fn powerpoint_document() -> io::Result<Vec<u8>> {
     compound(&[("/PowerPoint Document", &powerpoint_stream()?)])
 }
 
+fn document_rules() -> ScanRules<'static> {
+    ScanRules {
+        early_raw: false,
+        pdf_hooks: None,
+        pe_hooks: None,
+        section_hashes: None,
+        import_hashes: None,
+        certificates: None,
+        metadata: None,
+        phishing: None,
+        allowlist: None,
+        root_hashes: None,
+    }
+}
+
 fn scan_document(
     document: &[u8],
     options: &Options,
@@ -56,18 +73,7 @@ fn scan_document(
         document,
         options,
         directory.path(),
-        ScanRules {
-            early_raw: false,
-            pdf_hooks: None,
-            pe_hooks: None,
-            section_hashes: None,
-            import_hashes: None,
-            certificates: None,
-            metadata: None,
-            phishing: None,
-            allowlist: None,
-            root_hashes: None,
-        },
+        document_rules(),
         None,
         |object, _| Ok(matcher(object)),
         || Ok(()),
@@ -322,6 +328,7 @@ fn ole_return_requires_complete_plain_root_streams() -> io::Result<()> {
     let (_, v4, _) = large_stream_documents()?;
     for (label, document, count) in [
         ("one stream", compound(&[("/Notes", STREAM_NOTE)])?, 1),
+        ("dir alone", compound(&[("/dir", STREAM_NOTE)])?, 1),
         (
             "two streams",
             compound(&[("/Notes", STREAM_NOTE), ("/Agenda", UNRELATED)])?,
@@ -334,7 +341,6 @@ fn ole_return_requires_complete_plain_root_streams() -> io::Result<()> {
         ),
         ("storage", nested.into_inner().into_inner(), 0),
         ("version 4", v4, 0),
-        ("Package", package_document(PACKAGE_NOTE)?, 0),
         ("PowerPoint", powerpoint_document()?, 0),
         ("Book", compound(&[("/Book", &[0; 8])])?, 0),
         (
@@ -620,6 +626,1017 @@ fn ole_office_receipts_distinguish_selection_and_workbook_survey() -> io::Result
 }
 
 #[test]
+fn ole_project_requires_a_complete_plain_text_header_and_supported_companions() -> io::Result<()> {
+    use ReceiptStage::{OleOfficeKind, OleVbaProject};
+    use StageOutcome::{Incomplete, Unrecognized};
+    use barnacle::objects::ReceiptStep::Call;
+    let project = "/_VBA_PROJECT";
+    let document = compound(&[(project, &STREAM_NOTE[..34])])?;
+    let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+    assert_eq!(result.verdict, Verdict::Miss);
+    let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+    assert!(order.last().unwrap().steps.windows(2).any(|pair| matches!(
+        pair,
+        [
+            Call(OleVbaProject, Unrecognized),
+            Call(OleOfficeKind, Unrecognized)
+        ]
+    )));
+    assert_receipts(
+        &result,
+        Stage::OlePrecedence,
+        ReceiptStage::OlePrecedence,
+        &[(StageOutcome::Returned, 1)],
+        "plain project",
+    );
+
+    for (label, document) in [
+        ("short header", compound(&[(project, &STREAM_NOTE[..33])])?),
+        ("binary", compound(&[(project, &[0; 46])])?),
+        (
+            "other stream",
+            compound(&[(project, STREAM_NOTE), ("/Notes", UNRELATED)])?,
+        ),
+        (
+            "short header with directory",
+            compound(&[(project, &STREAM_NOTE[..33]), ("/dir", DIRECTORY_NOTE)])?,
+        ),
+        (
+            "short directory",
+            compound(&[(project, STREAM_NOTE), ("/dir", b"note")])?,
+        ),
+        (
+            "directory before binary header",
+            compound(&[("/dir", DIRECTORY_NOTE), (project, &[0; 46])])?,
+        ),
+        (
+            "unchecked third stream",
+            compound(&[
+                (project, STREAM_NOTE),
+                ("/dir", DIRECTORY_NOTE),
+                ("/Notes", UNRELATED),
+            ])?,
+        ),
+    ] {
+        let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Incomplete, "{label}");
+        assert_receipts(
+            &result,
+            Stage::OleVbaProject,
+            OleVbaProject,
+            &[(Incomplete, 1)],
+            label,
+        );
+        assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
+const DIRECTORY_NOTE: &[u8] = b"ordinary page text";
+
+#[test]
+fn ole_directory_requires_rejected_readers_and_both_raw_visits() -> io::Result<()> {
+    use ReceiptStage::{
+        OleOfficeKind, OleStream, OleVbaDirectory, OleVbaEligibility, OleVbaProject,
+    };
+    use StageOutcome::{Returned, Unrecognized};
+    use barnacle::objects::ReceiptStep::{Call, Child};
+
+    let word = [0; 0x120];
+    for (name, header, reader) in [
+        (
+            "/WordDocument",
+            word.as_slice(),
+            &[Call(OleOfficeKind, Returned)][..],
+        ),
+        (
+            "/_VBA_PROJECT",
+            STREAM_NOTE.as_slice(),
+            &[
+                Call(OleVbaProject, Unrecognized),
+                Call(OleOfficeKind, Unrecognized),
+            ],
+        ),
+    ] {
+        for note in [DIRECTORY_NOTE, b"map room 10", UNRELATED] {
+            let main = (name, header);
+            let dir = ("/dir", note);
+            for streams in [[main, dir], [dir, main]] {
+                let document = compound(&streams)?;
+                let mut files = Vec::new();
+                let result = scan_document(&document, &Options::default(), |object| {
+                    if object.parents.len() == 1 && !object.normalized {
+                        assert!(object.layer.name.is_some());
+                        files.push(object.bytes.to_vec());
+                    }
+                    Verdict::Miss
+                })?;
+                assert_eq!(result.verdict, Verdict::Miss);
+                assert_eq!(files.len(), 2);
+                assert!(files.iter().any(|b| b == header));
+                assert!(files.iter().any(|b| b == note));
+                let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+                let steps = order.last().unwrap().steps.as_slice();
+                let eligibility = steps
+                    .iter()
+                    .position(|&s| s == Call(OleVbaEligibility, Returned))
+                    .unwrap();
+                let after_reader = steps[eligibility + 1..].strip_prefix(reader).unwrap();
+                assert!(
+                    matches!(
+                        after_reader,
+                        [
+                            Call(OleVbaDirectory, Unrecognized),
+                            Call(OleOfficeKind, Unrecognized),
+                            Child(_),
+                            Call(OleStream, Returned),
+                            Child(_),
+                            Call(OleStream, Returned),
+                            ..
+                        ]
+                    ),
+                    "{name}: {steps:?}"
+                );
+                assert_receipts(
+                    &result,
+                    Stage::OlePrecedence,
+                    ReceiptStage::OlePrecedence,
+                    &[(Returned, 1)],
+                    name,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_directory_withholds_unresolved_readers() -> io::Result<()> {
+    let check = |label: &str, main: (&str, &[u8]), directory: &[u8]| -> io::Result<()> {
+        let document = compound(&[main, ("/dir", directory)])?;
+        let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Incomplete, "{label}");
+        assert_receipts(
+            &result,
+            Stage::OleVbaDirectory,
+            ReceiptStage::OleVbaDirectory,
+            &[(StageOutcome::Incomplete, 1)],
+            label,
+        );
+        assert_receipts(
+            &result,
+            Stage::OleStream,
+            ReceiptStage::OleStream,
+            &[],
+            label,
+        );
+        assert_precedence(&result, false, label);
+        Ok(())
+    };
+    let word = [0; 0x120];
+    let long_note = STREAM_NOTE.repeat(30);
+    let binary_suffix = [DIRECTORY_NOTE, &[0]].concat();
+    for (label, directory) in [
+        ("other ASCII", b"Quarterly notes".as_slice()),
+        ("binary", &[0; 18]),
+        ("unchecked suffix", &binary_suffix),
+        ("input window boundary", &[b'A'; 4096]),
+        ("output window boundary", &long_note),
+    ] {
+        check(label, ("/WordDocument", &word), directory)?;
+        check(label, ("/_VBA_PROJECT", STREAM_NOTE), directory)?;
+    }
+    check("short stream", ("/WordDocument", &word), b"note")?;
+    check(
+        "short Word header",
+        ("/WordDocument", &word[..0x11f]),
+        DIRECTORY_NOTE,
+    )
+}
+
+#[test]
+fn ole_workbook_stop_requires_every_survey_to_return() -> io::Result<()> {
+    let workbook = ole_package::ordinary_workbook();
+    let partial = &workbook[..workbook.len() - 1];
+    for (label, document, proven) in [
+        ("ordinary Book", compound(&[("/Book", &workbook)])?, true),
+        (
+            "two surveys",
+            compound(&[("/Book", &workbook), ("/Workbook", &workbook)])?,
+            true,
+        ),
+        (
+            "incomplete sibling",
+            compound(&[("/Book", &workbook), ("/Workbook", partial)])?,
+            false,
+        ),
+        (
+            "tiny sibling",
+            compound(&[("/Book", &workbook), ("/Small", b"Note")])?,
+            false,
+        ),
+    ] {
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == workbook {
+                return Verdict::Found("workbook".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("workbook".into()), "{label}");
+        assert_precedence(&result, proven, label);
+        assert_receipts(
+            &result,
+            Stage::OleTemporaryPass,
+            ReceiptStage::OleTemporaryPass,
+            &[],
+            label,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_sole_temporary_raw_stop_follows_office_processing() -> io::Result<()> {
+    use ReceiptStage::{BeforeRawDispatch, OlePrecedence, OleStream, OleTemporaryPass};
+    use StageOutcome::Stopped;
+    use barnacle::objects::ReceiptStep::{Call, Child};
+    for (label, document) in [
+        ("Word", compound(&[("/WordDocument", &[0; 0x120])])?),
+        (
+            "plain project",
+            compound(&[("/_VBA_PROJECT", STREAM_NOTE)])?,
+        ),
+        ("Package", package_document(PACKAGE_NOTE)?),
+    ] {
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.parents.len() == 1 && object.layer.name.is_some() {
+                return Verdict::Found("raw".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("raw".into()), "{label}");
+        let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+        assert!(
+            matches!(
+                order.last().unwrap().steps.as_slice(),
+                [
+                    ..,
+                    Child(_),
+                    Call(OleStream, Stopped),
+                    Call(OlePrecedence, Stopped),
+                    Call(OleTemporaryPass, Stopped),
+                    Call(BeforeRawDispatch, Stopped)
+                ]
+            ),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+const JPEG: &[u8] = include_bytes!("fixtures/images/blue.jpg");
+const REPORT: &[u8] = b"-- BIFF content extracted and disassembled from CL_TYPE_MSXL .xls file because a XLM macro was found in the document\n";
+
+#[test]
+fn ole_workbook_picture_follows_the_complete_report() -> io::Result<()> {
+    use ReceiptStage::{
+        OleOfficeKind, OlePrecedence, OleWorkbookImage, OleWorkbookPass, OleWorkbookReport,
+    };
+    use StageOutcome::{Returned, Stopped};
+    use barnacle::objects::ReceiptStep::{Call, Child};
+
+    let document = ole_package::workbook_with_picture(JPEG)?;
+    let options = Options {
+        max_files: 2,
+        max_scan_size: (document.len() + JPEG.len()) as u64,
+        ..Options::default()
+    };
+    for outcome in [Returned, Stopped] {
+        let mut visits = Vec::new();
+        let result = scan_document(&document, &options, |object| {
+            if object.parents.len() == 1 && !object.normalized {
+                if object.bytes == REPORT {
+                    visits.push("report");
+                } else {
+                    assert_eq!(object.bytes, JPEG);
+                    visits.push("image");
+                    if outcome == Stopped {
+                        return Verdict::Found("picture".into());
+                    }
+                }
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(visits, ["report", "image"]);
+        assert_eq!(
+            result.verdict,
+            if outcome == Stopped {
+                Verdict::Found("picture".into())
+            } else {
+                Verdict::Miss
+            }
+        );
+        assert!(!result.limit_reached);
+        let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+        let steps = order.last().unwrap().steps.as_slice();
+        let ordered = steps.windows(7).any(|window| {
+            matches!(
+                window,
+                [
+                    Call(OleOfficeKind, Returned),
+                    Child(_),
+                    Call(OleWorkbookReport, Returned),
+                    Child(_),
+                    Call(OleWorkbookImage, image),
+                    Call(OleWorkbookPass, pass),
+                    Call(OlePrecedence, proof),
+                ] if *image == outcome && *pass == outcome && *proof == outcome
+            )
+        });
+        assert!(ordered, "{steps:?}");
+    }
+    let report = scan_document(&document, &options, |object| {
+        if object.bytes == REPORT {
+            return Verdict::Found("report".into());
+        }
+        assert_ne!(object.bytes, JPEG);
+        Verdict::Miss
+    })?;
+    assert_eq!(report.verdict, Verdict::Found("report".into()));
+    assert_precedence(&report, false, "report stop");
+    Ok(())
+}
+
+#[test]
+fn ole_workbook_picture_visits_require_a_complete_store_and_budget() -> io::Result<()> {
+    let workbook = ole_package::picture_workbook(&[JPEG, JPEG]);
+    let document = compound(&[("/Workbook", &workbook)])?;
+    for winner in [1, 2] {
+        let mut visits = 0;
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == JPEG {
+                visits += 1;
+                if visits == winner {
+                    return Verdict::Found("picture".into());
+                }
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(visits, winner);
+        assert_eq!(result.verdict, Verdict::Found("picture".into()));
+        assert_precedence(&result, true, "immediate image stop");
+    }
+    for (max_files, max_scan_size, count, limited) in [
+        (1, 0, 0, true),
+        (3, (document.len() + REPORT.len() - 1) as u64, 0, true),
+        (2, 0, 1, true),
+        (3, (document.len() + JPEG.len() * 2 - 1) as u64, 1, true),
+        (3, 0, 2, false),
+    ] {
+        let options = Options {
+            max_files,
+            max_scan_size,
+            ..Options::default()
+        };
+        let mut visits = 0;
+        let result = scan_document(&document, &options, |object| {
+            visits += usize::from(object.bytes == JPEG);
+            Verdict::Miss
+        })?;
+        assert_eq!(visits, count);
+        assert_eq!(result.limit_reached, limited);
+        assert_receipts(
+            &result,
+            Stage::OlePrecedence,
+            ReceiptStage::OlePrecedence,
+            (!limited).then_some((StageOutcome::Returned, 1)).as_slice(),
+            "image visits",
+        );
+    }
+    let mut unmatched = workbook.clone();
+    unmatched[24..28].fill(0);
+    let mut wrong_count = workbook.clone();
+    // The store declares one picture but contains two.
+    wrong_count[45] = 0x1f;
+    let mut padded = workbook.clone();
+    padded.extend([0; 1024]);
+    for (label, raw) in [
+        ("padded workbook", padded.as_slice()),
+        ("unmatched worksheet", unmatched.as_slice()),
+        ("store count", wrong_count.as_slice()),
+        ("missing EOF", &workbook[..workbook.len() - 4]),
+    ] {
+        let document = compound(&[("/Workbook", raw)])?;
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == JPEG {
+                return Verdict::Found("picture".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("picture".into()), "{label}");
+        assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_workbook_picture_requires_a_short_report() -> io::Result<()> {
+    // Repeat the empty worksheet with a distinct BOUNDSHEET name and offset per copy.
+    let names = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+    for (count, flushed) in [(2, 0), (names.len(), 4096)] {
+        let mut workbook = ole_package::picture_workbook(&[JPEG]);
+        let sheet = workbook.split_off(workbook.len() - 24);
+        let mut entry = workbook[20..33].to_vec();
+        let mut offset = workbook.len() + (count - 1) * entry.len();
+        let mut directory = Vec::new();
+        for &name in &names[..count] {
+            entry[4..8].copy_from_slice(&u32::try_from(offset).unwrap().to_le_bytes());
+            entry[12] = name;
+            directory.extend_from_slice(&entry);
+            offset += sheet.len();
+        }
+        workbook.splice(20..33, directory);
+        workbook.extend(sheet.repeat(count));
+
+        let document = compound(&[("/Workbook", &workbook)])?;
+        let mut reports = Vec::new();
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes.starts_with(REPORT) {
+                reports.push(object.bytes.len());
+            }
+            if object.bytes == JPEG {
+                return Verdict::Found("picture".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(reports, [REPORT.len() + flushed]);
+        assert_eq!(result.verdict, Verdict::Found("picture".into()));
+        assert!(!result.limit_reached);
+        assert_receipts(
+            &result,
+            Stage::OleWorkbookSurvey,
+            ReceiptStage::OleWorkbookSurvey,
+            &[(StageOutcome::Returned, 1)],
+            "complete worksheet directory",
+        );
+        assert_precedence(&result, flushed == 0, "report size");
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_workbook_returns_require_complete_biff_records() -> io::Result<()> {
+    let globals = ole_package::ordinary_workbook();
+    // BIFF5 uses an eight-byte BOF and a single-byte worksheet name.
+    let mut biff5 = vec![9, 8, 8, 0, 0, 5, 5, 0, 0, 0, 0, 0, 10, 0, 0, 0];
+    let mut sheet = biff5.clone();
+    sheet[6] = 0x10;
+    biff5.splice(12..12, [0x85, 0, 8, 0, 28, 0, 0, 0, 0, 0, 1, b'A']);
+    biff5.extend(sheet);
+    for (stream, workbook) in [
+        ("/Book", &biff5),
+        ("/Workbook", &biff5),
+        ("/Book", &globals),
+        ("/Workbook", &globals),
+    ] {
+        let document = compound(&[(stream, workbook), ("/Notes", STREAM_NOTE)])?;
+        let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Miss);
+        for (stage, receipt, count) in [
+            (Stage::OleWorkbookSurvey, ReceiptStage::OleWorkbookSurvey, 1),
+            (Stage::OleOfficeKind, ReceiptStage::OleOfficeKind, 2),
+            (Stage::OleStream, ReceiptStage::OleStream, 2),
+            (Stage::OlePrecedence, ReceiptStage::OlePrecedence, 1),
+        ] {
+            assert_receipts(
+                &result,
+                stage,
+                receipt,
+                &[(StageOutcome::Returned, count)],
+                stream,
+            );
+        }
+    }
+    let mut unmatched = globals.clone();
+    unmatched[24..28].copy_from_slice(&38u32.to_le_bytes());
+    // Both directory entries point at the same worksheet after the extra record.
+    let mut duplicate = globals.clone();
+    duplicate[24..28].copy_from_slice(&50u32.to_le_bytes());
+    let mut second = duplicate[20..33].to_vec();
+    second[12] = b'B';
+    duplicate.splice(33..33, second);
+    for (label, bytes) in [
+        ("unmatched worksheet offset", unmatched.as_slice()),
+        ("duplicate worksheet offset", duplicate.as_slice()),
+        ("missing EOF", &globals[..globals.len() - 4]),
+        ("short record", &globals[..globals.len() - 1]),
+        ("missing globals", &globals[37..]),
+        ("missing worksheet", &globals[..37]),
+    ] {
+        let document = compound(&[("/Book", bytes)])?;
+        let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Miss);
+        assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_missing_wordbasic_section_has_no_precedence_proof() -> io::Result<()> {
+    // The section starts at EOF. The fixture contains only the header.
+    let mut word = [0; 0x120];
+    word[0x118..0x11c].copy_from_slice(&0x120u32.to_le_bytes());
+    word[0x11c..].copy_from_slice(&1u32.to_le_bytes());
+    let document = compound(&[("/WordDocument", &word)])?;
+    let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+    assert_eq!(result.verdict, Verdict::Incomplete);
+    assert_receipts(
+        &result,
+        Stage::OleOfficeKind,
+        ReceiptStage::OleOfficeKind,
+        &[(StageOutcome::Incomplete, 1)],
+        "missing WordBasic section",
+    );
+    assert_precedence(&result, false, "missing WordBasic section");
+    Ok(())
+}
+
+#[test]
+fn ole_temporary_returns_account_for_every_hashed_file() -> io::Result<()> {
+    let word = [0; 0x120];
+    let mut native = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?
+        .open_stream("/\x01Ole10Native")?
+        .read_to_end(&mut native)?;
+    for (label, document, count) in [
+        ("Word", compound(&[("/WordDocument", &word)])?, 1),
+        (
+            "Word and notes",
+            compound(&[
+                ("/WordDocument", &word),
+                ("/Notes", STREAM_NOTE),
+                ("/Agenda", UNRELATED),
+            ])?,
+            3,
+        ),
+        (
+            "Package and notes",
+            compound(&[("/Notes", STREAM_NOTE), ("/\x01Ole10Native", &native)])?,
+            2,
+        ),
+    ] {
+        let mut files = std::collections::HashSet::new();
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.parents.len() == 1 && !object.normalized && object.bytes != PACKAGE_NOTE {
+                let name = match object.bytes {
+                    b if b == word => "126ea3fd0ff7f18c9c5eec0c07398c49_1",
+                    b if b == native => "e74f5f7bbf0b77708bc591157d708d3d_1",
+                    b if b == STREAM_NOTE => "4358b5009c67d0e31d7fbf1663fcd3bf_1",
+                    UNRELATED => "d0dbdfd8edf8dd1608405055c26adc94_1",
+                    _ => panic!("unexpected stream"),
+                };
+                assert_eq!(
+                    object.layer.name.as_deref(),
+                    Some(name.as_bytes()),
+                    "{label}"
+                );
+                assert!(files.insert(name), "{label}");
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Miss);
+        assert_eq!(files.len() as u64, count);
+        assert_receipts(
+            &result,
+            Stage::OleStream,
+            ReceiptStage::OleStream,
+            &[(StageOutcome::Returned, count)],
+            label,
+        );
+        assert_receipts(
+            &result,
+            Stage::OleTemporaryPass,
+            ReceiptStage::OleTemporaryPass,
+            (count > 1)
+                .then_some((StageOutcome::Returned, 1))
+                .as_slice(),
+            label,
+        );
+        assert_receipts(
+            &result,
+            Stage::OlePrecedence,
+            ReceiptStage::OlePrecedence,
+            &[(StageOutcome::Returned, 1)],
+            label,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_temporary_stop_requires_all_other_raw_streams_to_return() -> io::Result<()> {
+    use ReceiptStage::{BeforeRawDispatch, OlePrecedence, OleStream, OleTemporaryPass};
+    use StageOutcome::{Returned, Stopped};
+    use barnacle::objects::ReceiptStep::{Call, Child};
+    let word = [0; 0x120];
+    let mut native = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?
+        .open_stream("/\x01Ole10Native")?
+        .read_to_end(&mut native)?;
+    for (label, path, data, sibling, attachments) in [
+        (
+            "Word",
+            "/WordDocument",
+            word.as_slice(),
+            ("/Notes", STREAM_NOTE.as_slice()),
+            0,
+        ),
+        (
+            "Word and dir",
+            "/WordDocument",
+            word.as_slice(),
+            ("/dir", DIRECTORY_NOTE),
+            0,
+        ),
+        (
+            "project and dir",
+            "/_VBA_PROJECT",
+            STREAM_NOTE,
+            ("/dir", b"map room 10"),
+            0,
+        ),
+        (
+            "Package",
+            "/\x01Ole10Native",
+            native.as_slice(),
+            ("/Notes", STREAM_NOTE),
+            1,
+        ),
+    ] {
+        let document = compound(&[(path, data), sibling])?;
+        let exact =
+            (document.len() + data.len() + sibling.1.len() + attachments * PACKAGE_NOTE.len())
+                as u64;
+        for (nth, max_scan_size, max_files, proven) in [
+            (1, 0, 0, false),
+            (2, 0, 0, true),
+            (2, exact, 0, false),
+            (2, 0, 3 + attachments, false),
+        ] {
+            let options = Options {
+                max_scan_size,
+                max_files,
+                ..Options::default()
+            };
+            let mut visits = 0;
+            let result = scan_document(&document, &options, |object| {
+                if object.parents.len() == 1 && !object.normalized {
+                    visits += 1;
+                    if visits == attachments + nth {
+                        return Verdict::Found("note".into());
+                    }
+                }
+                Verdict::Miss
+            })?;
+            assert_eq!(result.verdict, Verdict::Found("note".into()), "{label}");
+            assert_eq!(visits, attachments + nth, "{label}");
+            assert_precedence(&result, proven, label);
+            if proven {
+                let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+                assert!(
+                    matches!(
+                        order.last().unwrap().steps.as_slice(),
+                        [
+                            ..,
+                            Child(_),
+                            Call(OleStream, Returned),
+                            Child(_),
+                            Call(OleStream, Stopped),
+                            Call(OlePrecedence, Stopped),
+                            Call(OleTemporaryPass, Stopped),
+                            Call(BeforeRawDispatch, Stopped)
+                        ]
+                    ),
+                    "{label}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn denied_replay_skips_nested_document_digest() -> io::Result<()> {
+    let doc = compound(&[("/WordDocument", &[0; 0x120]), ("/Notes", STREAM_NOTE)])?;
+    let archive = zip::zip(&[("report.doc", &doc)], true, false, false)?;
+    let directory = tempfile::tempdir()?;
+    let stopped = std::cell::Cell::new(false);
+    let mut requested = false;
+    let result = scan_with_document_evidence(
+        ScanInput {
+            bytes: &archive,
+            options: &Options::default(),
+            temporary_directory: directory.path(),
+            rules: document_rules(),
+            file_magic: None,
+        },
+        || {
+            requested = true;
+            false
+        },
+        |object, _| {
+            if object.parents.len() == 2 && !object.normalized {
+                stopped.set(true);
+                return Ok(Verdict::Found("note".into()));
+            }
+            Ok(Verdict::Miss)
+        },
+        || {
+            // Hashing even the first chunk after the match would exceed the deadline.
+            if stopped.get() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(())
+        },
+    )?;
+    assert!(requested);
+    assert_eq!(result.verdict, Verdict::Found("note".into()));
+    assert!(!result.stage_evidence.office_order_verified());
+    assert_eq!(
+        result.stage_evidence.count(
+            StageScope::Object("CL_TYPE_MSOLE2"),
+            Stage::OlePrecedence,
+            StageOutcome::Stopped,
+        ),
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Result<()> {
+    use StageOutcome::{Returned, Stopped};
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        SameStop,
+        SameSignatureOnSibling,
+        OtherSignatureOnSibling,
+        ChangedSignature,
+        MissingStop,
+        FileBudget,
+        ByteBudget,
+        Interrupted,
+    }
+    let word = [0; 0x120];
+    let mut native = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?
+        .open_stream("/\x01Ole10Native")?
+        .read_to_end(&mut native)?;
+    let directory = tempfile::tempdir()?;
+    for (path, data, attachments) in [
+        ("/WordDocument", word.as_slice(), 0),
+        ("/\x01Ole10Native", native.as_slice(), 1),
+    ] {
+        let document = compound(&[
+            (path, data),
+            ("/Notes", STREAM_NOTE),
+            ("/Agenda", UNRELATED),
+        ])?;
+        let exact = document.len()
+            + data.len()
+            + STREAM_NOTE.len()
+            + UNRELATED.len()
+            + attachments * PACKAGE_NOTE.len();
+        for case in [
+            Case::SameStop,
+            Case::SameSignatureOnSibling,
+            Case::OtherSignatureOnSibling,
+            Case::ChangedSignature,
+            Case::MissingStop,
+            Case::FileBudget,
+            Case::ByteBudget,
+            Case::Interrupted,
+        ] {
+            let label = format!("{path} {case:?}");
+            let mut options = Options::default();
+            match case {
+                Case::FileBudget => options.max_files = 4 + attachments,
+                Case::ByteBudget => options.max_scan_size = exact as u64,
+                _ => (),
+            }
+            let mut visits = Vec::new();
+            let mut payloads = 0;
+            let result = scan_with_document_evidence(
+                ScanInput {
+                    bytes: &document,
+                    options: &options,
+                    temporary_directory: directory.path(),
+                    rules: document_rules(),
+                    file_magic: None,
+                },
+                || true,
+                |object, _| {
+                    if object.parents.len() != 1 || object.normalized {
+                        return Ok(Verdict::Miss);
+                    }
+                    if object.bytes == PACKAGE_NOTE {
+                        payloads += 1;
+                        return Ok(Verdict::Miss);
+                    }
+                    // Pick the first hashed name seen on this filesystem.
+                    let name = object.layer.name.as_deref().unwrap();
+                    visits.push(name.to_vec());
+                    assert!(visits.len() <= 4, "{label}");
+                    let found = || Verdict::Found("note".into());
+                    if visits.len() == 1 {
+                        return Ok(found());
+                    }
+                    if name == visits[0] {
+                        return Ok(match case {
+                            Case::ChangedSignature => Verdict::Found("changed".into()),
+                            Case::MissingStop => Verdict::Miss,
+                            _ => found(),
+                        });
+                    }
+                    Ok(match case {
+                        Case::SameSignatureOnSibling => found(),
+                        Case::OtherSignatureOnSibling => Verdict::Found("competing".into()),
+                        Case::Interrupted => return Err(io::ErrorKind::Interrupted.into()),
+                        _ => Verdict::Miss,
+                    })
+                },
+                || Ok(()),
+            );
+            let limited = matches!(case, Case::FileBudget | Case::ByteBudget);
+            assert_eq!(
+                payloads,
+                attachments * if limited { 1 } else { 2 },
+                "{label}"
+            );
+            match case {
+                Case::FileBudget | Case::ByteBudget => assert_eq!(visits.len(), 1, "{label}"),
+                Case::SameSignatureOnSibling
+                | Case::OtherSignatureOnSibling
+                | Case::Interrupted => {
+                    assert_eq!(visits.len(), 2, "{label}");
+                    assert_ne!(visits[0], visits[1], "{label}");
+                }
+                _ => {
+                    assert_eq!(visits.len(), 4, "{label}");
+                    assert_eq!(visits[0], visits[3], "{label}");
+                    let unique: std::collections::HashSet<_> = visits[1..].iter().collect();
+                    assert_eq!(unique.len(), 3, "{label}");
+                }
+            }
+            if case == Case::Interrupted {
+                assert!(
+                    matches!(result, Err(e) if e.kind() == io::ErrorKind::Interrupted),
+                    "{label}"
+                );
+                continue;
+            }
+            let result = result?;
+            let verified = case == Case::SameStop;
+            assert_eq!(result.verdict, Verdict::Found("note".into()), "{label}");
+            assert_eq!(
+                result.stage_evidence.office_order_verified(),
+                verified,
+                "{label}"
+            );
+            assert_precedence(&result, verified, &label);
+            assert_receipts(
+                &result,
+                Stage::OleStream,
+                ReceiptStage::OleStream,
+                if verified {
+                    &[(Returned, 2), (Stopped, 1)]
+                } else {
+                    &[(Stopped, 1)]
+                },
+                &label,
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_temporary_returns_withhold_uncertain_passes() -> io::Result<()> {
+    let word = [0; 0x120];
+    let ordinary = compound(&[("/WordDocument", &word), ("/Notes", STREAM_NOTE)])?;
+    let exact = (ordinary.len() + word.len() + STREAM_NOTE.len()) as u64;
+    for (label, document, max_scan_size, max_files) in [
+        (
+            "short Word header",
+            compound(&[("/WordDocument", UNRELATED)])?,
+            0,
+            0,
+        ),
+        (
+            "duplicate normalized name",
+            compound(&[
+                ("/WordDocument", &word),
+                ("/\x02Notes", STREAM_NOTE),
+                ("/_2_notes", UNRELATED),
+            ])?,
+            0,
+            0,
+        ),
+        (
+            "MSO",
+            compound(&[
+                ("/WordDocument", &word),
+                ("/Notes", &powerpoint_stream()?[8..]),
+            ])?,
+            0,
+            0,
+        ),
+        ("no spare bytes", ordinary.clone(), exact, 0),
+        ("no spare file slot", ordinary, 0, 3),
+    ] {
+        let options = Options {
+            max_scan_size,
+            max_files,
+            ..Options::default()
+        };
+        let result = scan_document(&document, &options, |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Miss, "{label}");
+        assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_package_return_requires_exact_header_and_full_raw_pass() -> io::Result<()> {
+    let package = package_document(PACKAGE_NOTE)?;
+    let mut native = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(&package))?
+        .open_stream("/\x01Ole10Native")?
+        .read_to_end(&mut native)?;
+    let mut short_header = native.clone();
+    short_header[..4].copy_from_slice(&0u32.to_le_bytes());
+    let budget = (package.len() + PACKAGE_NOTE.len() + native.len()) as u64;
+    let mut children = Vec::new();
+    let result = scan_document(&package, &Options::default(), |object| {
+        if !object.parents.is_empty() && !object.normalized {
+            children.push((object.layer.name.clone(), object.bytes.to_vec()));
+        }
+        Verdict::Miss
+    })?;
+    assert_eq!(result.verdict, Verdict::Miss);
+    let name = b"e74f5f7bbf0b77708bc591157d708d3d_1"
+        .to_vec()
+        .into_boxed_slice();
+    assert_eq!(
+        children,
+        [(None, PACKAGE_NOTE.to_vec()), (Some(name), native.clone())]
+    );
+    for (stage, receipt) in [
+        (Stage::OleNativePayload, ReceiptStage::OleNativePayload),
+        (Stage::OleOfficeKind, ReceiptStage::OleOfficeKind),
+        (Stage::OleStream, ReceiptStage::OleStream),
+        (Stage::OlePrecedence, ReceiptStage::OlePrecedence),
+    ] {
+        assert_receipts(
+            &result,
+            stage,
+            receipt,
+            &[(StageOutcome::Returned, 1)],
+            "Package",
+        );
+    }
+
+    for (label, document, max_scan_size) in [
+        (
+            "outer size",
+            compound(&[("/\x01Ole10Native", &short_header)])?,
+            0,
+        ),
+        (
+            "inner size",
+            package_document_with_size(PACKAGE_NOTE, PACKAGE_NOTE.len() as u32 - 1)?,
+            0,
+        ),
+        (
+            "extra stream",
+            compound(&[("/\x01Ole10Native", &native), ("/Small", b"Note")])?,
+            0,
+        ),
+        ("raw budget", package, budget - 1),
+    ] {
+        let options = Options {
+            max_scan_size,
+            ..Options::default()
+        };
+        let result = scan_document(&document, &options, |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Miss, "{label}");
+        assert_eq!(result.limit_reached, max_scan_size != 0, "{label}");
+        assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
+#[test]
 fn ole_package_receipts_distinguish_admission_and_short_payloads() -> io::Result<()> {
     use StageOutcome::{Incomplete, Returned, Stopped, Unrecognized};
 
@@ -684,7 +1701,17 @@ fn ole_package_receipts_distinguish_admission_and_short_payloads() -> io::Result
         };
         assert_eq!(result.verdict, verdict, "{label}");
         assert_eq!(result.limit_reached, outcome == Incomplete, "{label}");
-        assert_precedence(&result, outcome == Stopped, label);
+        if outcome == Returned {
+            assert_receipts(
+                &result,
+                Stage::OlePrecedence,
+                ReceiptStage::OlePrecedence,
+                &[(Returned, 1)],
+                label,
+            );
+        } else {
+            assert_precedence(&result, outcome == Stopped, label);
+        }
         assert_eq!(
             (payloads, children),
             (payload_count, child_count),
@@ -701,64 +1728,283 @@ fn ole_package_receipts_distinguish_admission_and_short_payloads() -> io::Result
     Ok(())
 }
 
+fn short_package(note: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let document = package_document_with_size(note, note.len() as u32 + 1)?;
+    let mut native = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(&document))?
+        .open_stream("/\x01Ole10Native")?
+        .read_to_end(&mut native)?;
+    Ok((document, native))
+}
+
 #[test]
 fn ole_package_short_copy_retains_only_full_blocks() -> io::Result<()> {
+    use ReceiptStage::{
+        OleNativePayload, OleOfficeKind, OlePackageShortCopy, OlePrecedence, OleStream,
+    };
+    use StageOutcome::{Returned, Stopped, Unrecognized};
+    use barnacle::objects::ReceiptStep::{Call, Child};
     let long = long_package_note();
-    let short_size = PACKAGE_NOTE.len() as u32 + 1;
-    let mut unframed = short_size.to_le_bytes().to_vec();
-    unframed.extend_from_slice(PACKAGE_NOTE);
-    for (label, document, note, retained) in [
-        (
-            "short first block",
-            package_document_with_size(PACKAGE_NOTE, short_size)?,
-            PACKAGE_NOTE.as_slice(),
-            None,
-        ),
-        (
-            "short unframed block",
-            compound(&[("/\x01Ole10Native", &unframed)])?,
-            PACKAGE_NOTE.as_slice(),
-            None,
-        ),
-        (
-            "short tail",
-            package_document_with_size(&long, long.len() as u32 + 1)?,
-            long.as_slice(),
-            Some(&long[..2 * PACKAGE_BLOCK]),
-        ),
+    for (available, blocks) in [
+        (0, 0),
+        (PACKAGE_NOTE.len(), 0),
+        (PACKAGE_BLOCK - 1, 0),
+        (PACKAGE_BLOCK, 1),
+        (PACKAGE_BLOCK + 1, 1),
+        (2 * PACKAGE_BLOCK - 1, 1),
+        (2 * PACKAGE_BLOCK, 2),
+        (2 * PACKAGE_BLOCK + 1, 2),
+        (long.len(), 2),
     ] {
-        let options = Options {
-            scan_html: false,
-            ..Options::default()
-        };
-        let mut raw = 0;
-        let mut extracted = 0;
-        let result = scan_document(&document, &options, |object| {
-            if object.parents.is_empty() {
-                return Verdict::Miss;
+        let (document, native) = short_package(&long[..available])?;
+        let retained = &long[..blocks * PACKAGE_BLOCK];
+        let copy = if blocks == 0 { Unrecognized } else { Returned };
+        for (name, target) in [
+            ("return", None),
+            ("raw", Some(native.as_slice())),
+            ("retained", Some(retained)),
+        ] {
+            let payload_stop = target == Some(retained);
+            if payload_stop && retained.is_empty() {
+                continue;
             }
-            assert_eq!(object.parents.len(), 1, "{label}");
-            assert_eq!(object.parents[0].file_type, "CL_TYPE_MSOLE2", "{label}");
-            if Some(object.bytes) == retained {
-                extracted += 1;
-                return Verdict::Found("Local.RetainedPackage".into());
+            let payload = if payload_stop { Stopped } else { copy };
+            let outcome = if target.is_some() { Stopped } else { Returned };
+            let mut expected = Vec::new();
+            if blocks != 0 {
+                expected.push((None, retained));
             }
-            assert!(
-                object.bytes.len() > note.len() && object.bytes.ends_with(note),
+            if !payload_stop {
+                expected.push((
+                    Some(b"e74f5f7bbf0b77708bc591157d708d3d_1".as_slice()),
+                    native.as_slice(),
+                ));
+            }
+            let options = Options {
+                scan_html: false,
+                max_files: 1 + expected.len(),
+                max_scan_size: (document.len()
+                    + expected.iter().map(|(_, b)| b.len()).sum::<usize>())
+                    as u64,
+                ..Options::default()
+            };
+            let label = format!("{name} with {available} bytes");
+            let mut children = expected.into_iter();
+            let result = scan_document(&document, &options, |object| {
+                if object.parents.is_empty() || object.normalized {
+                    return Verdict::Miss;
+                }
+                assert_eq!(object.parents.len(), 1);
+                assert_eq!(object.parents[0].file_type, "CL_TYPE_MSOLE2");
+                let (filename, bytes) = children.next().expect("unexpected Package child");
+                assert_eq!(object.layer.name.as_deref(), filename, "{label}");
+                assert!(object.bytes == bytes, "{label}");
+                if Some(object.bytes) == target {
+                    return Verdict::Found(name.into());
+                }
+                Verdict::Miss
+            })?;
+            assert!(children.next().is_none(), "{label}");
+            assert_eq!(
+                result.verdict,
+                target.map_or(Verdict::Miss, |_| Verdict::Found(name.into())),
                 "{label}"
             );
-            raw += 1;
+            assert!(!result.handler_omission && !result.limit_reached, "{label}");
+            assert_eq!(result.finished, target.is_none(), "{label}");
+            for (stage, receipt, outcome) in [
+                (Stage::OlePackageShortCopy, OlePackageShortCopy, copy),
+                (Stage::OleNativePayload, OleNativePayload, payload),
+                (Stage::OlePrecedence, OlePrecedence, outcome),
+            ] {
+                assert_receipts(&result, stage, receipt, &[(outcome, 1)], &label);
+            }
+            assert_receipts(
+                &result,
+                Stage::OleStream,
+                OleStream,
+                (!payload_stop).then_some((outcome, 1)).as_slice(),
+                &label,
+            );
+            let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+            let steps = order.last().unwrap().steps.as_slice();
+            let at = steps
+                .iter()
+                .position(|&s| s == Call(OlePackageShortCopy, copy))
+                .unwrap();
+            let mut rest = &steps[at + 1..];
+            if blocks != 0 {
+                let [Child(_), tail @ ..] = rest else {
+                    panic!("{label}: {steps:?}")
+                };
+                rest = tail;
+            }
+            let rest = rest
+                .strip_prefix(&[Call(OleNativePayload, payload)])
+                .unwrap();
+            if payload_stop {
+                assert_eq!(rest.first(), Some(&Call(OlePrecedence, Stopped)), "{label}");
+            } else {
+                assert!(
+                    matches!(rest, [
+                    Call(OleOfficeKind, Returned),
+                    Child(_),
+                    Call(OleStream, raw),
+                    Call(OlePrecedence, proof),
+                    ..
+                ] if *raw == outcome && *proof == outcome),
+                    "{label}: {steps:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_package_short_copy_respects_payload_and_raw_limits() -> io::Result<()> {
+    use StageOutcome::{Incomplete, Returned};
+    let note = long_package_note();
+    let (document, native) = short_package(&note[..PACKAGE_BLOCK + 1])?;
+    let payload_budget = document.len() + PACKAGE_BLOCK;
+    for (label, max_scan_size, max_files, reason, payload) in [
+        (
+            "payload bytes",
+            payload_budget - 1,
+            0,
+            Limit::MaxScanSize,
+            Incomplete,
+        ),
+        (
+            "raw bytes",
+            payload_budget + native.len() - 1,
+            0,
+            Limit::MaxScanSize,
+            Returned,
+        ),
+        ("payload slot", 0, 1, Limit::MaxFiles, Incomplete),
+        ("raw slot", 0, 2, Limit::MaxFiles, Returned),
+    ] {
+        let options = Options {
+            max_scan_size: max_scan_size as u64,
+            max_files,
+            scan_html: false,
+            alert_exceeds_max: true,
+            ..Options::default()
+        };
+        let mut visits = 0;
+        let result = scan_document(&document, &options, |object| {
+            if !object.parents.is_empty() && !object.normalized {
+                assert!(object.bytes == &note[..PACKAGE_BLOCK], "{label}");
+                visits += 1;
+            }
             Verdict::Miss
         })?;
-        assert_eq!(extracted, usize::from(retained.is_some()), "{label}");
-        assert_eq!(raw, usize::from(retained.is_none()), "{label}");
-        let verdict = retained.map_or(Verdict::Miss, |_| {
-            Verdict::Found("Local.RetainedPackage".into())
-        });
-        assert_eq!(result.verdict, verdict, "{label}");
-        assert!(result.handler_omission, "{label}");
+        assert_eq!(visits, usize::from(payload == Returned), "{label}");
+        assert!(result.limit_reached, "{label}");
+        assert_eq!(result.handler_omission, payload == Incomplete, "{label}");
+        assert_receipts(
+            &result,
+            Stage::OlePackageShortCopy,
+            ReceiptStage::OlePackageShortCopy,
+            (payload == Returned).then_some((Returned, 1)).as_slice(),
+            label,
+        );
+        assert_eq!(
+            result.verdict,
+            Verdict::Found(reason.signature()),
+            "{label}"
+        );
+        assert_receipts(
+            &result,
+            Stage::OleNativePayload,
+            ReceiptStage::OleNativePayload,
+            &[(payload, 1)],
+            label,
+        );
         assert_precedence(&result, false, label);
-        assert!(!result.limit_reached, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_package_short_copy_cancellation_precedes_the_raw_stream() -> io::Result<()> {
+    let note = long_package_note();
+    let (document, _) = short_package(&note)?;
+    let directory = tempfile::tempdir()?;
+    let visited = std::cell::Cell::new(false);
+    let result = scan_with_file_magic_result(
+        &document,
+        &Options {
+            scan_html: false,
+            ..Options::default()
+        },
+        directory.path(),
+        document_rules(),
+        None,
+        |object, _| {
+            if !object.parents.is_empty() && !object.normalized {
+                assert!(!visited.replace(true));
+                assert!(object.bytes == &note[..2 * PACKAGE_BLOCK]);
+            }
+            Ok(Verdict::Miss)
+        },
+        || {
+            if visited.get() {
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(visited.get());
+    assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::Interrupted));
+    Ok(())
+}
+
+#[test]
+fn ole_package_short_copy_requires_a_single_verified_frame() -> io::Result<()> {
+    let (_, native) = short_package(PACKAGE_NOTE)?;
+    let path = "/\x01Ole10Native";
+    let mut unframed = (PACKAGE_NOTE.len() as u32 + 1).to_le_bytes().to_vec();
+    unframed.extend_from_slice(PACKAGE_NOTE);
+    let mut wrong_outer = native.clone();
+    wrong_outer[..4].copy_from_slice(&0u32.to_le_bytes());
+    let mut v4 = cfb::CompoundFile::create_with_version(cfb::Version::V4, Cursor::new(Vec::new()))?;
+    v4.create_stream(path)?.write_all(&native)?;
+    for (label, document, raw) in [
+        ("unframed", compound(&[(path, &unframed)])?, &unframed),
+        (
+            "outer size",
+            compound(&[(path, &wrong_outer)])?,
+            &wrong_outer,
+        ),
+        (
+            "extra stream",
+            compound(&[(path, &native), ("/Notes", STREAM_NOTE)])?,
+            &native,
+        ),
+        ("version four", v4.into_inner().into_inner(), &native),
+    ] {
+        let mut visits = 0;
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.parents.len() == 1 && !object.normalized {
+                assert!(object.layer.name.is_some(), "{label}");
+                visits += usize::from(object.bytes == raw);
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(visits, 1, "{label}");
+        assert_eq!(result.verdict, Verdict::Miss, "{label}");
+        assert!(result.handler_omission, "{label}");
+        assert_receipts(
+            &result,
+            Stage::OlePackageShortCopy,
+            ReceiptStage::OlePackageShortCopy,
+            &[],
+            label,
+        );
+        assert_precedence(&result, false, label);
         assert_receipts(
             &result,
             Stage::OleNativePayload,

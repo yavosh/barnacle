@@ -25,6 +25,10 @@ struct Opening {
 }
 
 impl Directory {
+    pub(super) fn matches(self, first: usize, members: usize) -> bool {
+        self.first == first && self.members == members
+    }
+
     pub(super) fn read(dictionary: &[u8]) -> Option<Self> {
         // The pinned reader requires this contiguous spelling when interpreting the directory.
         if !dictionary.windows(12).any(|s| s == b"/Type/ObjStm") {
@@ -227,6 +231,12 @@ pub(super) struct Packed {
     pub(super) obfuscated_name: bool,
 }
 
+#[derive(Default)]
+pub(super) struct Inspection {
+    pub(super) retain: bool,
+    pub(super) passive: bool,
+}
+
 impl Packed {
     pub(super) fn new(
         directory: &Path,
@@ -256,14 +266,14 @@ impl Packed {
         pdf: &mut super::Pdf<'_>,
         mut hooks: Option<&mut super::Hooks<'_>>,
         sink: &mut dyn ChildSink,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Inspection> {
         let data = source.as_ref();
         let Some((index, body)) = data.split_at_checked(directory.first) else {
             if let Some(hooks) = hooks {
                 hooks.unknown_objects();
             }
             sink.record_native_stage(Stage::PdfPackedDirectory, StageOutcome::Incomplete);
-            return Ok(false);
+            return Ok(Inspection::default());
         };
         // Packed starts refer to the decoded carrier. Verify its simple numeric
         // directory before exposing these offsets to the bytecode API.
@@ -422,7 +432,10 @@ impl Packed {
                 StageOutcome::Incomplete
             },
         );
-        Ok(retain)
+        Ok(Inspection {
+            retain,
+            passive: complete && self.deferred.is_empty() && !self.obfuscated_name,
+        })
     }
 
     fn defer(

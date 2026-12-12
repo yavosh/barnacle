@@ -39,19 +39,27 @@ fn selects_temporary(entry: &Stream) -> bool {
 enum Prefix {
     Unknown,
     OnTheFly,
+    Workbook,
+    Word,
+    PlainProject,
     Package,
+    PackageEmpty,
+    PackageReturned,
     PowerPoint,
 }
 
 impl Prefix {
     fn select(directory: &Inventory, verified: bool, temporary: bool) -> Self {
         let streams = &directory.streams;
-        if !verified
-            || streams
-                .iter()
-                .any(|e| office::is_workbook(e) || named(e, &["fileheader"]))
-        {
+        if !verified || streams.iter().any(|e| named(e, &["fileheader"])) {
             return Self::Unknown;
+        }
+        if streams.iter().any(office::is_workbook) {
+            return if temporary {
+                Self::Unknown
+            } else {
+                Self::Workbook
+            };
         }
         if !temporary {
             return Self::OnTheFly;
@@ -76,12 +84,42 @@ impl Prefix {
                 Self::Unknown
             };
         }
+        if package.is_none() && streams.iter().any(|e| named(e, &["worddocument"])) {
+            return Self::Word;
+        }
         // All folders must be ancestors of the Package. This excludes sibling traversal order.
         let folders = directory.members.len() - streams.len();
         if package.is_some_and(|e| e.depth == folders + 1) && streams.iter().all(|e| e.size > 5) {
             Self::Package
         } else {
             Self::Unknown
+        }
+    }
+
+    fn plain_temporary(self) -> bool {
+        matches!(
+            self,
+            Self::Word | Self::PlainProject | Self::PackageEmpty | Self::PackageReturned
+        )
+    }
+
+    fn record_temporary(
+        self,
+        directory: &Inventory,
+        before: usize,
+        outcome: StageOutcome,
+        sink: &mut dyn ChildSink,
+    ) {
+        let expected = directory.streams.len() + usize::from(self == Self::PackageReturned);
+        if self.plain_temporary()
+            && sink.recorded_limit().is_none()
+            && sink.files_scanned().checked_sub(before) == Some(expected)
+        {
+            sink.record_native_stage(Stage::OlePrecedence, outcome);
+            // The one-stream shortcut does not call the directory scanner.
+            if outcome == StageOutcome::Stopped && directory.streams.len() == 1 {
+                sink.record_native_stage(Stage::OleTemporaryPass, outcome);
+            }
         }
     }
 
@@ -147,7 +185,67 @@ fn visit_child(
     Ok(stopped)
 }
 
-fn payload(stream: Input, mut prefix: Prefix, sink: &mut dyn ChildSink) -> io::Result<bool> {
+const COPY_BLOCK: usize = 8192;
+
+// Stock writes only full requests. Verify the discarded tail and EOF before
+// visiting the retained blocks, including when the first request was short.
+fn short_payload(
+    mut input: BufReader<Input<'_>>,
+    retained: u64,
+    tail: usize,
+    prefix: &mut Prefix,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
+    let child = if retained == 0 {
+        None
+    } else {
+        let mut blocks = input.by_ref().take(retained);
+        let snapshot = sink.read_child(&mut blocks)?;
+        if snapshot.is_none() || blocks.limit() != 0 {
+            sink.record_handler_omission();
+            sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
+            return Ok(false);
+        }
+        snapshot
+    };
+    sink.check()?;
+    let mut scratch = [0; COPY_BLOCK];
+    input
+        .read_exact(&mut scratch[..tail])
+        .map_err(input::mark)?;
+    if !input.fill_buf()?.is_empty() {
+        sink.record_handler_omission();
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
+        return Ok(false);
+    }
+    let Some(child) = child else {
+        sink.record_native_stage(Stage::OlePackageShortCopy, StageOutcome::Unrecognized);
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Unrecognized);
+        *prefix = Prefix::PackageEmpty;
+        return Ok(false);
+    };
+    sink.record_native_stage(Stage::OlePackageShortCopy, StageOutcome::Returned);
+    let before = sink.files_scanned();
+    let stopped = sink.visit_snapshot(child, None, None)?;
+    if sink.recorded_limit().is_some() || sink.files_scanned().checked_sub(before) != Some(1) {
+        sink.record_handler_omission();
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
+    } else if stopped {
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Stopped);
+        prefix.record(sink);
+    } else {
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Returned);
+        *prefix = Prefix::PackageReturned;
+    }
+    Ok(stopped)
+}
+
+fn payload(
+    stream: Input,
+    single_root: bool,
+    prefix: &mut Prefix,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
     let total = stream.len();
     let mut input = BufReader::new(stream);
     if total < 4 {
@@ -155,6 +253,7 @@ fn payload(stream: Input, mut prefix: Prefix, sink: &mut dyn ChildSink) -> io::R
         return Ok(false);
     }
     let mut n = size(&mut input)?;
+    let framed = u64::from(n) == total - 4;
     if u64::from(n) <= total - 4 {
         let mut scratch = [0; 8];
         input.read_exact(&mut scratch[..2]).map_err(input::mark)?;
@@ -170,12 +269,24 @@ fn payload(stream: Input, mut prefix: Prefix, sink: &mut dyn ChildSink) -> io::R
         n = size(&mut input)?;
     }
     let declared_size = u64::from(n);
-    let mut bytes = declared_size.min(total - input.stream_position()?);
+    let available = total - input.stream_position()?;
+    let mut bytes = declared_size.min(available);
     let short_copy = bytes < declared_size;
     if short_copy {
-        // Stock writes a block only after reading all of its requested bytes.
-        const COPY_BLOCK: u64 = 8192;
-        bytes -= bytes % COPY_BLOCK;
+        let tail = bytes % COPY_BLOCK as u64;
+        bytes -= tail;
+        if single_root
+            && framed
+            && *prefix == Prefix::Package
+            && sink.recorded_limit().is_none()
+            && sink.child_limit().is_none()
+            && sink
+                .size_limit(if bytes == 0 { total } else { bytes })
+                .is_none()
+        {
+            return short_payload(input, bytes, tail as usize, prefix, sink)
+                .inspect_err(|_| sink.record_handler_omission());
+        }
         sink.record_handler_omission();
     }
     if bytes <= 5 || sink.skip_declared_size(bytes) {
@@ -192,14 +303,19 @@ fn payload(stream: Input, mut prefix: Prefix, sink: &mut dyn ChildSink) -> io::R
         sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
         return Ok(stopped);
     }
-    visit_child(
+    let stopped = visit_child(
         input.take(bytes),
         declared_size,
         None,
         Stage::OleNativePayload,
-        &mut prefix,
+        prefix,
         sink,
-    )
+    )?;
+    // Require both size fields to account for all bytes, including the parsed header.
+    if !stopped && *prefix == Prefix::Package && framed && declared_size == available {
+        *prefix = Prefix::PackageReturned;
+    }
+    Ok(stopped)
 }
 
 fn raw(
@@ -231,6 +347,11 @@ fn raw(
         let declared_size = if probe_mso {
             mso::probe(&mut stream)?
         } else {
+            // Temporary files stay raw. Do not qualify MSO wrappers as plain streams.
+            if prefix.plain_temporary() && mso::probe(&mut stream)?.is_some() {
+                *prefix = Prefix::Unknown;
+                stream.rewind()?;
+            }
             None
         };
         Ok((stream, declared_size))
@@ -299,7 +420,8 @@ fn native_payload(
     doc: &mut Document,
     directory: &Inventory,
     entry: &Stream,
-    prefix: Prefix,
+    single_root: bool,
+    prefix: &mut Prefix,
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
     let stream = Input::open(doc, directory, entry).inspect_err(|error| {
@@ -307,12 +429,10 @@ fn native_payload(
             sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
         }
     })?;
-    let prefix = if stream.len() == entry.size {
-        prefix
-    } else {
-        Prefix::Unknown
-    };
-    match payload(stream, prefix, sink) {
+    if stream.len() != entry.size {
+        *prefix = Prefix::Unknown;
+    }
+    match payload(stream, single_root, prefix, sink) {
         Err(error) if input::malformed(&error) => {
             sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
             if error.kind() == io::ErrorKind::UnexpectedEof {
@@ -390,7 +510,9 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         },
     );
     let mut prefix = Prefix::select(&directory, verified, temporary_pass);
-    if prefix == Prefix::OnTheFly && directory::possible_encryption(bytes) {
+    if matches!(prefix, Prefix::OnTheFly | Prefix::Workbook)
+        && directory::possible_encryption(bytes)
+    {
         prefix = Prefix::Unknown;
     }
     if let Some(flags) = hwp::header(&mut doc, &directory, sink)? {
@@ -406,6 +528,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         }
         return hwp::scan(&mut doc, &directory, flags, sink);
     }
+    let before = sink.files_scanned();
     if temporary_pass {
         // Root Package attachments precede the Office-specific passes.
         for entry in directory
@@ -414,15 +537,46 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             .rev()
             .filter(|e| e.depth == 1 && native(&e.name))
         {
-            if native_payload(&mut doc, &directory, entry, prefix, sink)? {
+            let single_root = directory.streams.len() == 1
+                && directory.plain_root_streams(bytes)
+                && !directory::possible_encryption(bytes);
+            if native_payload(&mut doc, &directory, entry, single_root, &mut prefix, sink)? {
                 return Ok(Handling::Stopped);
             }
         }
     }
-    let mut pictures = false;
+    let mut pictures = None;
+    // Stock checks the project and WordBasic readers before the directory reader.
+    let vba_directory = if directory.streams.len() == 2
+        && directory
+            .streams
+            .iter()
+            .any(|e| named(e, &["worddocument", "_vba_project"]))
+    {
+        directory.streams.iter().find(|e| named(e, &["dir"]))
+    } else {
+        None
+    };
     for entry in &directory.streams {
+        if vba_directory.is_some() && named(entry, &["dir"]) {
+            continue;
+        }
         if temporary_pass && named(entry, &["_vba_project", "dir"]) {
-            return Ok(Handling::Incomplete);
+            let excluded = verified
+                && (directory.streams.len() == 1 || vba_directory.is_some())
+                && directory.plain_root_streams(bytes)
+                && named(entry, &["_vba_project"])
+                && office::plain_project(&mut doc, &directory, entry, sink).inspect_err(|_| {
+                    sink.record_native_stage(Stage::OleVbaProject, StageOutcome::Incomplete);
+                })?;
+            if !excluded {
+                sink.record_native_stage(Stage::OleVbaProject, StageOutcome::Incomplete);
+                return Ok(Handling::Incomplete);
+            }
+            sink.record_native_stage(Stage::OleVbaProject, StageOutcome::Unrecognized);
+            sink.record_native_stage(Stage::OleOfficeKind, StageOutcome::Unrecognized);
+            prefix = Prefix::PlainProject;
+            continue;
         }
         let kind = office::kind(&mut doc, &directory, entry, sink)?;
         sink.record_native_stage(
@@ -435,17 +589,53 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         );
         match kind {
             office::Kind::Ordinary => {}
-            office::Kind::Pictures => pictures = true,
+            office::Kind::Unverified => prefix = Prefix::Unknown,
+            office::Kind::ModernWord => {
+                // Out-of-range WordBasic fields only justify the existing stop path.
+                if prefix.plain_temporary() {
+                    prefix = Prefix::Unknown;
+                }
+            }
+            office::Kind::Pictures { verified } => pictures = Some(verified),
             office::Kind::Unsupported => return Ok(Handling::Incomplete),
         }
     }
+    if let Some(entry) = vba_directory {
+        let excluded = matches!(prefix, Prefix::Word | Prefix::PlainProject)
+            && directory.plain_root_streams(bytes)
+            && !directory::possible_encryption(bytes)
+            && office::directory_reader_excluded(&mut doc, &directory, entry, sink).inspect_err(
+                |_| {
+                    sink.record_native_stage(Stage::OleVbaDirectory, StageOutcome::Incomplete);
+                },
+            )?;
+        if !excluded {
+            sink.record_native_stage(Stage::OleVbaDirectory, StageOutcome::Incomplete);
+            return Ok(Handling::Incomplete);
+        }
+        sink.record_native_stage(Stage::OleVbaDirectory, StageOutcome::Unrecognized);
+        sink.record_native_stage(Stage::OleOfficeKind, StageOutcome::Unrecognized);
+    }
     if !temporary_pass {
-        if pictures {
-            let result = temporary::workbooks(&mut doc, &directory, sink)?;
+        if let Some(verified) = pictures {
+            let mut proven = false;
+            let result = if verified
+                && prefix == Prefix::Workbook
+                && let [entry] = directory.streams.as_slice()
+                && named(entry, &["workbook"])
+                && directory.plain_root_streams(bytes)
+            {
+                let input = Input::open(&mut doc, &directory, entry)?;
+                drawing::scan(input, sink, Some(&mut proven))?.unwrap_or(Handling::Complete)
+            } else {
+                temporary::workbooks(&mut doc, &directory, sink)?
+            };
             sink.record_native_handling(Stage::OleWorkbookPass, result);
+            if proven && sink.recorded_limit().is_none() {
+                sink.record_native_handling(Stage::OlePrecedence, result);
+            }
             return Ok(result);
         }
-        let before = sink.files_scanned();
         for (preceding, entry) in directory.streams.iter().enumerate() {
             sink.check()?;
             if sink.ole_directory_limit(entry.depth, preceding) {
@@ -453,11 +643,18 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
                 return Ok(Handling::Complete);
             }
             if let Some(result) = raw(&mut doc, &directory, entry, None, &mut prefix, sink)? {
+                if result == Handling::Stopped
+                    && prefix == Prefix::Workbook
+                    && directory.plain_root_streams(bytes)
+                    && sink.files_scanned().checked_sub(before) == Some(preceding + 1)
+                {
+                    prefix.record(sink);
+                }
                 return Ok(result);
             }
         }
         // Each stream must admit exactly one child. The daemon checks its returned receipt.
-        if prefix == Prefix::OnTheFly
+        if matches!(prefix, Prefix::OnTheFly | Prefix::Workbook)
             && sink.recorded_limit().is_none()
             && sink.files_scanned().checked_sub(before) == Some(directory.streams.len())
             && directory.plain_root_streams(bytes)
@@ -466,10 +663,21 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         }
         return Ok(Handling::Complete);
     }
-    if pictures {
-        let result = temporary::scan(&mut doc, &directory, true, Prefix::Unknown, sink)?;
+    if pictures.is_some() {
+        prefix = Prefix::Unknown;
+        let result = temporary::scan(&mut doc, &directory, true, &mut prefix, sink)?;
         sink.record_native_handling(Stage::OleTemporaryPass, result);
         return Ok(result);
+    }
+    // A verified temporary pass covers only root streams with no presentation pass.
+    if prefix.plain_temporary()
+        && (!directory.plain_root_streams(bytes)
+            || directory
+                .streams
+                .iter()
+                .any(|e| named(e, &["powerpoint document"])))
+    {
+        prefix = Prefix::Unknown;
     }
     let mut candidates = directory
         .streams
@@ -480,8 +688,20 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         return Ok(Handling::Complete);
     };
     if candidates.next().is_some() {
-        let result = temporary::scan(&mut doc, &directory, false, prefix, sink)?;
+        // A replay candidate must account for the earlier Package attachment too.
+        if prefix == Prefix::PackageReturned && sink.files_scanned().checked_sub(before) != Some(1)
+        {
+            prefix = Prefix::Unknown;
+        }
+        let eligible = prefix.plain_temporary();
+        let result = temporary::scan(&mut doc, &directory, false, &mut prefix, sink)?;
+        if eligible && result == Handling::Stopped {
+            prefix.record_temporary(&directory, before, StageOutcome::Stopped, sink);
+        }
         sink.record_native_handling(Stage::OleTemporaryPass, result);
+        if eligible && result == Handling::Complete {
+            prefix.record_temporary(&directory, before, StageOutcome::Returned, sink);
+        }
         return Ok(result);
     }
     let Some(normalized) = normalized_name(&entry.name) else {
@@ -499,7 +719,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         if level > 1
             && level == entry.depth
             && native(&entry.name)
-            && native_payload(&mut doc, &directory, entry, prefix, sink)?
+            && native_payload(&mut doc, &directory, entry, false, &mut prefix, sink)?
         {
             return Ok(Handling::Stopped);
         }
@@ -517,8 +737,15 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             &mut prefix,
             sink,
         )? {
+            // This shortcut can qualify only the sole root stream.
+            if result == Handling::Stopped && directory.streams.len() == 1 && entry.depth == 1 {
+                prefix.record_temporary(&directory, before, StageOutcome::Stopped, sink);
+            }
             return Ok(result);
         }
+    }
+    if directory.streams.len() == 1 && entry.depth == 1 {
+        prefix.record_temporary(&directory, before, StageOutcome::Returned, sink);
     }
     Ok(Handling::Complete)
 }

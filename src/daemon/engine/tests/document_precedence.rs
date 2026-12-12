@@ -2,16 +2,281 @@ use super::*;
 
 #[path = "../../../../tests/common/office_headers.rs"]
 mod office_headers;
-#[path = "../../../../tests/common/pdf_page.rs"]
-mod pdf_page;
+
+#[path = "../../../../tests/common/packed_aes.rs"]
+mod packed_aes;
+
+#[path = "../../../../tests/common/pdf_streams.rs"]
+mod pdf_streams;
 
 const EICAR: &[u8] = br"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+
+const BLUE: &[u8] = include_bytes!("../../../../tests/fixtures/images/blue.jpg");
+
+const PACKED: &[u8] = include_bytes!("../../../../tests/fixtures/pdf/qpdf-object-stream.pdf");
+
+fn compact_pdf() -> Vec<u8> {
+    let mut compact = PACKED.to_vec();
+    let marker = b" /Type /ObjStm";
+    let at = compact
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    compact[at..at + marker.len()].copy_from_slice(b"  /Type/ObjStm");
+    compact
+}
+
+fn cross_reference_controls() -> io::Result<[Vec<u8>; 3]> {
+    let pdf = pdf_page::document(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 0 /Kids [] >>",
+        b"<< /Length 9\n>>\nstream\nwarehouse\nendstream",
+    ])?;
+    let mut stale = pdf.clone();
+    let row = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap()
+        + b"xref\n0 4\n0000000000 65535 f \n".len();
+    stale[row + 9] += 1;
+    let mut invalid = stale.clone();
+    invalid[row..row + 10].copy_from_slice(b"0000000000");
+    Ok([pdf, stale, invalid])
+}
+
+const PROJECT_NOTE: &[u8] = b"Ordinary stream record from the supply office.";
+const ROOM_NOTE: &[u8] = b"map room 10";
+
+fn directory_documents() -> io::Result<Vec<(&'static str, Vec<u8>)>> {
+    let mut docs = Vec::new();
+    for (forward, reverse, selector, text, directory) in [
+        (
+            "word-record.doc",
+            "record-word.doc",
+            "/WordDocument",
+            &[0; 0x120][..],
+            ROOM_NOTE,
+        ),
+        (
+            "project-dir.doc",
+            "dir-project.doc",
+            "/_VBA_PROJECT",
+            PROJECT_NOTE,
+            pdf_page::ORDINARY_PAGE_TEXT,
+        ),
+    ] {
+        let mut streams = [(selector, text), ("/dir", directory)];
+        for name in [forward, reverse] {
+            docs.push((name, ole_package::compound(&streams)?));
+            streams.reverse();
+        }
+    }
+    Ok(docs)
+}
+
+const SHORT_PACKAGES: [(&str, usize, usize); 6] = [
+    ("short-block.ole", 8191, 0),
+    ("whole-block.ole", 8192, 8192),
+    ("short-tail.ole", 8193, 8192),
+    ("short-second.ole", 16383, 8192),
+    ("whole-second.ole", 16384, 16384),
+    ("two-blocks.ole", 16385, 16384),
+];
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_short_package_precedence() -> io::Result<()> {
+    use std::io::{Cursor, Read};
+    let later = later_daily_from_env()?;
+    let mut envelopes = String::new();
+    let mut streams = String::new();
+    let mut children = String::new();
+    let mut docs = Vec::new();
+    for (index, (_, available, retained)) in SHORT_PACKAGES.into_iter().enumerate() {
+        let text = vec![b'a' + index as u8; available];
+        let doc = ole_package::package_document_with_size(&text, available as u32 + 1)?;
+        let mut raw = Vec::new();
+        cfb::CompoundFile::open(Cursor::new(&doc))?
+            .open_stream("/\x01Ole10Native")?
+            .read_to_end(&mut raw)?;
+        envelopes += &rule(&doc, "Envelope");
+        streams += &rule(&raw, "Stream");
+        if retained != 0 {
+            children += &rule(&text[..retained], "Retained");
+        }
+        // A final incomplete request must never extend the scanned child.
+        if retained < available {
+            children += &rule(&text, "Partial");
+        }
+        docs.push((doc, retained));
+    }
+    let raw = envelopes.clone() + &streams;
+    let all = raw.clone() + &children;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        for (rules, winner) in [
+            (&all, "Retained.UNOFFICIAL"),
+            (&raw, "Stream.UNOFFICIAL"),
+            (&envelopes, "Envelope.UNOFFICIAL"),
+        ] {
+            let mut f = verified_fixture_with_daily(daily)?;
+            f.config.disable_cache = true;
+            f.write("package.hdb", rules);
+            let cases: Vec<_> = docs
+                .iter()
+                .map(|(doc, retained)| {
+                    let name = if *retained == 0 && winner == "Retained.UNOFFICIAL" {
+                        "Stream.UNOFFICIAL"
+                    } else {
+                        winner
+                    };
+                    (doc.as_slice(), Some(name))
+                })
+                .collect();
+            compare_verified_controls(&f, version, "DisableCache yes\n", &cases)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires both verified daily generations"]
+fn signed_short_package_receipt_policy() -> io::Result<()> {
+    use objects::{Stage::*, StageOutcome::*, StageScope::Object};
+    use std::io::{Cursor, Read};
+    let later = later_daily_from_env()?;
+    let mut cases = Vec::new();
+    let mut rules = String::new();
+    for (available, fill, payload, winner) in [
+        (8191, b'a', Unrecognized, "Stream.UNOFFICIAL"),
+        (8192, b'b', Stopped, "Retained.UNOFFICIAL"),
+        (8193, b'c', Returned, "Stream.UNOFFICIAL"),
+    ] {
+        let text = vec![fill; available];
+        let doc = ole_package::package_document_with_size(&text, available as u32 + 1)?;
+        let mut raw = Vec::new();
+        cfb::CompoundFile::open(Cursor::new(&doc))?
+            .open_stream("/\x01Ole10Native")?
+            .read_to_end(&mut raw)?;
+        rules += &rule(&raw, "Stream");
+        if payload == Stopped {
+            rules += &rule(&text, "Retained");
+        }
+        cases.push((doc, payload, winner));
+    }
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut base = verified_fixture_with_daily(daily)?;
+        let mut local = verified_fixture_with_daily(daily)?;
+        for f in [&mut base, &mut local] {
+            f.config.disable_cache = true;
+            f.config.stream_max_length = 25 << 20;
+        }
+        local.write("package.hdb", &rules);
+        let signed = Generation::load(&base.config)?;
+        let overlay = Generation::load(&local.config)?;
+        assert_eq!(signed.version(), version);
+        assert_eq!(overlay.version(), version);
+        for &(ref doc, payload, winner) in &cases {
+            let mut observed = false;
+            let reply = overlay.scan_checked_observed(
+                doc.as_slice(),
+                || Ok(()),
+                |result| {
+                    observed = true;
+                    assert_eq!(result.verdict, Verdict::Found(winner.into()));
+                    let count = |stage, outcome| {
+                        result
+                            .stage_evidence
+                            .count(Object("CL_TYPE_MSOLE2"), stage, outcome)
+                    };
+                    let copy = if payload == Unrecognized {
+                        Unrecognized
+                    } else {
+                        Returned
+                    };
+                    assert_eq!(count(OlePackageShortCopy, copy), 1);
+                    assert_eq!(count(OleNativePayload, payload), 1);
+                    assert_eq!(count(OleStream, Stopped), u64::from(payload != Stopped));
+                    // Check the observed order against the unmodified signed profile.
+                    assert!(
+                        precedence::permits_finding(&signed, result),
+                        "{version} {payload:?}"
+                    );
+                },
+            )?;
+            assert!(observed);
+            assert!(matches!(reply, ScanResult::Incomplete));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_directory_reader_precedence() -> io::Result<()> {
+    let later = later_daily_from_env()?;
+    let docs = directory_documents()?;
+    // A discarded report must not win against either raw stream or its envelope.
+    let mut base = rule(
+        b"REM VBA project extracted from Microsoft Office document\n\n",
+        "Report",
+    );
+    for (_, doc) in &docs {
+        base += &rule(doc, "Envelope");
+    }
+    let selectors = rule(&[0; 0x120], "Selector") + &rule(PROJECT_NOTE, "Selector");
+    let directories =
+        rule(ROOM_NOTE, "Directory") + &rule(pdf_page::ORDINARY_PAGE_TEXT, "Directory");
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        for (extra, expected) in [
+            (selectors.as_str(), "Selector.UNOFFICIAL"),
+            (directories.as_str(), "Directory.UNOFFICIAL"),
+            ("", "Envelope.UNOFFICIAL"),
+        ] {
+            let mut f = verified_fixture_with_daily(daily)?;
+            f.config.disable_cache = true;
+            f.write("directory.hdb", base.clone() + extra);
+            let cases: Vec<_> = docs
+                .iter()
+                .map(|(_, doc)| (doc.as_slice(), Some(expected)))
+                .collect();
+            compare_verified_controls(&f, version, "DisableCache yes\n", &cases)?;
+        }
+    }
+    Ok(())
+}
 
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_office_member_precedence() -> io::Result<()> {
     let later = later_daily_from_env()?;
-    let mut cases = vec![("CL_TYPE_MSOLE2", ole_package::package_document(EICAR)?)];
+    use std::io::{Cursor, Write};
+    let package = ole_package::package_document(EICAR)?;
+    let mut project = cfb::CompoundFile::open(Cursor::new(package.clone()))?;
+    // The attachment wins before VBA selection. The project stream contains ordinary text.
+    project
+        .create_stream("/_VBA_PROJECT")?
+        .write_all(b"Ordinary stream record from the supply office.")?;
+    let workbook = ole_package::ordinary_workbook();
+    let mut cases = vec![
+        ("CL_TYPE_MSOLE2", package),
+        ("CL_TYPE_MSOLE2", project.into_inner().into_inner()),
+        (
+            "CL_TYPE_MSOLE2",
+            ole_package::compound(&[("/_VBA_PROJECT", EICAR)])?,
+        ),
+        (
+            "CL_TYPE_MSOLE2",
+            ole_package::compound(&[("/Workbook", &workbook), ("/Notes", EICAR)])?,
+        ),
+        (
+            "CL_TYPE_MSOLE2",
+            ole_package::compound(&[("/Notes", EICAR), ("/Book", &workbook)])?,
+        ),
+    ];
+    for directory in [pdf_page::ORDINARY_PAGE_TEXT, ROOM_NOTE] {
+        let mut streams = [("/_VBA_PROJECT", EICAR), ("/dir", directory)];
+        for _ in 0..2 {
+            cases.push(("CL_TYPE_MSOLE2", ole_package::compound(&streams)?));
+            streams.reverse();
+        }
+    }
     for (kind, part) in [
         ("CL_TYPE_OOXML_WORD", "word/document.xml"),
         ("CL_TYPE_OOXML_XL", "xl/workbook.xml"),
@@ -27,6 +292,47 @@ fn signed_office_member_precedence() -> io::Result<()> {
             )?,
         ));
     }
+    // Stock can enumerate temporary files in either order. The winner
+    // must be independent of that order before it can be published.
+    let mut scratch = Vec::new();
+    for name in ["/Agenda", "/Notes", "/Report", "/Summary"] {
+        let mut streams = [("/WordDocument", &[0; 0x120][..]), (name, EICAR)];
+        scratch.push(ole_package::compound(&streams)?);
+        streams.reverse();
+        scratch.push(ole_package::compound(&streams)?);
+    }
+    let [_, stale, invalid] = cross_reference_controls()?;
+    let after = |name: &str, first: &[u8]| {
+        scratch
+            .iter()
+            .map(|doc| {
+                zip::zip(
+                    &[(name, first), ("report.doc", doc.as_slice())],
+                    true,
+                    false,
+                    false,
+                )
+            })
+            .collect::<io::Result<Vec<_>>>()
+    };
+    let nested = after("readme.txt", b"Ordinary report")?;
+    let after_stale = after("report.pdf", &stale)?;
+    let after_invalid = after("report.pdf", &invalid)?;
+    let competing = ole_package::compound(&[
+        ("/WordDocument", &[0; 0x120]),
+        ("/Notes", EICAR),
+        ("/Agenda", EICAR),
+    ])?;
+    let controls = || {
+        cases
+            .iter()
+            .map(|(_, file)| file)
+            .chain(&scratch)
+            .chain(&nested)
+            .chain(&after_stale)
+            .chain(&after_invalid)
+            .chain([&competing])
+    };
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
@@ -34,7 +340,7 @@ fn signed_office_member_precedence() -> io::Result<()> {
         {
             let (_daemon, socket) =
                 start_verified_stock(&f, "DisableCache yes\nStreamMaxLength 25M\n", version)?;
-            for (_, bytes) in &cases {
+            for bytes in controls() {
                 assert_eq!(
                     stock::unix_request(&socket, &stock::stream_frame(bytes)?)?,
                     "stream: Eicar-Test-Signature FOUND\0",
@@ -57,15 +363,60 @@ fn signed_office_member_precedence() -> io::Result<()> {
                 matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
             );
         }
+        let mut replays = 0;
+        for bytes in scratch.iter().chain(&nested).chain(&after_stale) {
+            use objects::{Stage, StageOutcome::*, StageScope::Object};
+            let scope = Object("CL_TYPE_MSOLE2");
+            let reply = db.scan_checked_observed(
+                bytes.as_slice(),
+                || Ok(()),
+                |r| {
+                    assert_eq!(r.verdict, Verdict::Found("Eicar-Test-Signature".into()));
+                    let count = |stage, outcome| r.stage_evidence.count(scope, stage, outcome);
+                    assert_eq!(count(Stage::OleOfficeKind, Returned), 2);
+                    assert_eq!(count(Stage::OleStream, Returned), 1);
+                    assert_eq!(count(Stage::OleStream, Stopped), 1);
+                    assert_eq!(count(Stage::OlePrecedence, Stopped), 1);
+                    replays += usize::from(r.stage_evidence.office_order_verified());
+                },
+            )?;
+            assert!(
+                matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
+            );
+        }
+        eprintln!(
+            "{version} verified {replays} early stops across {} temporary winners",
+            scratch.len() + nested.len() + after_stale.len()
+        );
+        for bytes in &after_invalid {
+            let reply = db.scan_checked_observed(
+                bytes.as_slice(),
+                || Ok(()),
+                |r| {
+                    assert_eq!(r.verdict, Verdict::Found("Eicar-Test-Signature".into()));
+                },
+            )?;
+            assert!(matches!(reply, ScanResult::Incomplete));
+        }
+        let reply = db.scan_checked_observed(
+            competing.as_slice(),
+            || Ok(()),
+            |r| {
+                assert_eq!(r.verdict, Verdict::Found("Eicar-Test-Signature".into()));
+                assert!(!r.stage_evidence.office_order_verified());
+            },
+        )?;
+        assert!(matches!(reply, ScanResult::Incomplete));
         drop(db);
         // The same signatures and objects require fresh qualification when caching changes.
         f.config.disable_cache = false;
         let changed = Generation::load(&f.config)?;
-        for (_, bytes) in &cases {
+        for bytes in controls() {
             let reply = changed.scan_checked_observed(
                 bytes.as_slice(),
                 || Ok(()),
                 |result| {
+                    assert!(!result.stage_evidence.office_order_verified());
                     assert_eq!(
                         result.verdict,
                         Verdict::Found("Eicar-Test-Signature".into())
@@ -87,7 +438,63 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
     let xls = include_bytes!("../../../../tests/fixtures/xls/arithmetic.xls");
     let image = include_bytes!("../../../../tests/fixtures/xls/dots.png");
     let note = b"Quarterly statement from accounting.";
+    let encrypted = include_bytes!("../../../../tests/fixtures/pdf/open/r6.pdf");
+    let two = include_bytes!("../../../../tests/fixtures/pdf/open/two.pdf");
+    let stored_aes = include_bytes!("../../../../tests/fixtures/pdf/open/stored.pdf");
+    let restricted = include_bytes!("../../../../tests/fixtures/pdf/open/restricted.pdf");
+    let encrypted_packed = packed_aes::R6;
+    let streams: Vec<_> = memchr::memmem::find_iter(stored_aes, b"\nstream\n")
+        .map(|pos| {
+            let bytes = &stored_aes[pos + b"\nstream\n".len()..];
+            &bytes[..memchr::memmem::find(bytes, b"endstream").unwrap()]
+        })
+        .collect();
+    let [attachment, page] = streams.as_slice() else {
+        panic!("expected two stored streams");
+    };
+    assert_eq!([attachment.len(), page.len()], [64, 48]);
+    let compact = compact_pdf();
+    let spaced = pdf_streams::sample(false, true, "[]", [8, 6, 7])?;
+    let resolved = pdf_streams::sample(true, true, "6 0 R", [8, 6, 7])?;
+    let stored = pdf_streams::sample(true, false, "6 0 R", [8, 6, 7])?;
+    let single_space = pdf_streams::single_space_sample()?;
+    let sheet = ole_package::ordinary_workbook();
+    let book = ole_package::compound(&[("/Workbook", &sheet)])?;
+    let drawing = ole_package::workbook_with_picture(BLUE)?;
+    // Remove the optional JPEG encoder comment for a second distinct picture hash.
+    assert_eq!(&BLUE[20..24], &[0xff, 0xfe, 0, 15]);
+    let plain = [&BLUE[..20], &BLUE[37..]].concat();
+    let blue_first = ole_package::picture_workbook(&[BLUE, &plain]);
+    let blue_first = ole_package::compound(&[("/Workbook", &blue_first)])?;
+    let plain_first = ole_package::picture_workbook(&[&plain, BLUE]);
+    let plain_first = ole_package::compound(&[("/Workbook", &plain_first)])?;
+    let pictures = rule(BLUE, "BluePicture") + &rule(&drawing, "DrawingEnvelope");
+    let note_first = ole_package::compound(&[("/Note", note), ("/Workbook", &sheet)])?;
+    let book_first = ole_package::compound(&[("/Workbook", &sheet), ("/Note", note)])?;
+    let word = [0; 0x120];
+    let word_document = ole_package::compound(&[("/WordDocument", &word)])?;
+    let directory = ole_package::compound(&[
+        ("/WordDocument", &word),
+        ("/dir", pdf_page::ORDINARY_PAGE_TEXT),
+    ])?;
+    let directory_rule = rule(&directory, "DirectoryEnvelope");
+    let project = ole_package::compound(&[("/_VBA_PROJECT", note)])?;
     let rules = rule(pdf, "PdfEnvelope")
+        + &rule(
+            b"Dispatch note for seven boxes of stationery.\n",
+            "Dispatch",
+        )
+        + &rule(b"quarterly report", "PdfPageText")
+        + &rule(attachment, "StoredAttachment")
+        + &rule(page, "StoredPage")
+        + &pictures
+        + &rule(&plain, "PlainPicture")
+        + &rule(&book, "WorkbookEnvelope")
+        + &rule(&word_document, "WordDocumentEnvelope")
+        + &directory_rule
+        + &rule(&word, "WordStream")
+        + &rule(&project, "ProjectEnvelope")
+        + &rule(&sheet, "WorkbookStream")
         + &rule(note, "PdfNote")
         + &rule(docx, "WordEnvelope")
         + &rule(xls, "XlsEnvelope")
@@ -95,9 +502,35 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         + "6f8e0cdd2d9acee8886fe702cf9d6a81:2666:WordXml\n";
     let cases: &[(&[u8], &str)] = &[
         (pdf, "PdfEnvelope.UNOFFICIAL"),
+        (encrypted, "PdfNote.UNOFFICIAL"),
+        (two, "Dispatch.UNOFFICIAL"),
+        (stored_aes, "StoredAttachment.UNOFFICIAL"),
+        (encrypted_packed, "PdfNote.UNOFFICIAL"),
+        (restricted, "PdfNote.UNOFFICIAL"),
+        (PACKED, "PdfNote.UNOFFICIAL"),
+        (&compact, "PdfPageText.UNOFFICIAL"),
+        (&spaced.file, "PdfNote.UNOFFICIAL"),
+        (&resolved.file, "PdfPageText.UNOFFICIAL"),
+        (&stored.file, "PdfPageText.UNOFFICIAL"),
+        (&single_space.file, "PdfPageText.UNOFFICIAL"),
+        (&book, "WorkbookStream.UNOFFICIAL"),
+        (&drawing, "BluePicture.UNOFFICIAL"),
+        (&blue_first, "BluePicture.UNOFFICIAL"),
+        (&plain_first, "PlainPicture.UNOFFICIAL"),
+        (&note_first, "PdfNote.UNOFFICIAL"),
+        (&book_first, "WorkbookStream.UNOFFICIAL"),
+        (&word_document, "WordStream.UNOFFICIAL"),
+        (&directory, "WordStream.UNOFFICIAL"),
+        (&project, "PdfNote.UNOFFICIAL"),
         (docx, "WordXml.UNOFFICIAL"),
         (xls, "Image.UNOFFICIAL"),
     ];
+    let report = b"-- BIFF content extracted and disassembled from CL_TYPE_MSXL .xls file because a XLM macro was found in the document\n";
+    let alternate = pictures
+        + &rule(report, "Report")
+        + &rule(page, "StoredPage")
+        + &directory_rule
+        + &rule(pdf_page::ORDINARY_PAGE_TEXT, "Directory");
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
@@ -122,6 +555,124 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
                 |result| {
                     assert_eq!(result.verdict, Verdict::Found(winner.into()), "{version}");
                     observed = true;
+                },
+            )?;
+            assert!(observed);
+            assert!(matches!(reply, ScanResult::Incomplete));
+        }
+        drop(db);
+        // Add the earlier report match and remove the earlier attachment match.
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        f.write("document.hdb", &alternate);
+        compare_verified_controls(
+            &f,
+            version,
+            "DisableCache yes\n",
+            &[
+                (&drawing, Some("Report.UNOFFICIAL")),
+                (stored_aes, Some("StoredPage.UNOFFICIAL")),
+                (&directory, Some("Directory.UNOFFICIAL")),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_packed_aes_winners() -> io::Result<()> {
+    use packed_aes::{CARRIER, PAGE, R6, predictor_rows};
+    let later = later_daily_from_env()?;
+    let rows = predictor_rows()?;
+    let compact = packed_aes::compact(R6);
+    let views = [
+        (CARRIER, "Carrier"),
+        (pdf_streams::ATTACHMENT, "Note"),
+        (PAGE, "Operators"),
+        (&rows, "Predictors"),
+    ];
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        // Only the compact carrier resolves page text before the predictor rows.
+        for first in 0..=views.len() {
+            let mut f = verified_fixture_with_daily(daily)?;
+            f.config.disable_cache = true;
+            let mut rules = rule(b"quarterly report", "Text");
+            for (bytes, name) in &views[first..] {
+                rules += &rule(bytes, name);
+            }
+            let expected = views
+                .get(first)
+                .map(|(_, name)| format!("{name}.UNOFFICIAL"));
+            let compact_winner = if first < 3 {
+                expected.as_deref()
+            } else {
+                Some("Text.UNOFFICIAL")
+            };
+            f.write("ordering.hdb", rules);
+            compare_verified_controls(
+                &f,
+                version,
+                "DisableCache yes\n",
+                &[(R6, expected.as_deref()), (&compact, compact_winner)],
+            )?;
+        }
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        f.write("ordering.hdb", rule(&rows, "Predictors"));
+        compare_verified_controls(
+            &f,
+            version,
+            "DisableCache yes\n",
+            &[(&compact, Some("Predictors.UNOFFICIAL"))],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires both verified daily generations"]
+fn signed_compact_aes_receipt_policy() -> io::Result<()> {
+    use objects::{Stage::*, StageOutcome::*, StageScope::Object};
+    let later = later_daily_from_env()?;
+    let compact = packed_aes::compact(packed_aes::R6);
+    let rows = rule(&packed_aes::predictor_rows()?, "Predictors");
+    let text = rule(b"quarterly report", "Text") + &rows;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut base = verified_fixture_with_daily(daily)?;
+        base.config.disable_cache = true;
+        base.config.stream_max_length = 25 << 20;
+        let signed = Generation::load(&base.config)?;
+        assert_eq!(signed.version(), version);
+        for (rules, winner, outcome) in [
+            (&text, "Text.UNOFFICIAL", Stopped),
+            (&rows, "Predictors.UNOFFICIAL", Returned),
+        ] {
+            let mut local = verified_fixture_with_daily(daily)?;
+            local.config.disable_cache = true;
+            local.config.stream_max_length = 25 << 20;
+            local.write("ordering.hdb", rules);
+            let overlay = Generation::load(&local.config)?;
+            assert_eq!(overlay.version(), version);
+            let mut observed = false;
+            let reply = overlay.scan_checked_observed(
+                compact.as_slice(),
+                || Ok(()),
+                |result| {
+                    observed = true;
+                    assert_eq!(result.verdict, Verdict::Found(winner.into()));
+                    let count = |stage, outcome| {
+                        result
+                            .stage_evidence
+                            .count(Object("CL_TYPE_PDF"), stage, outcome)
+                    };
+                    assert_eq!(count(PdfPackedContents, Returned), 1);
+                    assert_eq!(count(PdfText, outcome), 1);
+                    assert_eq!(count(PdfPrecedence, Stopped), 1);
+                    assert!(
+                        precedence::permits_finding(&signed, result),
+                        "{version} {winner}"
+                    );
                 },
             )?;
             assert!(observed);
@@ -284,11 +835,14 @@ fn signed_document_exact_budget_winners_stay_internal() -> io::Result<()> {
     let xls = include_bytes!("../../../../tests/fixtures/xls/dots.xls");
     let image = include_bytes!("../../../../tests/fixtures/xls/dots.png");
     let note = b"Quarterly statement from accounting.";
-    let children = rule(note, "PdfAttachment") + &rule(image, "InventoryImage");
+    let drawing = ole_package::workbook_with_picture(BLUE)?;
+    let children =
+        rule(note, "PdfAttachment") + &rule(image, "InventoryImage") + &rule(BLUE, "BluePicture");
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         for (file, size, winner) in [
             (pdf.as_slice(), note.len(), "PdfAttachment.UNOFFICIAL"),
             (xls.as_slice(), image.len(), "InventoryImage.UNOFFICIAL"),
+            (drawing.as_slice(), BLUE.len(), "BluePicture.UNOFFICIAL"),
         ] {
             let mut f = verified_fixture_with_daily(daily)?;
             let budget = (file.len() + size) as u64;
@@ -453,15 +1007,7 @@ fn signed_document_local_rule_selection() -> io::Result<()> {
 fn signed_document_siblings() -> io::Result<()> {
     use pdf_page::*;
     let later = later_daily_from_env()?;
-    let pdf = document(&[
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Count 0 /Kids [] >>",
-        b"<< /Length 9\n>>\nstream\nwarehouse\nendstream",
-    ])?;
-    let mut stale = pdf.clone();
-    let row = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap()
-        + b"xref\n0 4\n0000000000 65535 f \n".len();
-    stale[row + 9] += 1;
+    let [pdf, stale, invalid] = cross_reference_controls()?;
     let page = flate_page(ORDINARY_PAGE_CONTENT)?;
     let compound = ole_package::compound(&[
         ("/Notes", ORDINARY_PAGE_TEXT),
@@ -472,10 +1018,29 @@ fn signed_document_siblings() -> io::Result<()> {
     // keep the later finding incomplete even if the internal matcher reports it.
     let mut cases = vec![
         ("report.pdf", "CL_TYPE_PDF", pdf, Some(1)),
-        ("stale.pdf", "CL_TYPE_PDF", stale, None),
+        ("stale.pdf", "CL_TYPE_PDF", stale, Some(1)),
+        ("invalid.pdf", "CL_TYPE_PDF", invalid, None),
+        (
+            "short.ole",
+            "CL_TYPE_MSOLE2",
+            ole_package::package_document_with_size(ORDINARY_PAGE_TEXT, 30)?,
+            Some(1),
+        ),
         ("page.pdf", "CL_TYPE_PDF", page, Some(1)),
         ("notes.ole", "CL_TYPE_MSOLE2", compound, Some(1)),
-        ("package.ole", "CL_TYPE_MSOLE2", package, None),
+        (
+            "drawing.xls",
+            "CL_TYPE_MSOLE2",
+            ole_package::workbook_with_picture(BLUE)?,
+            Some(1),
+        ),
+        (
+            "two-drawings.xls",
+            "CL_TYPE_MSOLE2",
+            ole_package::compound(&[("/Workbook", &ole_package::picture_workbook(&[BLUE, BLUE]))])?,
+            Some(1),
+        ),
+        ("package.ole", "CL_TYPE_MSOLE2", package, Some(1)),
         (
             "ordinary.pdf",
             "CL_TYPE_PDF",
@@ -483,6 +1048,117 @@ fn signed_document_siblings() -> io::Result<()> {
             Some(1),
         ),
     ];
+    for (index, (name, available, _)) in SHORT_PACKAGES.into_iter().enumerate() {
+        let text = vec![b'a' + index as u8; available];
+        cases.push((
+            name,
+            "CL_TYPE_MSOLE2",
+            ole_package::package_document_with_size(&text, available as u32 + 1)?,
+            Some(1),
+        ));
+    }
+    let open = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdf/open");
+    for (name, expected) in [
+        ("r4.pdf", Some(1)),
+        ("r5.pdf", Some(1)),
+        ("r6.pdf", Some(1)),
+        ("two.pdf", Some(1)),
+        ("stored.pdf", Some(1)),
+        ("restricted.pdf", Some(1)),
+        ("locked.pdf", None),
+    ] {
+        cases.push((name, "CL_TYPE_PDF", fs::read(open.join(name))?, expected));
+    }
+    for (name, compact_name) in [
+        ("r4-packed.pdf", "r4-compact.pdf"),
+        ("r5-packed.pdf", "r5-compact.pdf"),
+        ("r6-packed.pdf", "r6-compact.pdf"),
+        ("r6-restricted-packed.pdf", "restricted-compact.pdf"),
+        ("r6-two-packed.pdf", "two-compact.pdf"),
+    ] {
+        let file = fs::read(open.join(name))?;
+        cases.push((
+            compact_name,
+            "CL_TYPE_PDF",
+            packed_aes::compact(&file),
+            Some(1),
+        ));
+        cases.push((name, "CL_TYPE_PDF", file, Some(1)));
+    }
+    cases.push(("packed.pdf", "CL_TYPE_PDF", PACKED.to_vec(), Some(1)));
+    let compact = compact_pdf();
+    cases.push(("compact.pdf", "CL_TYPE_PDF", compact, Some(1)));
+    for (name, compact, flate, contents) in [
+        ("raw-spaced.pdf", false, true, "[]"),
+        ("raw-resolved.pdf", true, true, "6 0 R"),
+        ("raw-stored.pdf", true, false, "6 0 R"),
+    ] {
+        let sample = pdf_streams::sample(compact, flate, contents, [8, 6, 7])?;
+        cases.push((name, "CL_TYPE_PDF", sample.file, Some(1)));
+    }
+    cases.push((
+        "raw-single-space.pdf",
+        "CL_TYPE_PDF",
+        pdf_streams::single_space_sample()?.file,
+        Some(1),
+    ));
+    cases.push((
+        "project.ole",
+        "CL_TYPE_MSOLE2",
+        ole_package::compound(&[(
+            "/_VBA_PROJECT",
+            b"Ordinary stream record from the supply office.",
+        )])?,
+        Some(1),
+    ));
+    cases.push((
+        "word-dir.doc",
+        "CL_TYPE_MSOLE2",
+        ole_package::compound(&[("/WordDocument", &[0; 0x120]), ("/dir", ORDINARY_PAGE_TEXT)])?,
+        Some(1),
+    ));
+    cases.push((
+        "dir-word.doc",
+        "CL_TYPE_MSOLE2",
+        ole_package::compound(&[("/dir", ORDINARY_PAGE_TEXT), ("/WordDocument", &[0; 0x120])])?,
+        Some(1),
+    ));
+    for (name, doc) in directory_documents()? {
+        cases.push((name, "CL_TYPE_MSOLE2", doc, Some(1)));
+    }
+    let workbook = ole_package::ordinary_workbook();
+    let word = [0; 0x120];
+    for (name, entries) in [
+        ("book.xls", vec![("/Book", workbook.as_slice())]),
+        (
+            "worksheet.xls",
+            vec![("/Workbook", &workbook), ("/Notes", ORDINARY_PAGE_TEXT)],
+        ),
+        ("word.doc", vec![("/WordDocument", &word)]),
+        (
+            "notes.doc",
+            vec![
+                ("/WordDocument", &word),
+                ("/Notes", ORDINARY_PAGE_TEXT),
+                ("/Agenda", b"ordinary report"),
+            ],
+        ),
+        (
+            "agenda.doc",
+            vec![
+                ("/Agenda", b"ordinary report"),
+                ("/Notes", ORDINARY_PAGE_TEXT),
+                ("/WordDocument", &word),
+            ],
+        ),
+    ] {
+        cases.push((
+            name,
+            "CL_TYPE_MSOLE2",
+            ole_package::compound(&entries)?,
+            Some(1),
+        ));
+    }
     for (name, kind, part, count, descriptor) in [
         (
             "report.docx",
@@ -520,6 +1196,20 @@ fn signed_document_siblings() -> io::Result<()> {
             false,
         ),
         (
+            "descriptor.docx",
+            "CL_TYPE_OOXML_WORD",
+            "word/document.xml",
+            3,
+            true,
+        ),
+        (
+            "descriptor.xlsx",
+            "CL_TYPE_OOXML_XL",
+            "xl/workbook.xml",
+            2,
+            true,
+        ),
+        (
             "descriptor.pptx",
             "CL_TYPE_OOXML_PPT",
             "ppt/presentation.xml",
@@ -537,7 +1227,7 @@ fn signed_document_siblings() -> io::Result<()> {
             name,
             kind,
             office,
-            (!descriptor).then_some((count - 1) as u64),
+            Some(if descriptor { 0 } else { (count - 1) as u64 }),
         ));
     }
     let mut archives = Vec::new();
@@ -590,11 +1280,8 @@ fn signed_document_siblings() -> io::Result<()> {
                             "CL_TYPE_PDF" => (kind, Stage::PdfPrecedence),
                             _ => ("CL_TYPE_ZIP", Stage::ZipLocalHeader),
                         };
-                        assert_eq!(
-                            r.stage_evidence.count(Object(scope), stage, Returned),
-                            expected.unwrap_or(0),
-                            "{name}"
-                        );
+                        let count = r.stage_evidence.count(Object(scope), stage, Returned);
+                        assert_eq!(count, expected.unwrap_or(0), "{name}");
                     }
                 },
             )?;
@@ -612,5 +1299,62 @@ fn signed_document_siblings() -> io::Result<()> {
         }
         assert!(differences.is_empty(), "{version}: {differences:?}");
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires both verified daily generations"]
+fn signed_pdf_stream_overlay_precedence() -> io::Result<()> {
+    let later = later_daily_from_env()?;
+    let overlays = [pdf_streams::packed_pages()?, pdf_streams::revisions()?];
+    let mut scans = 0;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        for overlay in &overlays {
+            for profile in &overlay.profiles {
+                let mut f = verified_fixture_with_daily(daily)?;
+                f.config.disable_cache = true;
+                f.config.bytecode = overlay.bytecode;
+                f.config.bytecode_mode = crate::daemon::config::BytecodeMode::ForceInterpreter;
+                f.config.objects.scan_html = false;
+                if let Some(max) = profile.max_files {
+                    f.config.objects.max_files = max;
+                    f.config.objects.alert_exceeds_max = true;
+                }
+                f.write(overlay.database, &profile.rules);
+                let db = Generation::load(&f.config)?;
+                assert_eq!(db.version(), version);
+                assert!(db.has_archive);
+                for (label, file, winner) in &profile.cases {
+                    let context = format!("{version} {} {label}", profile.label);
+                    let limit = *winner == Some(pdf_streams::FILE_LIMIT);
+                    // The deferred page still has an unresolved END hook when
+                    // the file count prevents the page dump.
+                    let pending = overlay.bytecode && limit;
+                    let expected = if pending {
+                        Verdict::Incomplete
+                    } else {
+                        winner.map_or(Verdict::Miss, |name| Verdict::Found(name.into()))
+                    };
+                    let reply = db.scan_checked_observed(
+                        file.as_slice(),
+                        || Ok(()),
+                        |result| {
+                            scans += 1;
+                            assert_eq!(result.verdict, expected, "{context}");
+                            assert_eq!(result.limit_reached, limit, "{context}");
+                            assert_eq!(result.deferred_finding, limit && !pending, "{context}");
+                            assert_eq!(
+                                result.finished,
+                                !pending && (limit || winner.is_none()),
+                                "{context}"
+                            );
+                        },
+                    )?;
+                    assert!(matches!(reply, ScanResult::Incomplete), "{context}");
+                }
+            }
+        }
+    }
+    assert_eq!(scans, 28);
     Ok(())
 }

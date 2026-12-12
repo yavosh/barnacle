@@ -14,6 +14,7 @@ struct Layout {
     presentations: HashMap<usize, usize>,
     workbooks: HashMap<usize, usize>,
     folders: HashMap<String, usize>,
+    unique_names: bool,
 }
 
 impl Layout {
@@ -29,6 +30,7 @@ impl Layout {
             presentations: HashMap::new(),
             workbooks: HashMap::new(),
             folders: HashMap::new(),
+            unique_names: true,
         };
         let mut counts = HashMap::new();
         // The names and insertion order affect readdir. File contents stay in the source CFB.
@@ -51,6 +53,7 @@ impl Layout {
                     };
                     let count = counts.entry(normalized.clone()).or_insert(0);
                     *count += 1;
+                    layout.unique_names &= *count == 1;
                     let name = temp_name(&normalized, *count);
                     fs::File::create_new(
                         root.join(directory.temporary_path(entry.parent))
@@ -81,31 +84,72 @@ impl Layout {
         seen: &mut HashSet<usize>,
         sink: &mut dyn ChildSink,
     ) -> io::Result<Option<Handling>> {
-        for file in fs::read_dir(path)? {
-            sink.check()?;
-            let file = file?;
-            if file.file_type()?.is_dir() {
-                if let Some(result) =
-                    self.raw_walk(&file.path(), doc, directory, prefix, seen, sink)?
-                {
-                    return Ok(Some(result));
-                }
-            } else if let Some((name, &id)) = file
-                .file_name()
-                .to_str()
-                .and_then(|n| self.files.get_key_value(n))
-            {
-                if *prefix == Prefix::Package && !seen.insert(id) {
+        let target = if prefix.plain_temporary() {
+            sink.ole_last_stream()
+        } else {
+            None
+        };
+        if target.is_some_and(|id| id >= directory.streams.len()) {
+            return Ok(Some(Handling::Incomplete));
+        }
+        let before = sink.files_scanned();
+        let mut files = fs::read_dir(path)?.fuse();
+        let mut deferred = None;
+        loop {
+            let (name, id) = if let Some(file) = files.next() {
+                sink.check()?;
+                let file = file?;
+                let kind = file.file_type()?;
+                if !kind.is_file() && prefix.plain_temporary() {
                     *prefix = Prefix::Unknown;
                 }
-                let stream = &directory.streams[id];
-                if let Some(result) =
-                    raw(doc, directory, stream, Some(name.as_bytes()), prefix, sink)?
-                {
-                    return Ok(Some(result));
+                if kind.is_dir() {
+                    if let Some(result) =
+                        self.raw_walk(&file.path(), doc, directory, prefix, seen, sink)?
+                    {
+                        return Ok(Some(result));
+                    }
+                    continue;
                 }
+                let Some((name, &id)) = file
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| self.files.get_key_value(n))
+                else {
+                    *prefix = Prefix::Unknown;
+                    continue;
+                };
+                // On replay, count the original winner only when we actually visit it.
+                if target == Some(id) {
+                    if deferred.replace((name, id)).is_some() {
+                        return Ok(Some(Handling::Incomplete));
+                    }
+                    continue;
+                }
+                (name, id)
+            } else if let Some(entry) = deferred.take() {
+                sink.check()?;
+                if !prefix.plain_temporary() || seen.len() + 1 != directory.streams.len() {
+                    return Ok(Some(Handling::Incomplete));
+                }
+                entry
             } else {
+                break;
+            };
+            if (*prefix == Prefix::Package || prefix.plain_temporary()) && !seen.insert(id) {
                 *prefix = Prefix::Unknown;
+            }
+            let stream = &directory.streams[id];
+            if let Some(result) = raw(doc, directory, stream, Some(name.as_bytes()), prefix, sink)?
+            {
+                if result == Handling::Stopped
+                    && prefix.plain_temporary()
+                    && sink.recorded_limit().is_none()
+                    && sink.files_scanned().checked_sub(before) == Some(seen.len())
+                {
+                    sink.ole_stream_stop(id, seen.len() == directory.streams.len());
+                }
+                return Ok(Some(result));
             }
         }
         Ok(None)
@@ -125,7 +169,7 @@ impl Layout {
             && let Some(files) = self.native.get(&folder)
         {
             for &id in files.iter().rev() {
-                if native_payload(doc, directory, &directory.streams[id], *prefix, sink)? {
+                if native_payload(doc, directory, &directory.streams[id], false, prefix, sink)? {
                     return Ok(Some(Handling::Stopped));
                 }
             }
@@ -142,12 +186,10 @@ impl Layout {
             return Ok(Some(result));
         }
         let mut seen = HashSet::new();
-        if let Some(result) = self.raw_walk(path, doc, directory, prefix, &mut seen, sink)? {
-            return Ok(Some(result));
-        }
+        let raw_result = self.raw_walk(path, doc, directory, prefix, &mut seen, sink)?;
+        // A stop qualifies only after every other expected stream has returned.
         // In a single storage chain the folder index equals its depth.
-        // Each earlier walk must return every stream in its subtree exactly once.
-        if *prefix == Prefix::Package
+        if (*prefix == Prefix::Package || prefix.plain_temporary())
             && directory
                 .streams
                 .iter()
@@ -155,6 +197,9 @@ impl Layout {
                 .any(|(id, stream)| (stream.depth > folder) != seen.contains(&id))
         {
             *prefix = Prefix::Unknown;
+        }
+        if raw_result.is_some() {
+            return Ok(raw_result);
         }
         for entry in fs::read_dir(path)? {
             sink.check()?;
@@ -170,19 +215,45 @@ impl Layout {
     }
 }
 
+// Every raw stream must fit in any order. Reserve one additional map for a
+// transient normalized view, which can be as large as its source.
+fn fits_in_any_order(directory: &Inventory, sink: &dyn ChildSink) -> bool {
+    let count = directory.streams.len();
+    let mut total = 0u64;
+    let mut largest = 0;
+    for stream in &directory.streams {
+        let Some(next) = total.checked_add(stream.size) else {
+            return false;
+        };
+        total = next;
+        largest = largest.max(stream.size);
+    }
+    (sink.max_files() == 0 || count < sink.max_files().saturating_sub(sink.files_scanned()))
+        && total
+            .checked_add(largest)
+            .is_some_and(|budget| budget <= sink.remaining())
+}
+
 pub(super) fn scan(
     doc: &mut Document,
     directory: &Inventory,
     pictures: bool,
-    mut prefix: Prefix,
+    prefix: &mut Prefix,
     sink: &mut dyn ChildSink,
 ) -> io::Result<Handling> {
     let scratch = tempfile::tempdir_in(sink.temporary_directory())?;
     let Some(layout) = Layout::create(scratch.path(), directory, pictures, sink)? else {
         return Ok(Handling::Incomplete);
     };
+    if prefix.plain_temporary()
+        && (!layout.unique_names
+            || layout.files.len() != directory.streams.len()
+            || !fits_in_any_order(directory, sink))
+    {
+        *prefix = Prefix::Unknown;
+    }
     Ok(layout
-        .visit(scratch.path(), 0, doc, directory, &mut prefix, sink)?
+        .visit(scratch.path(), 0, doc, directory, prefix, sink)?
         .unwrap_or(Handling::Complete))
 }
 
@@ -195,6 +266,7 @@ fn workbook(
     super::drawing::scan(
         super::Input::open(doc, directory, &directory.streams[id])?,
         sink,
+        None,
     )
 }
 

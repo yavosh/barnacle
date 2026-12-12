@@ -40,6 +40,8 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
     // A stopping child must be its parent's last child. Each ancestor must propagate
     // that same stop. Validate every earlier map independently, even repeated maps.
     let mut pending = None;
+    // A generic virtual map is admissible only as the report of its own workbook.
+    let mut workbook_report = None;
     for (index, frame) in order.iter().enumerate() {
         let pattern = &patterns[usize::from(frame.pattern_index)].pattern;
         let kind = pattern.initial_type;
@@ -71,7 +73,32 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                 };
                 match kind {
                     "CL_TYPE_MSOLE2" => {
-                        (terminal == Returned || stopping_child.is_some()) && ole(calls, terminal)
+                        if terminal == Stopped && stopping_child.is_none() {
+                            return false;
+                        }
+                        let classified = |id: u16| {
+                            let frame = order[..index].get(usize::from(id))?;
+                            let child = &patterns[usize::from(frame.pattern_index)].pattern;
+                            (child.kind == ReceiptKind::Classified).then_some(child.initial_type)
+                        };
+                        if let Some(report) = workbook_report.take() {
+                            drawing(calls, terminal, report, |id| {
+                                classified(id) == Some("CL_TYPE_JPEG")
+                            })
+                        } else {
+                            let raw_walk = calls.contains(&Call(OleTemporaryPass, Returned))
+                                || calls.contains(&Call(OleTemporaryPass, Stopped))
+                                    && calls.contains(&Call(OleStream, Stopped));
+                            ole(calls, terminal)
+                                && (!raw_walk
+                                    || calls.iter().all(|step| {
+                                        let Child(id) = step else { return true };
+                                        matches!(
+                                            classified(*id),
+                                            Some("CL_TYPE_BINARY_DATA" | "CL_TYPE_TEXT_ASCII")
+                                        )
+                                    }))
+                        }
                     }
                     "CL_TYPE_PDF" => {
                         (terminal == Returned || stopping_child.is_some()) && pdf(calls, terminal)
@@ -82,13 +109,14 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                         generation.metadata.has_zip(kind),
                         terminal,
                         stopping_child.is_some(),
-                        (kind != "CL_TYPE_ZIP").then_some(|child: u16| {
+                        (kind != "CL_TYPE_ZIP").then_some(|child: u16, header: ReceiptStep| {
                             let Some(frame) = order[..index].get(usize::from(child)) else {
                                 return false;
                             };
                             let child = &patterns[usize::from(frame.pattern_index)].pattern;
                             child.kind == ReceiptKind::Embedded
                                 && child.initial_type == "CL_TYPE_ZIP"
+                                && frame.steps.contains(&header)
                         }),
                     ),
                     "CL_TYPE_MSCAB" => {
@@ -99,9 +127,13 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                 }
             }
             ReceiptKind::Virtual => {
-                kind == "CL_TYPE_TEXT_ASCII"
-                    && terminal == Returned
+                terminal == Returned
                     && matches!(steps, [Call(RawSignatureEvaluation, Returned)])
+                    && match kind {
+                        "CL_TYPE_TEXT_ASCII" => true,
+                        "CL_TYPE_ANY" => workbook_report.replace(index as u16).is_none(),
+                        _ => false,
+                    }
             }
             ReceiptKind::Embedded => match kind {
                 "CL_TYPE_ZIP" => {
@@ -124,7 +156,7 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
             return false;
         }
     }
-    pending.is_some()
+    pending.is_some() && workbook_report.is_none()
 }
 
 fn ordinary(kind: &str, steps: &[ReceiptStep], terminal: StageOutcome, child_stop: bool) -> bool {
@@ -210,12 +242,35 @@ fn embedded_zip(steps: &[ReceiptStep], metadata: bool) -> bool {
     matches!(
         steps,
         [
+            ZipHeader {
+                descriptor: false,
+                ..
+            },
             Call(ZipLocalHeader, Returned),
             Child(_),
             Call(ZipMember, Returned),
             Call(EmbeddedHandler, Returned)
+        ] | [
+            ZipHeader {
+                descriptor: true,
+                ..
+            },
+            Call(ZipLocalHeader, Unrecognized),
+            Call(EmbeddedHandler, Returned)
         ]
     )
+}
+
+// The ledger closes each child before visiting its sibling. A repeated
+// index cannot establish that a second visit completed.
+fn ordered_children(steps: &[ReceiptStep]) -> bool {
+    steps
+        .iter()
+        .filter_map(|step| match step {
+            Child(index) => Some(*index),
+            _ => None,
+        })
+        .is_sorted_by(|left, right| left < right)
 }
 
 fn zip(
@@ -223,15 +278,9 @@ fn zip(
     metadata: bool,
     terminal: StageOutcome,
     child_stop: bool,
-    office_suffix: Option<impl Fn(u16) -> bool>,
+    office_suffix: Option<impl Fn(u16, ReceiptStep) -> bool>,
 ) -> bool {
-    // The ledger closes each member or suffix before visiting its sibling.
-    // Reusing a receipt cannot establish that a second visit completed.
-    let children = steps.iter().filter_map(|step| match step {
-        Child(index) => Some(*index),
-        _ => None,
-    });
-    if !children.is_sorted_by(|left, right| left < right) {
+    if !ordered_children(steps) {
         return false;
     }
     let mut steps = steps;
@@ -251,23 +300,35 @@ fn zip(
     let [Call(ZipDirectory, Returned), entries @ ..] = steps else {
         return false;
     };
-    let mut entries = entries;
+    let mut remaining = entries;
     let mut prior = 0;
-    while let [Child(_), Call(ZipMember, Returned), rest @ ..] = entries {
+    while !matches!(remaining, [Call(ZipMembers, _), ..]) {
+        if office_suffix.is_some() {
+            let [ZipHeader { offset, .. }, next @ ..] = remaining else {
+                return false;
+            };
+            if (*offset == 0) != (prior == 0) {
+                return false;
+            }
+            remaining = next;
+        }
+        let [Child(_), Call(ZipMember, outcome), next @ ..] = remaining else {
+            return false;
+        };
+        if *outcome != Returned {
+            return child_stop
+                && *outcome == Stopped
+                && (!metadata || prior < headers)
+                && matches!(
+                    next,
+                    [Call(ZipMembers, Stopped), Call(BeforeRawDispatch, Stopped)]
+                );
+        }
         prior += 1;
-        entries = rest;
+        remaining = next;
     }
     if child_stop {
-        return (!metadata || prior < headers)
-            && matches!(
-                entries,
-                [
-                    Child(_),
-                    Call(ZipMember, Stopped),
-                    Call(ZipMembers, Stopped),
-                    Call(BeforeRawDispatch, Stopped)
-                ]
-            );
+        return false;
     }
     if metadata && prior != headers {
         return false;
@@ -277,7 +338,7 @@ fn zip(
         Call(BeforeRawDispatch, Returned),
         Call(RawTypePrepare, Returned),
         rest @ ..,
-    ] = entries
+    ] = remaining
     else {
         return false;
     };
@@ -303,16 +364,139 @@ fn zip(
         return false;
     };
     let (visits, tail) = suffixes.as_chunks::<3>();
+    let primary = &entries[..entries.len() - remaining.len()];
+    let (members, extra) = primary.as_chunks::<3>();
     tail.is_empty()
-        && visits.len() + 1 == prior
-        && visits.iter().all(|visit| {
-            matches!(visit,
-            [Call(ZipCandidate, Returned), Child(child), Call(ZipEmbedded, Returned)]
-                if office_suffix(*child))
-        })
+        && extra.is_empty()
+        && visits.len() + 1 == members.len()
+        && visits
+            .iter()
+            .zip(members.iter().skip(1))
+            .all(|(visit, member)| {
+                matches!(visit,
+                    [Call(ZipCandidate, Returned), Child(child), Call(ZipEmbedded, Returned)]
+                        if office_suffix(*child, member[0]))
+            })
+}
+
+fn ole_return(steps: &[ReceiptStep]) -> bool {
+    matches!(
+        steps,
+        [
+            Call(OlePrecedence, Returned),
+            Call(BeforeRawDispatch, Returned),
+            Call(RawTypePrepare, Returned),
+            Call(RawSignatureEvaluation, Returned),
+            Call(RawTypeFinish, Returned),
+            Call(RawTypeDispatch, Unrecognized),
+            Call(AfterRawDispatch, Unrecognized),
+        ]
+    )
+}
+
+fn drawing(
+    steps: &[ReceiptStep],
+    terminal: StageOutcome,
+    report: u16,
+    is_jpeg: impl Fn(u16) -> bool,
+) -> bool {
+    let [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Unrecognized),
+        Call(OleWorkbookSurvey, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(id),
+        Call(OleWorkbookReport, Returned),
+        rest @ ..,
+    ] = steps
+    else {
+        return false;
+    };
+    let mut rest = rest;
+    if *id != report || !ordered_children(steps) {
+        return false;
+    }
+    loop {
+        let [Child(image), Call(OleWorkbookImage, outcome), next @ ..] = rest else {
+            return false;
+        };
+        if !is_jpeg(*image) {
+            return false;
+        }
+        if let [Call(OleWorkbookPass, pass), tail @ ..] = next {
+            return *outcome == terminal
+                && *pass == terminal
+                && match terminal {
+                    Returned => ole_return(tail),
+                    Stopped => matches!(
+                        tail,
+                        [
+                            Call(OlePrecedence, Stopped),
+                            Call(BeforeRawDispatch, Stopped)
+                        ]
+                    ),
+                    _ => false,
+                };
+        }
+        if *outcome != Returned {
+            return false;
+        }
+        rest = next;
+    }
+}
+
+// A short copy qualifies only for one root Package. An empty copy admits
+// no child. Otherwise the retained blocks must be scanned before the raw stream.
+fn short_package(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
+    let raw = match steps {
+        [
+            Call(OlePackageShortCopy, Unrecognized),
+            Call(OleNativePayload, Unrecognized),
+            rest @ ..,
+        ]
+        | [
+            Call(OlePackageShortCopy, Returned),
+            Child(_),
+            Call(OleNativePayload, Returned),
+            rest @ ..,
+        ] => rest,
+        [
+            Call(OlePackageShortCopy, Returned),
+            Child(_),
+            Call(OleNativePayload, Stopped),
+            Call(OlePrecedence, Stopped),
+            Call(BeforeRawDispatch, Stopped),
+        ] => return terminal == Stopped,
+        _ => return false,
+    };
+    let [
+        Call(OleOfficeKind, Returned),
+        Child(_),
+        Call(OleStream, outcome),
+        rest @ ..,
+    ] = raw
+    else {
+        return false;
+    };
+    *outcome == terminal
+        && match terminal {
+            Returned => ole_return(rest),
+            Stopped => matches!(
+                rest,
+                [
+                    Call(OlePrecedence, Stopped),
+                    Call(OleTemporaryPass, Stopped),
+                    Call(BeforeRawDispatch, Stopped),
+                ]
+            ),
+            _ => false,
+        }
 }
 
 fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
+    if !ordered_children(steps) {
+        return false;
+    }
     let [
         Call(OleInventory, Returned),
         Call(OleVbaEligibility, eligibility),
@@ -321,11 +505,59 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     else {
         return false;
     };
+    if !matches!(eligibility, Returned | Unrecognized) {
+        return false;
+    }
+    let temporary = *eligibility == Returned;
+    if matches!(rest.first(), Some(Call(OlePackageShortCopy, _))) {
+        return temporary && short_package(rest, terminal);
+    }
     let mut rest = rest;
-    let mut survey = 0;
-    while let [Call(OleOfficeKind, Returned), next @ ..] = rest {
-        survey += 1;
+    let payload = if temporary && let [Child(_), Call(OleNativePayload, Returned), next @ ..] = rest
+    {
         rest = next;
+        true
+    } else {
+        false
+    };
+    let mut survey = 0;
+    let mut vba_excluded = false;
+    loop {
+        rest = match rest {
+            // Stock surveys Word before attempting the directory reader.
+            [
+                Call(OleOfficeKind, Returned),
+                Call(OleVbaDirectory, Unrecognized),
+                Call(OleOfficeKind, Unrecognized),
+                next @ ..,
+            ] if temporary && !payload && survey == 0 => {
+                vba_excluded = true;
+                survey += 1;
+                next
+            }
+            // A plain project can have one directory. Its reader runs second.
+            [
+                Call(OleVbaProject, Unrecognized),
+                Call(OleOfficeKind, Unrecognized),
+                next @ ..,
+            ] if temporary && !payload && survey == 0 => {
+                vba_excluded = true;
+                next
+            }
+            [
+                Call(OleVbaDirectory, Unrecognized),
+                Call(OleOfficeKind, Unrecognized),
+                next @ ..,
+            ] if vba_excluded && survey == 1 => next,
+            [
+                Call(OleWorkbookSurvey, Returned),
+                Call(OleOfficeKind, Returned),
+                next @ ..,
+            ] if !temporary => next,
+            [Call(OleOfficeKind, Returned), next @ ..] if !vba_excluded => next,
+            _ => break,
+        };
+        survey += 1;
     }
     let mut streams = 0;
     while let [Child(_), Call(OleStream, Returned), next @ ..] = rest {
@@ -333,25 +565,35 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         rest = next;
     }
     if terminal == Returned {
-        return *eligibility == Unrecognized
-            && streams > 0
-            && streams == survey
-            && matches!(
-                rest,
-                [
-                    Call(OlePrecedence, Returned),
-                    Call(BeforeRawDispatch, Returned),
-                    Call(RawTypePrepare, Returned),
-                    Call(RawSignatureEvaluation, Returned),
-                    Call(RawTypeFinish, Returned),
-                    Call(RawTypeDispatch, Unrecognized),
-                    Call(AfterRawDispatch, Unrecognized),
-                ]
-            );
+        if temporary && streams > 1 {
+            let [Call(OleTemporaryPass, Returned), next @ ..] = rest else {
+                return false;
+            };
+            rest = next;
+        }
+        return streams > 0 && streams == survey && ole_return(rest);
     }
     let [rest @ .., Call(BeforeRawDispatch, Stopped)] = rest else {
         return false;
     };
+    // Only the last raw stream can prove a winner independent of directory
+    // order. Every other stream and any earlier Package payload must return.
+    if temporary
+        && matches!(
+            rest,
+            [
+                Child(_),
+                Call(OleStream, Stopped),
+                Call(OlePrecedence, Stopped),
+                Call(OleTemporaryPass, Stopped),
+            ]
+        )
+    {
+        return survey == streams + 1;
+    }
+    if payload || vba_excluded {
+        return false;
+    }
     match eligibility {
         Unrecognized => {
             survey > streams
@@ -394,6 +636,9 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
 }
 
 fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
+    if !ordered_children(steps) {
+        return false;
+    }
     let [
         Call(BeforeRawDispatch, Returned),
         Call(RawTypePrepare, Returned),
@@ -401,10 +646,7 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         Call(RawTypeFinish, Returned),
         Call(RawTypeDispatch, Unrecognized),
         Call(PdfHookPre, Returned),
-        Call(PdfInventory, Returned),
-        Call(PdfCrossReference, xref),
-        Call(PdfHookParsed, Returned),
-        body @ ..,
+        discovery @ ..,
         Call(PdfPrecedence, proof),
         Call(AfterRawDispatch, dispatch),
     ] = steps
@@ -414,13 +656,56 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     if *proof != terminal || *dispatch != terminal {
         return false;
     }
-    let mut objects = match (terminal, xref, body) {
-        (Returned, Returned, [objects @ .., Call(PdfHookEnd, Unrecognized)]) => objects,
-        (Stopped, Returned | Incomplete, objects) => objects,
+    let (encrypted, discovery) = match discovery {
+        [Call(PdfSecurity, Returned), next @ ..] => (true, next),
+        _ => (false, discovery),
+    };
+    let [Call(PdfInventory, Returned), discovery @ ..] = discovery else {
+        return false;
+    };
+    let (packed_aes, discovery) = match discovery {
+        [Call(PdfEncryptedDirectory, Returned), next @ ..] if encrypted => (true, next),
+        _ => (false, discovery),
+    };
+    let [
+        Call(PdfCrossReference, xref),
+        Call(PdfHookParsed, Returned),
+        body @ ..,
+    ] = discovery
+    else {
+        return false;
+    };
+    let mut objects = match (terminal, encrypted, xref, body) {
+        (
+            Returned,
+            false,
+            Returned | Incomplete,
+            [objects @ .., Call(PdfHookEnd, Unrecognized)],
+        ) => objects,
+        (Returned, true, Returned, [objects @ .., Call(PdfHookEnd, Returned)]) => objects,
+        (Stopped, _, Returned, objects) | (Stopped, false, Incomplete, objects) => objects,
         _ => return false,
     };
-    while let [Call(PdfPhysicalObject, Unrecognized), rest @ ..] = objects {
-        objects = rest;
+    if packed_aes {
+        return encrypted_packed(objects, terminal);
+    }
+    if let [
+        Call(PdfPackedDirectory, mode @ (Unrecognized | Returned)),
+        rest @ ..,
+    ] = objects
+    {
+        if encrypted || *xref != Returned {
+            return false;
+        }
+        objects = match (terminal, rest) {
+            (Returned, [next @ .., Call(PdfPackedMembers, members)]) if mode == members => next,
+            (Stopped, rest) => rest,
+            _ => return false,
+        };
+    } else {
+        while let [Call(PdfPhysicalObject, Unrecognized), rest @ ..] = objects {
+            objects = rest;
+        }
     }
     loop {
         let [Child(_), Call(PdfStream, outcome), rest @ ..] = objects else {
@@ -439,6 +724,11 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
             return false;
         }
         objects = match rest {
+            [
+                Call(PdfText, Unrecognized),
+                Call(PdfPhysicalObject, Returned),
+                next @ ..,
+            ] if encrypted => next,
             [Child(_), Call(PdfText, Stopped), tail @ ..] => return stopped(tail),
             [
                 Child(_),
@@ -452,6 +742,73 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         if objects.is_empty() {
             return terminal == Returned;
         }
+    }
+}
+
+// The catalog and security dictionary are the only passive objects.
+// A compact directory resolves page references before the first stream dump.
+// Spaced carriers have no packed member or page text visits.
+fn encrypted_packed(objects: &[ReceiptStep], terminal: StageOutcome) -> bool {
+    let [
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPackedDirectory, mode @ (Returned | Unrecognized)),
+        remaining @ ..,
+    ] = objects
+    else {
+        return false;
+    };
+    let stopped = |tail: &[ReceiptStep]| {
+        terminal == Stopped && matches!(tail, [Call(PdfPhysicalObject, Stopped)])
+    };
+    let mut rest = remaining;
+    let mut first = true;
+    loop {
+        let mut text = false;
+        if *mode == Returned {
+            let [
+                Call(PdfPackedContents, decision @ (Returned | Unrecognized)),
+                next @ ..,
+            ] = rest
+            else {
+                return false;
+            };
+            text = *decision == Returned;
+            if first && text {
+                return false;
+            }
+            rest = next;
+        }
+        let [Child(_), Call(PdfStream, outcome), next @ ..] = rest else {
+            return false;
+        };
+        if *outcome == Stopped {
+            return stopped(next);
+        }
+        let [Call(PdfHookPostDump, Returned), next @ ..] = next else {
+            return false;
+        };
+        if *outcome != Returned {
+            return false;
+        }
+        rest = if text {
+            match next {
+                [Child(_), Call(PdfText, Stopped), tail @ ..] => return stopped(tail),
+                [Child(_), Call(PdfText, Returned), tail @ ..] => tail,
+                _ => return false,
+            }
+        } else {
+            next
+        };
+        let [Call(PdfPhysicalObject, Returned), next @ ..] = rest else {
+            return false;
+        };
+        if let [Call(PdfPackedMembers, members)] = next {
+            // The final physical stream is the cross-reference table.
+            return terminal == Returned && !first && !text && members == mode;
+        }
+        first = false;
+        rest = next;
     }
 }
 

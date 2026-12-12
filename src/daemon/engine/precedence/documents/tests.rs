@@ -73,13 +73,14 @@ fn office_zip_checks_both_header_passes_before_entering_a_member() {
         Call(ZipCentralMetadata, Returned),
         Call(ZipLocalMetadata, Returned),
         Call(ZipDirectory, Returned),
+        header(0, false),
         Child(0),
         Call(ZipMember, Stopped),
         Call(ZipMembers, Stopped),
         Call(BeforeRawDispatch, Stopped),
     ];
     let zip = |calls: &[ReceiptStep], metadata, terminal, child| {
-        super::zip(calls, metadata, terminal, child, Some(|_| false))
+        super::zip(calls, metadata, terminal, child, Some(|_, _| false))
     };
     requires_each_step(&steps, |calls| zip(calls, true, Stopped, true));
     assert!(!zip(&steps, false, Stopped, true));
@@ -90,7 +91,7 @@ fn office_zip_checks_both_header_passes_before_entering_a_member() {
 }
 
 #[test]
-fn returned_pdf_requires_exact_xref_text_and_end_decision() {
+fn returned_pdf_requires_verified_traversal_text_and_end_decision() {
     let mut steps = [
         Call(BeforeRawDispatch, Returned),
         Call(RawTypePrepare, Returned),
@@ -113,7 +114,14 @@ fn returned_pdf_requires_exact_xref_text_and_end_decision() {
     ];
     requires_each_step(&steps, |calls| pdf(calls, Returned));
     assert!(!pdf(&steps, Stopped));
+    steps.swap(9, 12);
+    assert!(!pdf(&steps, Returned));
+    steps[9] = Child(0);
+    assert!(!pdf(&steps, Returned));
+    steps[12] = Child(1);
     steps[7] = Call(PdfCrossReference, Incomplete);
+    requires_each_step(&steps, |calls| pdf(calls, Returned));
+    steps[16] = Call(PdfPrecedence, Incomplete);
     assert!(!pdf(&steps, Returned));
 }
 
@@ -149,8 +157,10 @@ fn returned_compound_checks_every_stream_before_raw_matching() {
 fn office_return_requires_the_second_zip_pass() {
     let mut steps = [
         Call(ZipDirectory, Returned),
+        header(0, false),
         Child(0),
         Call(ZipMember, Returned),
+        header(70, false),
         Child(1),
         Call(ZipMember, Returned),
         Call(ZipMembers, Returned),
@@ -165,16 +175,30 @@ fn office_return_requires_the_second_zip_pass() {
         Call(RawTypeDispatch, Unrecognized),
         Call(AfterRawDispatch, Unrecognized),
     ];
-    let accepts = |calls: &[ReceiptStep]| zip(calls, false, Returned, false, Some(|id| id == 3));
+    let accepts = |calls: &[ReceiptStep]| {
+        zip(
+            calls,
+            false,
+            Returned,
+            false,
+            Some(|id, h| id == 3 && h == header(70, false)),
+        )
+    };
     requires_each_step(&steps, accepts);
     let mut missing = steps.to_vec();
-    missing.drain(10..14);
+    missing.drain(12..16);
     assert!(!accepts(&missing));
-    steps[12] = Child(1);
+    steps[4] = header(71, false);
+    assert!(!accepts(&steps));
+    steps[4] = header(70, true);
+    assert!(!accepts(&steps));
+    steps[4] = header(70, false);
+    steps[14] = Child(1);
     assert!(!accepts(&steps));
 
     let suffix = [
         Call(ZipLocalMetadata, Returned),
+        header(70, false),
         Call(ZipLocalHeader, Returned),
         Child(2),
         Call(ZipMember, Returned),
@@ -189,10 +213,13 @@ fn office_return_requires_the_second_zip_pass() {
 fn office_suffix_visits_require_distinct_children_in_scan_order() {
     let mut steps = [
         Call(ZipDirectory, Returned),
+        header(0, false),
         Child(0),
         Call(ZipMember, Returned),
+        header(70, false),
         Child(1),
         Call(ZipMember, Returned),
+        header(145, false),
         Child(2),
         Call(ZipMember, Returned),
         Call(ZipMembers, Returned),
@@ -210,11 +237,543 @@ fn office_suffix_visits_require_distinct_children_in_scan_order() {
         Call(RawTypeDispatch, Unrecognized),
         Call(AfterRawDispatch, Unrecognized),
     ];
-    let accepts =
-        |calls: &[ReceiptStep]| zip(calls, false, Returned, false, Some(|id| id == 4 || id == 6));
+    let accepts = |calls: &[ReceiptStep]| {
+        zip(
+            calls,
+            false,
+            Returned,
+            false,
+            Some(|id, _| id == 4 || id == 6),
+        )
+    };
     assert!(accepts(&steps));
-    steps.swap(14, 17);
+    steps.swap(17, 20);
     assert!(!accepts(&steps));
-    steps[14] = Child(4);
+    steps[17] = Child(4);
     assert!(!accepts(&steps));
+}
+
+fn header(offset: u32, descriptor: bool) -> ReceiptStep {
+    ZipHeader { offset, descriptor }
+}
+
+#[test]
+fn office_descriptor_requires_the_matching_primary_header_and_metadata() {
+    let mut suffix = [
+        Call(ZipLocalMetadata, Returned),
+        header(70, true),
+        Call(ZipLocalHeader, Unrecognized),
+        Call(EmbeddedHandler, Returned),
+    ];
+    requires_each_step(&suffix, |calls| embedded_zip(calls, true));
+    assert!(embedded_zip(&suffix[1..], false));
+    assert!(!embedded_zip(&suffix, false));
+    suffix[1] = header(70, false);
+    assert!(!embedded_zip(&suffix, true));
+}
+
+#[test]
+fn returned_package_requires_the_payload_and_the_raw_stream_in_order() {
+    let mut calls = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Child(0),
+        Call(OleNativePayload, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(1),
+        Call(OleStream, Returned),
+        Call(OlePrecedence, Returned),
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ];
+    requires_each_step(&calls, |steps| ole(steps, Returned));
+    calls.swap(2, 5);
+    assert!(!ole(&calls, Returned));
+    calls[2] = Child(0);
+    assert!(!ole(&calls, Returned));
+}
+
+#[test]
+fn short_package_requires_the_verified_copy_and_each_applicable_visit() {
+    let empty = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Call(OlePackageShortCopy, Unrecognized),
+        Call(OleNativePayload, Unrecognized),
+        Call(OleOfficeKind, Returned),
+        Child(1),
+        Call(OleStream, Returned),
+        Call(OlePrecedence, Returned),
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ];
+    requires_each_step(&empty, |steps| ole(steps, Returned));
+    let mut raw = empty[..6].to_vec();
+    raw.extend([
+        Call(OleStream, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(OleTemporaryPass, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ]);
+    requires_each_step(&raw, |steps| ole(steps, Stopped));
+    for (steps, terminal) in [(empty.as_slice(), Returned), (&raw, Stopped)] {
+        let mut retained = steps.to_vec();
+        retained[2] = Call(OlePackageShortCopy, Returned);
+        assert!(!ole(&retained, terminal));
+        retained[3] = Call(OleNativePayload, Returned);
+        assert!(!ole(&retained, terminal));
+        retained.insert(3, Child(0));
+        assert!(ole(&retained, terminal));
+        retained.swap(3, 6);
+        assert!(!ole(&retained, terminal));
+        retained.swap(3, 6);
+        retained[2] = Call(OlePackageShortCopy, Unrecognized);
+        assert!(!ole(&retained, terminal));
+        retained[2] = Call(OlePackageShortCopy, Incomplete);
+        assert!(!ole(&retained, terminal));
+    }
+    let mut stop = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Call(OlePackageShortCopy, Returned),
+        Child(0),
+        Call(OleNativePayload, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ];
+    assert!(ole(&stop, Stopped));
+    stop[2] = Call(OlePackageShortCopy, Unrecognized);
+    assert!(!ole(&stop, Stopped));
+    stop[2] = Call(OlePackageShortCopy, Returned);
+    stop[4] = Call(OleNativePayload, Incomplete);
+    assert!(!ole(&stop, Stopped));
+}
+
+#[test]
+fn encrypted_returns_require_open_security_and_a_completed_end_hook() {
+    let mut calls = [
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(PdfHookPre, Returned),
+        Call(PdfSecurity, Returned),
+        Call(PdfInventory, Returned),
+        Call(PdfCrossReference, Returned),
+        Call(PdfHookParsed, Returned),
+        Child(0),
+        Call(PdfStream, Returned),
+        Call(PdfHookPostDump, Returned),
+        Call(PdfPhysicalObject, Returned),
+        Call(PdfHookEnd, Returned),
+        Call(PdfPrecedence, Returned),
+        Call(AfterRawDispatch, Returned),
+    ];
+    requires_each_step(&calls, |steps| pdf(steps, Returned));
+    let mut stored = calls.to_vec();
+    stored.insert(13, Call(PdfText, Unrecognized));
+    assert!(pdf(&stored, Returned));
+    stored[13] = Call(PdfText, Incomplete);
+    assert!(!pdf(&stored, Returned));
+    stored[13] = Call(PdfText, Unrecognized);
+    stored.swap(12, 13);
+    assert!(!pdf(&stored, Returned));
+    stored.swap(12, 13);
+    stored.remove(6);
+    stored[14] = Call(PdfHookEnd, Unrecognized);
+    assert!(!pdf(&stored, Returned));
+    calls[8] = Call(PdfCrossReference, Incomplete);
+    assert!(!pdf(&calls, Returned));
+    calls[8] = Call(PdfCrossReference, Returned);
+    calls[14] = Call(PdfHookEnd, Unrecognized);
+    assert!(!pdf(&calls, Returned));
+    calls[14] = Call(PdfHookEnd, Returned);
+    calls[6] = Call(PdfSecurity, Incomplete);
+    assert!(!pdf(&calls, Returned));
+}
+
+#[test]
+fn packed_returns_pair_directory_and_member_decisions() {
+    for mode in [Returned, Unrecognized] {
+        let mut calls = [
+            Call(BeforeRawDispatch, Returned),
+            Call(RawTypePrepare, Returned),
+            Call(RawSignatureEvaluation, Returned),
+            Call(RawTypeFinish, Returned),
+            Call(RawTypeDispatch, Unrecognized),
+            Call(PdfHookPre, Returned),
+            Call(PdfInventory, Returned),
+            Call(PdfCrossReference, Returned),
+            Call(PdfHookParsed, Returned),
+            Call(PdfPackedDirectory, mode),
+            Child(0),
+            Call(PdfStream, Returned),
+            Call(PdfHookPostDump, Returned),
+            Call(PdfPhysicalObject, Returned),
+            Call(PdfPackedMembers, mode),
+            Call(PdfHookEnd, Unrecognized),
+            Call(PdfPrecedence, Returned),
+            Call(AfterRawDispatch, Returned),
+        ];
+        requires_each_step(&calls, |steps| pdf(steps, Returned));
+        calls[14] = Call(
+            PdfPackedMembers,
+            if mode == Returned {
+                Unrecognized
+            } else {
+                Returned
+            },
+        );
+        assert!(!pdf(&calls, Returned));
+        calls[14] = Call(PdfPackedMembers, mode);
+        calls[7] = Call(PdfCrossReference, Incomplete);
+        assert!(!pdf(&calls, Returned));
+    }
+}
+
+#[test]
+fn encrypted_packed_documents_require_the_security_and_directory_decisions() {
+    let mut calls = vec![
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(PdfHookPre, Returned),
+        Call(PdfSecurity, Returned),
+        Call(PdfInventory, Returned),
+        Call(PdfEncryptedDirectory, Returned),
+        Call(PdfCrossReference, Returned),
+        Call(PdfHookParsed, Returned),
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPackedDirectory, Unrecognized),
+    ];
+    let mut stop = calls.clone();
+    stop.extend([
+        Child(0),
+        Call(PdfStream, Stopped),
+        Call(PdfPhysicalObject, Stopped),
+        Call(PdfPrecedence, Stopped),
+        Call(AfterRawDispatch, Stopped),
+    ]);
+    // The carrier can win before member processing or the end hook.
+    requires_each_step(&stop, |steps| pdf(steps, Stopped));
+    stop[13] = Call(PdfPackedDirectory, Returned);
+    assert!(!pdf(&stop, Stopped));
+    for id in 0..4 {
+        calls.extend([
+            Child(id),
+            Call(PdfStream, Returned),
+            Call(PdfHookPostDump, Returned),
+            Call(PdfPhysicalObject, Returned),
+        ]);
+    }
+    calls.extend([
+        Call(PdfPackedMembers, Unrecognized),
+        Call(PdfHookEnd, Returned),
+        Call(PdfPrecedence, Returned),
+        Call(AfterRawDispatch, Returned),
+    ]);
+    requires_each_step(&calls, |steps| pdf(steps, Returned));
+    calls[13] = Call(PdfPackedDirectory, Returned);
+    calls[30] = Call(PdfPackedMembers, Returned);
+    assert!(!pdf(&calls, Returned));
+    calls[13] = Call(PdfPackedDirectory, Unrecognized);
+    calls[30] = Call(PdfPackedMembers, Unrecognized);
+    calls.insert(17, Call(PdfText, Unrecognized));
+    assert!(!pdf(&calls, Returned));
+}
+
+#[test]
+fn compact_aes_requires_the_text_decision_before_each_dump() {
+    let mut calls = vec![
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(PdfHookPre, Returned),
+        Call(PdfSecurity, Returned),
+        Call(PdfInventory, Returned),
+        Call(PdfEncryptedDirectory, Returned),
+        Call(PdfCrossReference, Returned),
+        Call(PdfHookParsed, Returned),
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPackedDirectory, Returned),
+    ];
+    let check_stop = |prefix: &[ReceiptStep], stage| {
+        let mut stop = prefix.to_vec();
+        stop.extend([
+            Call(stage, Stopped),
+            Call(PdfPhysicalObject, Stopped),
+            Call(PdfPrecedence, Stopped),
+            Call(AfterRawDispatch, Stopped),
+        ]);
+        requires_each_step(&stop, |steps| pdf(steps, Stopped));
+        stop
+    };
+    calls.extend([Call(PdfPackedContents, Unrecognized), Child(0)]);
+    let mut carrier = check_stop(&calls, PdfStream);
+    carrier[14] = Call(PdfPackedContents, Returned);
+    assert!(!pdf(&carrier, Stopped));
+    calls.extend([
+        Call(PdfStream, Returned),
+        Call(PdfHookPostDump, Returned),
+        Call(PdfPhysicalObject, Returned),
+        Call(PdfPackedContents, Returned),
+        Child(1),
+    ]);
+    check_stop(&calls, PdfStream);
+    calls.extend([
+        Call(PdfStream, Returned),
+        Call(PdfHookPostDump, Returned),
+        Child(2),
+    ]);
+    check_stop(&calls, PdfText);
+    calls.extend([
+        Call(PdfText, Returned),
+        Call(PdfPhysicalObject, Returned),
+        Call(PdfPackedContents, Unrecognized),
+        Child(3),
+    ]);
+    let mut xref = check_stop(&calls, PdfStream);
+    xref.drain(23..25);
+    assert!(!pdf(&xref, Stopped));
+    calls.extend([
+        Call(PdfStream, Returned),
+        Call(PdfHookPostDump, Returned),
+        Call(PdfPhysicalObject, Returned),
+        Call(PdfPackedMembers, Returned),
+        Call(PdfHookEnd, Returned),
+        Call(PdfPrecedence, Returned),
+        Call(AfterRawDispatch, Returned),
+    ]);
+    requires_each_step(&calls, |steps| pdf(steps, Returned));
+    for (index, stage) in [
+        (13, PdfPackedDirectory),
+        (19, PdfPackedContents),
+        (31, PdfPackedMembers),
+    ] {
+        let mut wrong = calls.clone();
+        wrong[index] = Call(stage, Unrecognized);
+        assert!(!pdf(&wrong, Returned));
+    }
+    calls.swap(23, 27);
+    assert!(!pdf(&calls, Returned));
+}
+
+#[test]
+fn multi_stream_temporary_returns_require_the_directory_walk() {
+    let mut calls = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Call(OleOfficeKind, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(0),
+        Call(OleStream, Returned),
+        Child(1),
+        Call(OleStream, Returned),
+        Call(OleTemporaryPass, Returned),
+        Call(OlePrecedence, Returned),
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ];
+    requires_each_step(&calls, |steps| ole(steps, Returned));
+    let mut directory = calls.to_vec();
+    directory.splice(
+        3..4,
+        [
+            Call(OleVbaDirectory, Unrecognized),
+            Call(OleOfficeKind, Unrecognized),
+        ],
+    );
+    requires_each_step(&directory, |steps| ole(steps, Returned));
+    directory.swap(2, 3);
+    assert!(!ole(&directory, Returned));
+    directory.swap(2, 3);
+    directory[3] = Call(OleVbaDirectory, Incomplete);
+    assert!(!ole(&directory, Returned));
+    calls.swap(4, 6);
+    assert!(!ole(&calls, Returned));
+    calls.swap(4, 6);
+    calls[8] = Call(OleTemporaryPass, Incomplete);
+    assert!(!ole(&calls, Returned));
+}
+
+#[test]
+fn project_and_directory_require_both_reader_outcomes_before_the_raw_pass() {
+    let prefix = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Call(OleVbaProject, Unrecognized),
+        Call(OleOfficeKind, Unrecognized),
+        Call(OleVbaDirectory, Unrecognized),
+        Call(OleOfficeKind, Unrecognized),
+        Child(0),
+        Call(OleStream, Returned),
+        Child(1),
+    ];
+    let mut returned = prefix.to_vec();
+    returned.extend([
+        Call(OleStream, Returned),
+        Call(OleTemporaryPass, Returned),
+        Call(OlePrecedence, Returned),
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ]);
+    let mut stopped = prefix.to_vec();
+    stopped.extend([
+        Call(OleStream, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(OleTemporaryPass, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ]);
+    for (calls, terminal) in [(returned, Returned), (stopped, Stopped)] {
+        requires_each_step(&calls, |steps| ole(steps, terminal));
+        let mut reversed = calls.clone();
+        reversed.swap(2, 4);
+        assert!(!ole(&reversed, terminal));
+        for (index, reader) in [(2, OleVbaProject), (4, OleVbaDirectory)] {
+            let mut unresolved = calls.clone();
+            unresolved[index] = Call(reader, Incomplete);
+            assert!(!ole(&unresolved, terminal));
+            let mut missing = calls.clone();
+            missing.drain(index..index + 2);
+            assert!(!ole(&missing, terminal));
+        }
+    }
+}
+
+#[test]
+fn temporary_winner_requires_the_complete_office_pass() {
+    let calls = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(1),
+        Call(OleStream, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(OleTemporaryPass, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ];
+    let accept = |steps: &[ReceiptStep]| ole(steps, Stopped);
+    requires_each_step(&calls, accept);
+    let mut package = calls.to_vec();
+    package.splice(2..2, [Child(0), Call(OleNativePayload, Returned)]);
+    assert!(accept(&package));
+    package[3] = Call(OleNativePayload, Incomplete);
+    assert!(!accept(&package));
+    let mut multiple = calls.to_vec();
+    multiple.splice(
+        3..3,
+        [
+            Call(OleOfficeKind, Returned),
+            Child(0),
+            Call(OleStream, Returned),
+        ],
+    );
+    requires_each_step(&multiple, accept);
+    multiple.insert(3, Call(OleOfficeKind, Returned));
+    assert!(!accept(&multiple));
+    let mut project = calls.to_vec();
+    project.splice(
+        2..3,
+        [
+            Call(OleVbaProject, Unrecognized),
+            Call(OleOfficeKind, Unrecognized),
+        ],
+    );
+    requires_each_step(&project, accept);
+    project[2] = Call(OleVbaProject, Incomplete);
+    assert!(!accept(&project));
+}
+
+#[test]
+fn workbook_stop_requires_successful_survey_before_stream_children() {
+    let mut calls = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Unrecognized),
+        Call(OleWorkbookSurvey, Returned),
+        Call(OleOfficeKind, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(0),
+        Call(OleStream, Returned),
+        Child(1),
+        Call(OleStream, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ];
+    assert!(ole(&calls, Stopped));
+    calls[2] = Call(OleWorkbookSurvey, Incomplete);
+    assert!(!ole(&calls, Stopped));
+    calls[2] = Call(OleWorkbookSurvey, Returned);
+    calls.swap(2, 5);
+    assert!(!ole(&calls, Stopped));
+    calls.swap(2, 5);
+    calls[1] = Call(OleVbaEligibility, Returned);
+    assert!(!ole(&calls, Stopped));
+}
+
+#[test]
+fn workbook_drawing_requires_its_report_and_ordered_image_visits() {
+    let mut steps = vec![
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Unrecognized),
+        Call(OleWorkbookSurvey, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(0),
+        Call(OleWorkbookReport, Returned),
+        Child(1),
+        Call(OleWorkbookImage, Returned),
+        Call(OleWorkbookPass, Returned),
+        Call(OlePrecedence, Returned),
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ];
+    let returns = |calls: &[ReceiptStep]| drawing(calls, Returned, 0, |id| id == 1);
+    requires_each_step(&steps, returns);
+    assert!(!drawing(&steps, Returned, 1, |_| true));
+    assert!(!drawing(&steps, Returned, 0, |_| false));
+    assert!(!ole(&steps, Returned));
+    steps.truncate(7);
+    steps.extend([
+        Call(OleWorkbookImage, Stopped),
+        Call(OleWorkbookPass, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ]);
+    let stops = |calls: &[ReceiptStep]| drawing(calls, Stopped, 0, |id| (1..=2).contains(&id));
+    requires_each_step(&steps, stops);
+    steps.splice(6..6, [Child(1), Call(OleWorkbookImage, Returned)]);
+    assert!(!stops(&steps));
+    steps[8] = Child(2);
+    assert!(stops(&steps));
+    steps.swap(6, 8);
+    assert!(!stops(&steps));
+    steps.swap(6, 8);
+    steps[7] = Call(OleWorkbookImage, Incomplete);
+    assert!(!stops(&steps));
 }

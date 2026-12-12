@@ -3,8 +3,6 @@ use super::*;
 
 #[path = "../../../../../tests/common/pdf_artwork.rs"]
 mod pdf_artwork;
-#[path = "../../../../../tests/common/pdf_page.rs"]
-mod pdf_page;
 
 fn document_corpus() -> io::Result<Vec<Case>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdf/open");
@@ -238,7 +236,11 @@ fn signed_pdf_native_stage_receipts_follow_profile() -> io::Result<()> {
                         "{version}: Bytecode={enabled} qpdf cross-reference"
                     );
                     assert_eq!(
-                        evidence.count(scope, Stage::PdfPackedDirectory, StageOutcome::Incomplete),
+                        evidence.count(
+                            scope,
+                            Stage::PdfPackedDirectory,
+                            StageOutcome::Unrecognized
+                        ),
                         1,
                         "{version}: Bytecode={enabled} qpdf packed directory"
                     );
@@ -270,6 +272,18 @@ fn signed_pdf_text_budget_receipts() -> io::Result<()> {
             "page-text.hdb",
             rule(pdf_page::ORDINARY_PAGE_TEXT, "CoverageGate.PdfPage.Text"),
         );
+        {
+            let options = format!(
+                "DisableCache yes\nAlertExceedsMax yes\nMaxScanSize {}\n",
+                budget - 1
+            );
+            let (_daemon, socket) = start_verified_stock(&f, &options, version)?;
+            assert_eq!(
+                stock::unix_request(&socket, &stock::stream_frame(&page)?)?,
+                format!("stream: {} FOUND\0", Limit::MaxScanSize.signature()),
+                "{version}"
+            );
+        }
         let scope = StageScope::Object("CL_TYPE_PDF");
         for (max_scan_size, scan_html, precedence, text_outcome) in [
             (budget, true, false, Some(StageOutcome::Stopped)),
@@ -333,12 +347,13 @@ fn signed_pdf_text_budget_receipts() -> io::Result<()> {
                         u64::from(scan_html),
                         "{version:?} {max_scan_size}"
                     );
-                    let expected = if precedence {
+                    // With a verified zero flag word no END hook is pending.
+                    // A short text budget leaves the limit for scan finalization.
+                    assert_eq!(result.deferred_finding, max_scan_size < budget);
+                    let expected = if precedence || max_scan_size < budget {
                         Verdict::Found(Limit::MaxScanSize.signature())
-                    } else if max_scan_size == budget {
-                        Verdict::Found(TEXT.to_owned())
                     } else {
-                        Verdict::Incomplete
+                        Verdict::Found(TEXT.to_owned())
                     };
                     assert_eq!(result.verdict, expected);
                 },

@@ -436,6 +436,8 @@ impl<R: Read> Read for Checked<'_, R> {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Retain {
     Count,
+    /// Proof-only AES directory read. Never retain more than one memory block.
+    Directory,
     Verify,
     Keep,
     /// Keep output past the scan budget: an object stream's directory or an

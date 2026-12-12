@@ -2400,6 +2400,7 @@ fn receipts_attribute_direct_archive_map_and_children_separately() -> io::Result
         root_type: None,
         encountered_types: Vec::new(),
         stage_evidence: StageEvidence::default(),
+        allow_replay: None,
         normalized_depth: 0,
         bytes_scanned: 0,
         files_scanned: 0,

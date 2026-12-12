@@ -728,23 +728,34 @@ impl Generation {
         let mut expired = false;
         let verdict = with_bytes(&mut |bytes| {
             clean_identity = clean_identity.filter(|_| coverage::short_text(bytes));
-            objects::scan_with_file_magic_result(
-                bytes,
-                &self.objects,
-                &self.temporary_directory,
-                objects::ScanRules {
-                    early_raw: self.early_raw,
-                    pdf_hooks: self.logical.pdf_hooks(),
-                    pe_hooks: self.logical.pe_hooks(),
-                    section_hashes: self.section_hashes.as_ref(),
-                    import_hashes: self.import_hashes.as_ref(),
-                    metadata: Some(&self.metadata),
-                    phishing: self.phishing.as_ref(),
-                    certificates: self.certificates.as_ref(),
-                    allowlist: (!self.allowlist.is_empty()).then_some(&self.allowlist),
-                    root_hashes: hashes.as_ref(),
+            objects::scan_with_document_evidence(
+                objects::ScanInput {
+                    bytes,
+                    options: &self.objects,
+                    temporary_directory: &self.temporary_directory,
+                    file_magic: self.file_magic.as_ref(),
+                    rules: objects::ScanRules {
+                        early_raw: self.early_raw,
+                        pdf_hooks: self.logical.pdf_hooks(),
+                        pe_hooks: self.logical.pe_hooks(),
+                        section_hashes: self.section_hashes.as_ref(),
+                        import_hashes: self.import_hashes.as_ref(),
+                        metadata: Some(&self.metadata),
+                        phishing: self.phishing.as_ref(),
+                        certificates: self.certificates.as_ref(),
+                        allowlist: (!self.allowlist.is_empty()).then_some(&self.allowlist),
+                        root_hashes: hashes.as_ref(),
+                    },
                 },
-                self.file_magic.as_ref(),
+                || {
+                    self.has_archive
+                        && self.disable_cache
+                        && !self.early_raw
+                        && coverage::document_profile(
+                            self.qualification_identity.as_ref(),
+                            &self.temporary_directory,
+                        )
+                },
                 |mut obj, check| {
                     if !obj.logical_step.is_resuming() {
                         let header = &obj.bytes[..obj.bytes.len().min(raw::HEADER_SIZE)];

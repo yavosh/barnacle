@@ -10,7 +10,7 @@ Report a finding only after the production scanner selects it.
 The [publication gate](../src/daemon/engine/precedence.rs) checks common dispatch calls on each receipt through the winning object.
 Consumed stops and missing stage evidence keep the reply incomplete.
 The [document gate](document-stage-audit.md#immediate-findings-from-signed-generations) also checks ordered calls and child visits.
-It rejects incomplete stages except for an independently verified PDF stream stop with a stale cross-reference table.
+It rejects incomplete stages except for a stale PDF cross-reference diagnostic with independent evidence of physical order.
 This exception applies only to immediate findings.
 XDP, HWPML, HWP-wrapped OLE, Word 2003 XML and SpreadsheetML remain outside this policy.
 The [signed controls](../src/daemon/engine/tests/document_precedence.rs) check internal winners separately from public replies.
@@ -290,8 +290,29 @@ The previous local hash controls produced 12 exact findings and two incomplete r
 The updated gate withholds all 14 document findings.
 
 The [internal comparisons](../src/daemon/engine/tests/document_precedence.rs) use daily 28187 CVD and 28197 CLD.
-The internal winner matched stock in all 52 paired cases across both generations.
-The cases cover six competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
+The internal verdict and any reported name matched stock in 182 paired cases across both generations.
+The cases cover 52 competing document rules, 24 Office header and disabled-parser checks, and six exact-budget checks.
+Another 22 comparisons cover the spaced and compact forms of a packed AES document.
+Both scanners selected the carrier, attachment and page operators in that order as earlier rules were removed.
+Only the compact form yielded page text. That text won before the cross-reference rows.
+Without the text rule, the rows won on both feeds. The spaced form missed with only the text rule.
+All 22 public replies remained incomplete with local rules.
+Four additional checks evaluated the compact text and cross-reference receipts against each signed profile.
+Both profiles accepted both sequences. These checks do not establish direct public findings on signed feeds alone.
+The competitions include packed page text, encrypted attachments, Word streams and an inert project selector.
+Two workbooks reverse the order of the competing workbook and note streams.
+The Word directory checks compare each raw stream separately against the enclosing document.
+Another 24 comparisons check Word and plain project streams paired with a directory in both insertion orders.
+A report header rule competed with each raw stream and the enclosing document.
+Both scanners selected the same raw stream or document. Local overlays kept all 24 public replies incomplete.
+The 36 Package comparisons tested one byte below, at and above the 8,192-byte and 16,384-byte boundaries.
+Both scanners selected the same copied attachment, raw stream or enclosing document.
+Local overlays kept all 36 public replies incomplete.
+The stored AES controls check the attachment before the page. A separate rule set selects the page alone.
+The workbook controls check the report before the picture and the picture before the enclosing document.
+Two distinct JPEGs compete in both store orders. Both scanners selected the first image on each feed.
+The [local workbook tests](../tests/coverage_gate_ole_payloads.rs) compare two and 32 empty worksheets.
+Both scans reach the picture. Only the workbook with the shorter report establishes picture precedence.
 The header checks include generic ZIP rules alone and with competing whole-file hashes.
 The remaining 18 cases check XML attachments and both orders of ZIP siblings.
 
@@ -303,14 +324,38 @@ All internal names matched stock. The overlays kept all 28 public replies incomp
 
 The [Debian checks](compatibility/test-corpora.md#debian-corpus-parity) separately compare the four previously withheld signatures on each feed.
 They require the exact internal and public name, including two nested OLE proofs for the PowerPoint case.
-Four more controls use the standard EICAR test string in a Package attachment and three Office ZIP packages.
+Twelve direct controls per feed use the standard EICAR test string.
+They cover two Package attachments, three Office ZIP packages, two workbook layouts and five plain-text project cases.
+Four project cases pair a project stream with a directory in both insertion orders.
+One Package also contains an inert VBA project selector. Stock scans the attachment first.
 Each ZIP control visits an ordinary member before the test string.
-Enabling the cache withholds all four findings on each feed.
-The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 12 documents before and after the standard EICAR control.
-It covers four PDFs, two compound documents and six Office ZIP packages on each feed.
-Stock selected the EICAR signature in all 48 cases. Barnacle selected the same internal name in every case.
-Barnacle published 42 findings and withheld six.
-The earlier document blocked publication for a stale PDF table, a temporary Package pass and an Office data descriptor.
+All twelve findings matched stock on each feed.
+
+Eight more controls per feed pair a Word stream with a named note in both insertion orders.
+Each document also follows a text member or a PDF with a stale cross-reference row in a ZIP file.
+Stock selected EICAR in each note. Barnacle published all 24 findings on each feed.
+Before replay, Barnacle published four of the eight standalone findings on the first feed.
+On each feed, 12 of the 24 cases required replay. Filesystem order can change this count.
+An invalid PDF row blocked each of the eight later Word findings on both feeds.
+A separate document contained two matching notes. Barnacle withheld that finding on both feeds.
+Enabling the cache disabled replay and kept all 45 Office controls per feed incomplete.
+
+The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 59 documents before and after the standard EICAR control.
+It covers 28 PDFs, 23 compound documents and eight Office ZIP packages on each feed.
+Stock selected EICAR in all 236 cases. Barnacle published 232 matching findings and withheld four.
+The five compact encrypted PDFs added 20 cases across both orders and feeds. All 20 published the stock finding.
+The original 48 cases now all publish the stock finding.
+Five pairs of spaced and compact AES controls cover revisions 4 through 6, restricted extraction and two attachments.
+Word and plain project documents with rejected directory readers complete both raw visits in either insertion order.
+The original short Package and six additional block boundary cases now permit the later finding.
+Two earlier documents on each feed still prevent publication.
+
+| Earlier input | Reason for withholding |
+| --- | --- |
+| Invalid PDF row | The row points outside its object's header and leading whitespace. |
+| Locked PDF | The security handler cannot establish access. |
+
+The internal matcher selected EICAR in both withheld cases per feed.
 Reversing the order published the finding before the unqualified document was visited.
 The [stage audit](document-stage-audit.md#earlier-document-siblings) lists the evidence for each completed document.
 These checks apply to finding precedence only. Signed misses remain incomplete.

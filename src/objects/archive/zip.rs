@@ -854,6 +854,7 @@ pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::
             && head.starts_with(LOCAL)
             && metadata_name(rest, u16_at(head, 26)).is_some()
         {
+            sink.office_zip_header(None, true);
             StageOutcome::Unrecognized
         } else {
             StageOutcome::Incomplete
@@ -865,6 +866,7 @@ pub(in crate::objects) fn single(bytes: &[u8], sink: &mut dyn ChildSink) -> io::
         sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Incomplete);
         return Ok(Handling::Incomplete);
     };
+    sink.office_zip_header(None, false);
     sink.record_native_stage(Stage::ZipLocalHeader, StageOutcome::Returned);
     member.visit(sink, false)
 }
@@ -1069,6 +1071,7 @@ fn extract_members(
                 return Ok(Handling::Incomplete);
             }
             last_end = offset + entry.consumed;
+            sink.office_zip_header(Some(record.key.0), entry.flags & 8 != 0);
             let status = if track_unpack {
                 entry.visit_counted(sink, &mut unpacked)?
             } else {

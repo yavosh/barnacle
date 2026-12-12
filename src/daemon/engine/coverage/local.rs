@@ -96,7 +96,9 @@ fn disposition(stage: ReceiptStage) -> StageDisposition {
         | PdfPrecedence
         | PdfInventory
         | PdfCrossReference
+        | PdfEncryptedDirectory
         | PdfPackedDirectory
+        | PdfPackedContents
         | PdfPackedMembers
         | PdfPhysicalObject
         | PdfSecurity
@@ -123,11 +125,16 @@ fn disposition(stage: ReceiptStage) -> StageDisposition {
         | OleInventory
         | OleStream
         | OleMso
+        | OlePackageShortCopy
         | OleNativePayload
         | OleOfficeKind
         | OleVbaEligibility
+        | OleVbaProject
+        | OleVbaDirectory
         | OleTemporaryPass
         | OleWorkbookSurvey
+        | OleWorkbookReport
+        | OleWorkbookImage
         | OleWorkbookPass
         | OlePowerPoint => StageDisposition::Excluded {
             rationale: "A single ASCII map has no document, archive, or extracted object.",

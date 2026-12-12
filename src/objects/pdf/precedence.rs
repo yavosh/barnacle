@@ -1,7 +1,7 @@
 //! Physical traversal evidence for ClamAV 1.4.3's pdf_find_and_extract_objs.
 //! Stock finds objects by raw markers, sets indirect flags, then extracts in
-//! discovery order. Only an immediate stop can tolerate stale xref offsets.
-use super::{Filter, Object, Pdf, TOKEN_BLOCK, Tokens, hooks, number, read_name};
+//! discovery order. Only an immediate stop can tolerate a shifted table start.
+use super::{Filter, Object, Pdf, TOKEN_BLOCK, Tokens, hooks, number, read_name, xref};
 use memchr::memmem;
 
 /// Identify the physical table and count proved non-dumps. An inline Contents
@@ -13,12 +13,11 @@ pub(super) fn inventory(data: &[u8], pdf: &Pdf<'_>) -> Option<(usize, usize)> {
             [b'1'..=b'9', b'\r' | b'\n', ..]
         )
         || !pdf.qualified_physical_ids
-        || pdf.security.is_some()
         || pdf.locked
         || pdf.packed_carriers != 0
         || pdf.obfuscated_name
         || pdf.objects.is_empty()
-        || memmem::find(data, b"/Encrypt").is_some()
+        || memmem::find_iter(data, b"/Encrypt").count() != usize::from(pdf.security.is_some())
         || memmem::find_iter(data, b"%%EOF").count() != 1
         || !data.trim_ascii_end().ends_with(b"%%EOF")
     {
@@ -61,6 +60,17 @@ pub(super) fn inventory(data: &[u8], pdf: &Pdf<'_>) -> Option<(usize, usize)> {
             if obj.id != id || obj.start != start || !stream(body, pos, obj, pdf) {
                 return None;
             }
+            continue;
+        }
+        if pdf
+            .security
+            .as_ref()
+            .is_some_and(|handler| handler.dictionary_id == id)
+        {
+            if !standard_aes(body) {
+                return None;
+            }
+            passive += 1;
             continue;
         }
         if let Some(&size) = pdf.lengths.get(&id) {
@@ -126,6 +136,9 @@ pub(super) fn inventory(data: &[u8], pdf: &Pdf<'_>) -> Option<(usize, usize)> {
             != contents
         || pdf.undumped_objects? != passive + pending
         || !tail.starts_with(b"xref")
+        || pdf.security.as_ref().is_some_and(|handler| {
+            !xref::visible_security(data, data.len() - tail.len(), handler.dictionary_id)
+        })
         || memmem::find(tail, b"obj").is_some()
         || memmem::find(tail, b"/Prev").is_some()
         || memmem::find(tail, b"/XRefStm").is_some()
@@ -189,7 +202,7 @@ fn plain_dictionary(body: &[u8]) -> bool {
     false
 }
 
-fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -> bool {
+pub(super) fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -> bool {
     if obj.unsupported
         || obj.raw_destination
         || obj.extra_stream_lf
@@ -233,6 +246,7 @@ fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -> bool {
     tokens.next();
     let mut length = None;
     let mut flate = false;
+    let mut parameters = false;
     let (mut typed, mut subtype, mut sized) = (false, false, false);
     loop {
         match tokens.next() {
@@ -254,6 +268,30 @@ fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -> bool {
             }
             Some(b"/Size") if !sized && tokens.next().and_then(number).is_some() => sized = true,
             Some(b"/Filter") if !flate && tokens.next() == Some(b"/FlateDecode") => flate = true,
+            // The filter must precede the nested attachment metadata. Stock
+            // stops looking for stream filters at the first closing dictionary.
+            Some(b"/Params") if pdf.security.is_some() && flate && !parameters => {
+                if tokens.next() != Some(b"<<") {
+                    return false;
+                }
+                for name in [b"/CheckSum".as_slice(), b"/CreationDate", b"/ModDate"] {
+                    if tokens.next() != Some(name)
+                        || !matches!(tokens.next(),
+                        Some([b'<', value @ .., b'>']) if !value.is_empty()
+                            && value.len() <= 256 && value.len().is_multiple_of(2)
+                            && value.iter().all(u8::is_ascii_hexdigit))
+                    {
+                        return false;
+                    }
+                }
+                if tokens.next() != Some(b"/Size")
+                    || tokens.next().and_then(number).is_none()
+                    || tokens.next() != Some(b">>")
+                {
+                    return false;
+                }
+                parameters = true;
+            }
             Some(b"/Length") if length.is_none() => {
                 let value = &header[tokens.pos..];
                 let Some(n) = tokens.next().and_then(number) else {
@@ -280,6 +318,22 @@ fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -> bool {
         }
     }
     let Some(length) = length else { return false };
+    if pdf.security.is_some() {
+        if obj.length_ref.is_some() {
+            return false;
+        }
+        if !flate {
+            // Unfiltered AES needs a complete IV and whole ciphertext blocks.
+            // Require the declared length to reach the raw endstream marker.
+            return !subtype
+                && !sized
+                && (!typed || obj.embedded)
+                && obj.filters.is_empty()
+                && length >= 32
+                && length.is_multiple_of(16)
+                && length == encoded.len();
+        }
+    }
     length > 0
         && matches!(encoded.get(length..), Some(b"" | b"\n" | b"\r\n"))
         && (flate && obj.filters == [Filter::Flate]
@@ -288,10 +342,78 @@ fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -> bool {
                 && (obj.length == Some(length) || obj.length_ref.is_some()))
 }
 
+// Match the direct Standard dictionary used by qpdf. Stock scans raw names,
+// so duplicate, escaped, or reordered selectors cannot use this proof.
+pub(super) fn standard_aes(body: &[u8]) -> bool {
+    let Some(rest) = body
+        .trim_ascii()
+        .strip_prefix(b"<< /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV")
+    else {
+        return false;
+    };
+    let (modern, rest) = if let Some(rest) =
+        rest.strip_prefix(b"2 /Length 16 >> >> /Filter /Standard /Length 128 /O ")
+    {
+        (false, rest)
+    } else if let Some(rest) =
+        rest.strip_prefix(b"3 /Length 32 >> >> /Filter /Standard /Length 256 /O ")
+    {
+        (true, rest)
+    } else {
+        return false;
+    };
+    let mut fields = rest.split(|&b| b == b' ');
+    let hex = |field: Option<&[u8]>, len: usize| {
+        field.is_some_and(|s| {
+            s.len() == len + 2
+                && s[0] == b'<'
+                && s[len + 1] == b'>'
+                && s[1..len + 1].iter().all(u8::is_ascii_hexdigit)
+        })
+    };
+    let sizes = if modern { (96, 64) } else { (64, 0) };
+    if !hex(fields.next(), sizes.0)
+        || fields.next() != Some(b"/OE")
+        || !hex(fields.next(), sizes.1)
+        || fields.next() != Some(b"/P")
+    {
+        return false;
+    }
+    let permissions = fields.next();
+    if modern && (fields.next() != Some(b"/Perms") || !hex(fields.next(), 32)) {
+        return false;
+    }
+    if fields.next() != Some(b"/R") {
+        return false;
+    }
+    // R6 also permits opening the document with extraction restricted.
+    matches!(
+        (modern, fields.next(), permissions),
+        (true, Some(b"6"), Some(b"-4" | b"-20"))
+            | (true, Some(b"5"), Some(b"-4"))
+            | (false, Some(b"4"), Some(b"-4"))
+    ) && fields.next() == Some(b"/StmF")
+        && fields.next() == Some(b"/StdCF")
+        && fields.next() == Some(b"/StrF")
+        && fields.next() == Some(b"/StdCF")
+        && fields.next() == Some(b"/U")
+        && hex(fields.next(), sizes.0)
+        && fields.next() == Some(b"/UE")
+        && hex(fields.next(), sizes.1)
+        && fields.next() == Some(b"/V")
+        && fields.next() == Some(if modern { b"5" } else { b"4" })
+        && fields.next() == Some(b">>")
+        && fields.next().is_none()
+}
+
+pub(super) fn bounded(decoded: &[u8], contents: bool) -> bool {
+    (6..=TOKEN_BLOCK).contains(&decoded.len()) && (!contents || decoded.len() < 8192)
+}
+
 /// A bounded, complete zlib stream must exactly reproduce the bytes presented
 /// to the matcher. The contents pass must fit stock's single BUFSIZ read.
 pub(super) fn complete(input: &[u8], decoded: &[u8], flate: bool, contents: bool) -> bool {
-    if decoded.len() <= 5 || decoded.len() > TOKEN_BLOCK || contents && decoded.len() >= 8192 {
+    if !bounded(decoded, contents) {
         return false;
     }
     if !flate {

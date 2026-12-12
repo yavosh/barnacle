@@ -3,179 +3,24 @@
 mod coverage_gate;
 #[path = "common/pdf_page.rs"]
 mod pdf_page;
+#[path = "common/pdf_streams.rs"]
+mod pdf_streams;
 #[path = "common/pdf_text.rs"]
 mod pdf_text;
+#[allow(dead_code)]
+#[path = "bytecode_reference/scalar.rs"]
+mod scalar;
 #[path = "common/zip.rs"]
 mod zip;
 use coverage_gate::daemon;
-use flate2::{Compression, write::ZlibEncoder};
-use md5::{Digest, Md5};
+use pdf_streams::*;
 use std::{
     fs,
     io::{self, Write},
     path::Path,
 };
 
-const PAGE: &[u8] = b"[(Quarterly REPORT)] TJ\n";
 const TEXT: &[u8] = b"quarterly report";
-const ATTACHMENT: &[u8] = b"Quarterly statement from accounting.";
-const PAGE_DICT: &str =
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents ";
-
-fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
-    let mut body = format!("<< {dict} /Length {}>>\nstream\n", data.len()).into_bytes();
-    body.extend(data);
-    body.extend(b"\nendstream");
-    body
-}
-fn zlib(data: &[u8]) -> io::Result<Vec<u8>> {
-    let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
-    z.write_all(data)?;
-    z.finish()
-}
-struct Sample {
-    file: Vec<u8>,
-    directory: Vec<u8>,
-    encoded: Vec<u8>,
-    page_dict: Vec<u8>,
-    xref: Vec<u8>,
-}
-
-fn sample(
-    compact: bool,
-    compressed: bool,
-    contents: &str,
-    physical: [usize; 3],
-) -> io::Result<Sample> {
-    with_member(
-        compact,
-        compressed,
-        contents,
-        physical,
-        b"<< /Title (Quarterly report) >>\n",
-        false,
-        false,
-    )
-}
-fn with_member(
-    compact: bool,
-    compressed: bool,
-    contents: &str,
-    physical: [usize; 3],
-    extra: &[u8],
-    earlier: bool,
-    indirect_length: bool,
-) -> io::Result<Sample> {
-    let page_dict = format!("{PAGE_DICT}{contents} >>\n").into_bytes();
-    let members = [
-        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(notes.txt) 4 0 R] >> >> >>\n".as_slice(),
-        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>\n",
-        &page_dict,
-        b"<< /Type /Filespec /F (notes.txt) /EF << /F 7 0 R >> >>\n",
-        extra,
-    ];
-    let order = if earlier {
-        [1, 2, 5, 3, 4]
-    } else {
-        [1, 2, 3, 4, 5]
-    };
-    pack(
-        compact,
-        compressed,
-        physical,
-        indirect_length,
-        members,
-        order,
-    )
-}
-
-fn pack(
-    compact: bool,
-    compressed: bool,
-    physical: [usize; 3],
-    indirect_length: bool,
-    members: [&[u8]; 5],
-    order: [usize; 5],
-) -> io::Result<Sample> {
-    let mut header = String::new();
-    let mut body = Vec::new();
-    for &id in &order {
-        header.push_str(&format!("{id} {} ", body.len()));
-        body.extend_from_slice(members[id - 1]);
-    }
-    let first = header.len();
-    let mut directory = header.into_bytes();
-    directory.extend(body);
-    let encoded = if compressed {
-        zlib(&directory)?
-    } else {
-        directory.clone()
-    };
-    let tag = if compact {
-        "/Type/ObjStm"
-    } else {
-        "/Type /ObjStm"
-    };
-    let filter = if compressed {
-        "/Filter /FlateDecode"
-    } else {
-        ""
-    };
-    let dictionary = format!("{tag} /First {first} /N {} {filter}", members.len());
-    let page = if indirect_length {
-        [
-            b"<< /Length 5 0 R >>\nstream\n".as_slice(),
-            PAGE,
-            b"\nendstream",
-        ]
-        .concat()
-    } else {
-        stream("", PAGE)
-    };
-    let streams = [
-        page,
-        stream("/Type /EmbeddedFile", ATTACHMENT),
-        stream(&dictionary, &encoded),
-    ];
-    let mut pdf = b"%PDF-1.5\n%\xa9\xb3\xda\xbc\n".to_vec();
-    let mut xref = vec![0u8; 10 * 7];
-    xref[5..7].copy_from_slice(&65535u16.to_be_bytes());
-    for (i, &id) in order.iter().enumerate() {
-        let r = &mut xref[id * 7..(id + 1) * 7];
-        r[0] = 2;
-        r[1..5].copy_from_slice(&8u32.to_be_bytes());
-        r[5..].copy_from_slice(&(i as u16).to_be_bytes());
-    }
-    for id in physical {
-        let r = &mut xref[id * 7..(id + 1) * 7];
-        r[0] = 1;
-        r[1..5].copy_from_slice(&(pdf.len() as u32).to_be_bytes());
-        writeln!(pdf, "{id} 0 obj")?;
-        pdf.extend(&streams[id - 6]);
-        pdf.extend(b"\nendobj\n");
-    }
-    let start = pdf.len();
-    xref[9 * 7] = 1;
-    xref[9 * 7 + 1..9 * 7 + 5].copy_from_slice(&(start as u32).to_be_bytes());
-    pdf.extend(b"9 0 obj\n");
-    let info = if members[4].starts_with(b"<<") {
-        " /Info 5 0 R"
-    } else {
-        ""
-    };
-    pdf.extend(stream(
-        &format!("/Type /XRef /Size 10 /Root 1 0 R{info} /W [1 4 2]"),
-        &xref,
-    ));
-    write!(pdf, "\nendobj\nstartxref\n{start}\n%%EOF\n")?;
-    Ok(Sample {
-        file: pdf,
-        directory,
-        encoded,
-        page_dict: members[2].to_vec(),
-        xref,
-    })
-}
 
 fn two_carriers(array_first: bool, catalog: Option<&[u8]>) -> io::Result<Vec<u8>> {
     let page = format!("{PAGE_DICT}4 0 R >>\n");
@@ -243,87 +88,6 @@ fn two_carriers(array_first: bool, catalog: Option<&[u8]>) -> io::Result<Vec<u8>
     Ok(file)
 }
 
-fn xref_entry(kind: u8, value: u32) -> [u8; 7] {
-    let mut entry = [0; 7];
-    entry[0] = kind;
-    entry[1..5].copy_from_slice(&value.to_be_bytes());
-    entry
-}
-
-/// Append an ordinary incremental revision whose xref selects the new definition.
-fn revise_pdf(base: &[u8], definition: &[u8], packed: bool) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let marker = b"startxref\n";
-    let trailer = base
-        .windows(marker.len())
-        .rposition(|w| w == marker)
-        .unwrap()
-        + marker.len();
-    let prior = base[trailer..].split(|&b| b == b'\n').next().unwrap();
-    let prior = std::str::from_utf8(prior).map_err(io::Error::other)?;
-    let mut file = base.to_vec();
-    file.push(b'\n');
-    let object_offset = u32::try_from(file.len()).map_err(io::Error::other)?;
-    let (xref_id, mut entries, decoded) = if packed {
-        let decoded = [b"5 0 ", definition].concat();
-        writeln!(file, "10 0 obj")?;
-        file.extend(stream(
-            "/Type/ObjStm /First 4 /N 1 /Filter /FlateDecode",
-            &zlib(&decoded)?,
-        ));
-        (
-            11,
-            vec![xref_entry(2, 10), xref_entry(1, object_offset)],
-            decoded,
-        )
-    } else {
-        writeln!(file, "5 0 obj")?;
-        file.extend_from_slice(definition);
-        (10, vec![xref_entry(1, object_offset)], Vec::new())
-    };
-    writeln!(file, "\nendobj")?;
-    let xref_offset = u32::try_from(file.len()).map_err(io::Error::other)?;
-    entries.push(xref_entry(1, xref_offset));
-    let dictionary = format!(
-        "/Type /XRef /Size {} /Root 1 0 R /W [1 4 2] /Prev {prior} /Index [5 1 10 {}]",
-        xref_id + 1,
-        entries.len() - 1,
-    );
-    writeln!(file, "{xref_id} 0 obj")?;
-    file.extend(stream(&dictionary, entries.as_flattened()));
-    writeln!(file, "\nendobj\nstartxref\n{xref_offset}\n%%EOF")?;
-    Ok((file, decoded))
-}
-
-struct RevisedPdfs {
-    original: Sample,
-    repacked_info: Vec<u8>,
-    physical_info: Vec<u8>,
-    repacked_font: Vec<u8>,
-    info_carrier: Vec<u8>,
-    font_carrier: Vec<u8>,
-}
-
-fn revised_pdfs() -> io::Result<RevisedPdfs> {
-    let original = sample(true, true, "6 0 R", [8, 6, 7])?;
-    let info = b"<< /Title (Revised quarterly report) >>\n";
-    let (repacked_info, info_carrier) = revise_pdf(&original.file, info, true)?;
-    let (physical_info, _) = revise_pdf(&original.file, info, false)?;
-    let plain = pdf_page::flate_page(pdf_page::ORDINARY_PAGE_CONTENT)?;
-    let (repacked_font, font_carrier) = revise_pdf(
-        &plain,
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\n",
-        true,
-    )?;
-    Ok(RevisedPdfs {
-        original,
-        repacked_info,
-        physical_info,
-        repacked_font,
-        info_carrier,
-        font_carrier,
-    })
-}
-
 const DEFERRED_PAGE: &[u8] =
     b"<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 100 100] /Contents [] >>\n";
 fn catalog_with_deferred_page(
@@ -360,13 +124,6 @@ fn catalog_with_deferred_page(
     Ok((sample, catalog))
 }
 
-fn hash(bytes: &[u8], name: &str) -> String {
-    let hex: String = Md5::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("{hex}:{}:PdfStreams.{name}\n", bytes.len())
-}
 fn compare(stock: bool) -> io::Result<()> {
     let normal = sample(true, true, "6 0 R", [8, 6, 7])?;
     let array = sample(true, true, "[6 0 R]", [8, 6, 7])?;
@@ -1001,155 +758,323 @@ fn stock_objstm() -> io::Result<()> {
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_packed_directory_and_deferred_member_match_stock() -> io::Result<()> {
-    use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
-    use std::os::unix::fs::PermissionsExt;
-
-    const PAGE_FINDING: &str = "stream: PdfStreams.DeferredPage.UNOFFICIAL FOUND\0";
-    const XREF_FINDING: &str = "stream: PdfStreams.PhysicalXref.UNOFFICIAL FOUND\0";
-    const FILE_LIMIT: &str = "stream: Heuristics.Limits.Exceeded.MaxFiles FOUND\0";
-
-    let compact = sample(true, true, "[]", [8, 6, 7])?;
-    let spaced = sample(false, true, "[]", [8, 6, 7])?;
-    let stored = sample(true, false, "[]", [8, 6, 7])?;
-    let resolved = sample(true, true, "6 0 R", [8, 6, 7])?;
-    let page_rule = hash(&compact.page_dict, "DeferredPage");
-    let competing_rules = page_rule.clone() + &hash(&compact.xref, "PhysicalXref");
-    let root = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in("/tmp")?;
-    let profiles = [
-        (
-            "deferred page",
-            &page_rule,
-            "ScanHTML no\n",
-            &[
-                ("compact Flate", &compact.file, PAGE_FINDING, PAGE_FINDING),
-                ("compact stored", &stored.file, PAGE_FINDING, PAGE_FINDING),
-                ("spaced", &spaced.file, MISS, INCOMPLETE),
-                ("resolved page", &resolved.file, MISS, INCOMPLETE),
-            ][..],
-        ),
-        (
-            "competing physical xref",
-            &competing_rules,
-            "ScanHTML no\n",
-            &[("compact Flate", &compact.file, XREF_FINDING, XREF_FINDING)],
-        ),
-        (
-            "exact deferred file count",
-            &page_rule,
-            "ScanHTML no\nMaxFiles 6\nAlertExceedsMax yes\n",
-            &[("compact Flate", &compact.file, PAGE_FINDING, PAGE_FINDING)],
-        ),
-        (
-            "one fewer file slot",
-            &page_rule,
-            "ScanHTML no\nMaxFiles 5\nAlertExceedsMax yes\n",
-            &[("compact Flate", &compact.file, FILE_LIMIT, INCOMPLETE)],
-        ),
-    ];
-    let mut pairs = 0;
-    for (generation, db, version) in verified_generations(root.path())? {
-        for (profile, rules, options, cases) in profiles {
-            let context = format!("{generation} {profile}");
-            fs::write(db.join("packed-page.hdb"), rules)?;
-            let inputs: Vec<_> = cases
-                .iter()
-                .map(|(_, file, _, _)| file.as_slice())
-                .collect();
-            let results = paired_scan(root.path(), &db, version, &context, options, &inputs)?;
-            assert_eq!(results.len(), cases.len());
-            for ((label, _, stock_expected, candidate_expected), (stock, candidate)) in
-                cases.iter().zip(results)
-            {
-                pairs += 1;
-                eprintln!("{context} {label}: stock {stock:?}, candidate {candidate:?}");
-                assert_eq!(stock, *stock_expected, "{context} {label}");
-                assert_eq!(candidate, *candidate_expected, "{context} {label}");
-            }
-        }
-    }
-    assert_eq!(pairs, 14);
-    eprintln!("Packed PDF matrix: {pairs} paired observations");
-    Ok(())
+    compare_signed(packed_pages()?)
 }
 
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_pdf_revisions_keep_stock_precedence() -> io::Result<()> {
+    compare_signed(revisions()?)
+}
+
+fn compare_signed(overlay: Overlay) -> io::Result<()> {
     use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
     use std::os::unix::fs::PermissionsExt;
 
-    const INFO: &str = "stream: PdfStreams.RevisedInfo.UNOFFICIAL FOUND\0";
-    const FONT: &str = "stream: PdfStreams.RevisedFont.UNOFFICIAL FOUND\0";
-    const EARLIER: &str = "stream: PdfStreams.OriginalInfo.UNOFFICIAL FOUND\0";
-    const PAGE_TEXT: &str = "stream: PdfStreams.OriginalText.UNOFFICIAL FOUND\0";
-    const FILE_LIMIT: &str = "stream: Heuristics.Limits.Exceeded.MaxFiles FOUND\0";
-    const OPTIONS: &str = "Bytecode no\nScanHTML no\n";
-    let pdfs = revised_pdfs()?;
-    let rules = hash(&pdfs.info_carrier, "RevisedInfo") + &hash(&pdfs.font_carrier, "RevisedFont");
-    let competing = rules.clone()
-        + &hash(&pdfs.original.directory, "OriginalInfo")
-        + &hash(pdf_page::ORDINARY_PAGE_TEXT, "OriginalText");
     let root = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")?;
-    let profiles = [
-        (
-            "incremental revisions",
-            &rules,
-            OPTIONS.to_owned(),
-            &[
-                ("packed info", &pdfs.repacked_info, INFO, INFO),
-                ("physical info", &pdfs.physical_info, MISS, INCOMPLETE),
-                ("packed font", &pdfs.repacked_font, FONT, FONT),
-            ][..],
-        ),
-        (
-            "competing carrier",
-            &competing,
-            OPTIONS.to_owned(),
-            &[
-                ("packed info", &pdfs.repacked_info, EARLIER, EARLIER),
-                ("packed font", &pdfs.repacked_font, PAGE_TEXT, PAGE_TEXT),
-            ],
-        ),
-        (
-            "exact file count",
-            &rules,
-            format!("{OPTIONS}MaxFiles 4\nAlertExceedsMax yes\n"),
-            &[("packed font", &pdfs.repacked_font, FONT, FONT)],
-        ),
-        (
-            "one fewer slot",
-            &rules,
-            format!("{OPTIONS}MaxFiles 3\nAlertExceedsMax yes\n"),
-            &[("packed font", &pdfs.repacked_font, FILE_LIMIT, INCOMPLETE)],
-        ),
-    ];
     let mut pairs = 0;
     for (generation, db, version) in verified_generations(root.path())? {
-        for (profile, rules, options, cases) in &profiles {
-            let context = format!("{generation} {profile}");
-            fs::write(db.join("pdf-revision.hdb"), rules)?;
-            let inputs: Vec<_> = cases
+        for profile in &overlay.profiles {
+            let context = format!("{generation} {}", profile.label);
+            fs::write(db.join(overlay.database), &profile.rules)?;
+            let mut options = String::from("ScanHTML no\n");
+            if !overlay.bytecode {
+                options.push_str("Bytecode no\n");
+            }
+            if let Some(max) = profile.max_files {
+                options.push_str(&format!("MaxFiles {max}\nAlertExceedsMax yes\n"));
+            }
+            let inputs: Vec<_> = profile
+                .cases
                 .iter()
-                .map(|(_, file, _, _)| file.as_slice())
+                .map(|(_, file, _)| file.as_slice())
                 .collect();
-            let results = paired_scan(root.path(), &db, version, &context, options, &inputs)?;
-            assert_eq!(results.len(), cases.len());
-            for ((label, _, stock_expected, candidate_expected), (stock, candidate)) in
-                cases.iter().zip(results)
-            {
+            let results = paired_scan(root.path(), &db, version, &context, &options, &inputs)?;
+            assert_eq!(results.len(), profile.cases.len());
+            for ((label, _, winner), (stock, candidate)) in profile.cases.iter().zip(results) {
                 pairs += 1;
+                let expected = winner
+                    .map_or_else(|| MISS.to_owned(), |name| format!("stream: {name} FOUND\0"));
                 eprintln!("{context} {label}: stock {stock:?}, candidate {candidate:?}");
-                assert_eq!(stock, *stock_expected, "{context} {label}");
-                assert_eq!(candidate, *candidate_expected, "{context} {label}");
+                assert_eq!(stock, expected, "{context} {label}");
+                assert_eq!(candidate, INCOMPLETE, "{context} {label}");
             }
         }
     }
     assert_eq!(pairs, 14);
-    eprintln!("PDF revision matrix: {pairs} paired observations");
+    eprintln!("{}: {pairs} paired observations", overlay.database);
+    Ok(())
+}
+
+#[test]
+fn packed_precedence_follows_physical_order_and_directory_spelling() -> io::Result<()> {
+    use StageOutcome::{Returned, Stopped, Unrecognized};
+    use barnacle::bytecode::Program;
+    use barnacle::objects::{
+        Options, PdfHooks, ScanRules, Stage, StageOutcome, StageScope, Verdict,
+        scan_with_file_magic_result,
+    };
+
+    let scratch = tempfile::tempdir()?;
+    let hook = Program::compile(
+        scalar::pdf_ordinary_metadata().as_bytes(),
+        u64::from(barnacle::PINNED_FLEVEL),
+    )?
+    .unwrap();
+    let hooks = PdfHooks {
+        programs: &[(None, hook)],
+        debug: false,
+        timeout: std::time::Duration::from_secs(1),
+    };
+    let first = include_bytes!("fixtures/pdf/qpdf-object-stream.pdf").as_slice();
+    let second = include_bytes!("fixtures/pdf/qpdf-object-stream-generated.pdf").as_slice();
+    let mut compact = first.to_vec();
+    let marker = b" /Type /ObjStm";
+    let at = compact
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    // Keep every physical offset unchanged.
+    compact[at..at + marker.len()].copy_from_slice(b"  /Type/ObjStm");
+    let mut stale = first.to_vec();
+    let startxref = b"startxref\n";
+    let at = stale
+        .windows(startxref.len())
+        .rposition(|w| w == startxref)
+        .unwrap();
+    stale[at + startxref.len()] = b'0';
+    let spaced = sample(false, true, "[]", [8, 6, 7])?;
+    let resolved = sample(true, true, "6 0 R", [8, 6, 7])?;
+    let stored = sample(true, false, "6 0 R", [8, 6, 7])?;
+    let single = single_space_sample()?;
+    let rows = memchr::memmem::find(&resolved.file, &resolved.xref).unwrap();
+    // Keep every stream intact. Change only the physical page offset or the
+    // packed page's directory index in the seven-byte cross-reference rows.
+    let mut stale_page = resolved.file.clone();
+    stale_page[rows + 6 * 7 + 4] ^= 1;
+    let mut wrong_index = resolved.file.clone();
+    wrong_index[rows + 3 * 7 + 6] += 1;
+    let late = sample(true, true, "6 0 R", [6, 8, 7])?;
+    let deferred = sample(true, true, "[]", [8, 6, 7])?;
+    for (profile, file, enabled, target, max_files, proof, returned) in [
+        (
+            "page first",
+            first,
+            true,
+            Some(ATTACHMENT),
+            0,
+            Some(Stopped),
+            2,
+        ),
+        (
+            "attachment first",
+            second,
+            true,
+            Some(ATTACHMENT),
+            0,
+            Some(Stopped),
+            1,
+        ),
+        ("spaced", first, true, Some(TEXT), 0, Some(Returned), 4),
+        ("no hooks", second, false, None, 0, Some(Returned), 4),
+        ("compact", &compact, true, Some(TEXT), 0, Some(Stopped), 2),
+        (
+            "compact without hooks",
+            &compact,
+            false,
+            Some(TEXT),
+            0,
+            Some(Stopped),
+            2,
+        ),
+        ("compact return", &compact, true, None, 0, Some(Returned), 4),
+        ("stale xref", &stale, false, None, 0, None, 4),
+        ("limit", first, false, None, 4, None, 3),
+        (
+            "deferred page",
+            &deferred.file,
+            false,
+            Some(ATTACHMENT),
+            0,
+            None,
+            2,
+        ),
+        ("carrier after page", &late.file, false, None, 0, None, 4),
+        (
+            "raw spaced",
+            &spaced.file,
+            true,
+            Some(TEXT),
+            0,
+            Some(Returned),
+            4,
+        ),
+        (
+            "raw resolved",
+            &resolved.file,
+            true,
+            None,
+            0,
+            Some(Returned),
+            4,
+        ),
+        (
+            "raw page",
+            &resolved.file,
+            true,
+            Some(TEXT),
+            0,
+            Some(Stopped),
+            2,
+        ),
+        ("raw stored", &stored.file, true, None, 0, Some(Returned), 4),
+        ("one space", &single.file, true, None, 0, Some(Returned), 4),
+        (
+            "one space stop",
+            &single.file,
+            true,
+            Some(TEXT),
+            0,
+            Some(Stopped),
+            2,
+        ),
+        ("stale page", &stale_page, false, None, 0, None, 4),
+        (
+            "stale page stop",
+            &stale_page,
+            false,
+            Some(TEXT),
+            0,
+            None,
+            2,
+        ),
+        ("wrong index", &wrong_index, false, None, 0, None, 4),
+        (
+            "wrong index stop",
+            &wrong_index,
+            false,
+            Some(TEXT),
+            0,
+            None,
+            2,
+        ),
+        (
+            "raw xref stop",
+            &spaced.file,
+            true,
+            Some(&spaced.xref),
+            0,
+            Some(Stopped),
+            3,
+        ),
+        ("raw limited", &resolved.file, false, None, 5, None, 3),
+    ] {
+        let result = scan_with_file_magic_result(
+            file,
+            &Options {
+                scan_html: false,
+                max_files,
+                ..Options::default()
+            },
+            scratch.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: enabled.then_some(hooks),
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |object, _| {
+                Ok(if Some(object.bytes) == target {
+                    Verdict::Found("Packed.Control".into())
+                } else {
+                    Verdict::Miss
+                })
+            },
+            || Ok(()),
+        )?;
+        assert!(result.stage_evidence.receipts_accounted(), "{profile}");
+        assert_eq!(result.limit_reached, max_files != 0, "{profile}");
+        let count = |stage, outcome| {
+            result
+                .stage_evidence
+                .count(StageScope::Object("CL_TYPE_PDF"), stage, outcome)
+        };
+        for outcome in [Stopped, Returned, Unrecognized, StageOutcome::Incomplete] {
+            assert_eq!(
+                count(Stage::PdfPrecedence, outcome),
+                u64::from(proof == Some(outcome)),
+                "{profile}"
+            );
+        }
+        assert_eq!(count(Stage::PdfStream, Returned), returned, "{profile}");
+        if file == stale_page || file == wrong_index {
+            assert_eq!(
+                count(Stage::PdfCrossReference, StageOutcome::Incomplete),
+                1,
+                "{profile}"
+            );
+            assert_eq!(count(Stage::PdfCrossReference, Returned), 0, "{profile}");
+            assert_eq!(
+                result.verdict,
+                target.map_or(Verdict::Miss, |_| Verdict::Found("Packed.Control".into())),
+                "{profile}"
+            );
+        }
+        if file == stale {
+            assert_eq!(
+                count(Stage::PdfPackedDirectory, StageOutcome::Incomplete),
+                1
+            );
+            assert_eq!(count(Stage::PdfCrossReference, StageOutcome::Incomplete), 1);
+        }
+        if let Some(proof) = proof {
+            assert_eq!(count(Stage::PdfCrossReference, Returned), 1, "{profile}");
+            let contents = file == compact
+                || file == resolved.file
+                || file == stored.file
+                || file == single.file;
+            let packed = if contents { Returned } else { Unrecognized };
+            assert_eq!(count(Stage::PdfPackedDirectory, packed), 1, "{profile}");
+            assert_eq!(
+                count(Stage::PdfPackedMembers, packed),
+                u64::from(proof == Returned),
+                "{profile}"
+            );
+            assert_eq!(
+                count(Stage::PdfHookEnd, Unrecognized),
+                u64::from(enabled && proof == Returned),
+                "{profile}"
+            );
+            assert_eq!(
+                count(Stage::PdfText, proof),
+                u64::from(contents),
+                "{profile}"
+            );
+            assert_eq!(
+                count(Stage::PdfHookPostDump, Returned),
+                u64::from(enabled) * returned,
+                "{profile}"
+            );
+            assert_eq!(
+                result.verdict,
+                if proof == Returned {
+                    Verdict::Miss
+                } else {
+                    Verdict::Found("Packed.Control".into())
+                },
+                "{profile}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1201,7 +1126,7 @@ fn packed_receipts_account_for_identity_across_revisions() -> io::Result<()> {
             1,
             1,
         ),
-        ("verified qpdf layout", qpdf, None, 0, 1),
+        ("verified qpdf layout", qpdf, None, 0, 0),
     ] {
         let result = scan_with_file_magic_result(
             file,
@@ -1259,7 +1184,7 @@ fn packed_receipts_account_for_identity_across_revisions() -> io::Result<()> {
             1,
             "{label}"
         );
-        let xref = if label == "verified qpdf layout" {
+        let xref = if matches!(label, "verified qpdf layout" | "original") {
             StageOutcome::Returned
         } else {
             StageOutcome::Incomplete
@@ -1356,12 +1281,12 @@ fn packed_receipts_account_for_directories_and_deferred_members() -> io::Result<
             None,
         ),
         (
-            "without directory inspection",
+            "spaced carrier",
             &spaced.file,
             0,
             None,
-            &[(StageOutcome::Incomplete, 1)],
-            None,
+            &[(StageOutcome::Unrecognized, 1)],
+            Some(StageOutcome::Unrecognized),
         ),
         (
             "multiple carriers",

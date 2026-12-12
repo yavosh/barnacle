@@ -1,7 +1,15 @@
-//! Bounded proof of the ordinary qpdf 1.5 stream layout used by the PDF hook metadata.
-use super::Id;
+//! Bounded proof of ordinary packed PDF stream layouts.
+use super::{Id, Tokens};
 use flate2::{Decompress, FlushDecompress, Status};
-use std::{collections::HashMap, io, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    io,
+    ops::Range,
+};
+
+pub(super) mod encrypted;
+mod raw;
 
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_ENTRIES: usize = 256;
@@ -14,6 +22,7 @@ pub(super) enum Kind {
 
 pub(super) struct Metadata {
     pub(super) kind: Kind,
+    pub(super) flate: bool,
     pub(super) body: usize,
     pub(super) header_end: usize,
     pub(super) encoded: Range<usize>,
@@ -74,15 +83,38 @@ fn number(input: &mut &[u8], prefix: &[u8]) -> Option<usize> {
     decimal(&rest[..end])
 }
 
-fn object_header(mut header: &[u8]) -> Option<(usize, usize, usize)> {
-    let length = number(&mut header, b"<< /Type /ObjStm /Length ")?;
-    let count = number(&mut header, b" /Filter /FlateDecode /N ")?;
-    let first = number(&mut header, b" /First ")?;
-    (header == b" >>" && count > 0 && count < MAX_ENTRIES && first > 0)
-        .then_some((length, count, first))
+struct Carrier {
+    length: usize,
+    count: usize,
+    first: usize,
+    compact: bool,
+    flate: bool,
 }
 
-fn xref_header(mut header: &[u8]) -> Option<(usize, usize, usize, usize)> {
+fn object_header(header: &[u8]) -> Option<Carrier> {
+    let (mut header, compact) = if let Some(rest) = header.strip_prefix(b"<< /Type /ObjStm ") {
+        (rest, false)
+    } else {
+        let rest = header.strip_prefix(b"<< ")?;
+        let rest = rest
+            .strip_prefix(b" ")
+            .unwrap_or(rest)
+            .strip_prefix(b"/Type/ObjStm ")?;
+        (rest.strip_prefix(b" ").unwrap_or(rest), true)
+    };
+    let length = number(&mut header, b"/Length ")?;
+    let count = number(&mut header, b" /Filter /FlateDecode /N ")?;
+    let first = number(&mut header, b" /First ")?;
+    (header == b" >>" && count > 0 && count < MAX_ENTRIES && first > 0).then_some(Carrier {
+        length,
+        count,
+        first,
+        compact,
+        flate: true,
+    })
+}
+
+fn xref_header(mut header: &[u8], security: Option<Id>) -> Option<(usize, usize, usize, usize)> {
     let length = number(&mut header, b"<< /Type /XRef /Length ")?;
     let info = number(
         &mut header,
@@ -90,7 +122,12 @@ fn xref_header(mut header: &[u8]) -> Option<(usize, usize, usize, usize)> {
     )?;
     let root = number(&mut header, b" 0 R /Root ")?;
     let size = number(&mut header, b" 0 R /Size ")?;
-    let ids = header.strip_prefix(b" /ID [<")?.strip_suffix(b">] >>")?;
+    let ids = header.strip_prefix(b" /ID [<")?;
+    let ids = if let Some((id, 0)) = security {
+        ids.strip_suffix(format!(">] /Encrypt {id} 0 R >>").as_bytes())?
+    } else {
+        ids.strip_suffix(b">] >>")?
+    };
     let (a, b) = ids.split_at_checked(32)?;
     let b = b.strip_prefix(b"><")?;
     (b.len() == 32
@@ -178,21 +215,31 @@ impl<'a> Stream<'a> {
         }
     }
 
-    fn metadata(&self, kind: Kind, range: Range<usize>) -> Metadata {
+    fn metadata(&self, kind: Kind, end: usize, flate: bool) -> Metadata {
         Metadata {
             kind,
+            flate,
             body: self.body,
             header_end: self.payload - b"stream\n".len(),
-            encoded: range.start..range.end + usize::from(kind == Kind::Xref),
+            // read_stream includes the optional newline before endstream.
+            encoded: self.payload..end - b"endstream\nendobj\n".len(),
         }
     }
 }
 
-fn decoded(
-    encoded: &[u8],
+fn decoded<'a>(
+    encoded: &'a [u8],
+    flate: bool,
     budget: &mut usize,
     check: &mut dyn FnMut() -> io::Result<()>,
-) -> io::Result<Option<Vec<u8>>> {
+) -> io::Result<Option<Cow<'a, [u8]>>> {
+    if !flate {
+        let Some(remaining) = budget.checked_sub(encoded.len()) else {
+            return Ok(None);
+        };
+        *budget = remaining;
+        return Ok(Some(Cow::Borrowed(encoded)));
+    }
     let mut decoder = Decompress::new(true);
     let mut bytes = Vec::new();
     let mut block = [0; 8192];
@@ -215,7 +262,8 @@ fn decoded(
         bytes.extend_from_slice(&block[..count]);
         if status == Status::StreamEnd {
             return Ok(
-                (decoder.total_in() == encoded.len() as u64 && !bytes.is_empty()).then_some(bytes),
+                (decoder.total_in() == encoded.len() as u64 && !bytes.is_empty())
+                    .then_some(Cow::Owned(bytes)),
             );
         }
         if input_before == decoder.total_in() && count == 0 {
@@ -259,17 +307,19 @@ fn entries(bytes: &[u8], size: usize) -> Option<Vec<Entry>> {
 
 fn packed_directory(
     bytes: &[u8],
-    count: usize,
-    first: usize,
+    carrier: &Carrier,
     stream: usize,
     entries: &[Entry],
-) -> Option<()> {
-    let directory = bytes.get(..first)?.strip_suffix(b"\n")?;
-    let body = bytes.get(first..)?;
+    encrypted: bool,
+) -> Option<HashSet<Id>> {
+    let [directory @ .., b'\n' | b' '] = bytes.get(..carrier.first)? else {
+        return None;
+    };
+    let body = bytes.get(carrier.first..)?;
     let mut fields = directory.split(|&byte| byte == b' ');
-    let mut offsets = Vec::with_capacity(count);
+    let mut offsets = Vec::with_capacity(carrier.count);
     let mut seen = vec![false; entries.len()];
-    for index in 0..count {
+    for index in 0..carrier.count {
         let id = decimal(fields.next()?)?;
         let offset = decimal(fields.next()?)?;
         if *entries.get(id)? != Entry::Packed(stream, index)
@@ -290,17 +340,113 @@ fn packed_directory(
         return None;
     }
     offsets.push(body.len());
+    let mut targets = HashSet::new();
     // This ordinary profile packs dictionaries, not streams.
     for ends in offsets.windows(2) {
-        let dictionary = body[ends[0]..ends[1]].trim_ascii();
+        let member = &body[ends[0]..ends[1]];
+        // pdf_parseobj needs more than two bytes after the opening pair or
+        // previous close to start its next search. Check before trimming.
+        if carrier.compact && (member.ends_with(b"<<>>") || member.ends_with(b">>>>")) {
+            return None;
+        }
+        let dictionary = member.trim_ascii();
         if !dictionary.starts_with(b"<<") || !dictionary.ends_with(b">>") {
             return None;
         }
+        if carrier.compact || encrypted {
+            passive_member(
+                dictionary,
+                stream,
+                entries,
+                encrypted,
+                (encrypted && carrier.compact).then_some(&mut targets),
+            )?;
+        }
     }
-    Some(())
+    Some(targets)
 }
 
-/// Prove the complete ordinary qpdf layout before granting any metadata exception.
+// pdf_find_and_parse_objs_in_objstm appends compact members in directory
+// order. Permit only non-dumps and direct references to physical page streams.
+fn passive_member(
+    data: &[u8],
+    carrier: usize,
+    entries: &[Entry],
+    encrypted: bool,
+    targets: Option<&mut HashSet<Id>>,
+) -> Option<()> {
+    if memchr::memchr3(b'%', b'#', 0, data).is_some() {
+        return None;
+    }
+    let mut input = Tokens { data, pos: 0 };
+    let mut closing: Vec<&[u8]> = Vec::new();
+    let mut prior = [None, None];
+    let mut contents = None;
+    let mut kind = None;
+    while let Some(token) = input.next() {
+        match token {
+            b"<<" => closing.push(b">>"),
+            b"[" => closing.push(b"]"),
+            b">>" | b"]" => {
+                if closing.pop()? != token || closing.is_empty() && input.pos != data.len() {
+                    return None;
+                }
+            }
+            b"R" => {
+                let [Some(id), Some(0)] = prior else {
+                    return None;
+                };
+                if id == 0 || id >= entries.len() {
+                    return None;
+                }
+            }
+            b"/Type" if targets.is_some() && closing.len() == 1 => {
+                if kind.replace(input.clone().next()?).is_some() {
+                    return None;
+                }
+            }
+            b"/Contents" if contents.is_none() && closing.len() == 1 => {
+                let (id, generation) = input.reference()?;
+                if generation != 0
+                    || id == carrier
+                    || id == entries.len() - 1
+                    || !matches!(entries.get(id)?, Entry::Physical(_))
+                    || !super::direct_contents(&data[input.pos..])
+                {
+                    return None;
+                }
+                contents = Some((id, generation));
+            }
+            b"/EmbeddedFile" | b"stream" | b"endstream" | b"endobj" => return None,
+            // A Unicode filename is data, never a new dump.
+            b"/UF" if encrypted => (),
+            _ if super::passive_token(token) => (),
+            _ => return None,
+        }
+        prior = [prior[1], decimal(token)];
+    }
+    if let (Some(targets), Some(id)) = (targets, contents) {
+        if kind != Some(b"/Page") {
+            return None;
+        }
+        targets.insert(id);
+    }
+    closing.is_empty().then_some(())
+}
+
+fn xref_stream(data: &[u8]) -> Option<(usize, usize, usize, Stream<'_>)> {
+    let trailer = memchr::memmem::rfind(data, b"\nstartxref\n")? + 1;
+    let tail = data
+        .get(trailer..)?
+        .strip_prefix(b"startxref\n")?
+        .strip_suffix(b"\n%%EOF\n")?;
+    let offset = decimal(tail)?;
+    let rest = data.get(offset..)?;
+    let id = decimal(&rest[..rest.iter().position(|&b| b == b' ')?])?;
+    Some((trailer, offset, id, Stream::at(data, offset, id)?))
+}
+
+/// Prove the complete ordinary layout before granting any metadata exception.
 pub(super) fn verify(
     data: &[u8],
     remaining: u64,
@@ -324,23 +470,24 @@ pub(super) fn verify(
     {
         return Ok(None);
     }
-    let trailer = require!(memchr::memmem::rfind(data, b"\nstartxref\n")) + 1;
-    let tail = require!(data.get(trailer..))
-        .strip_prefix(b"startxref\n")
-        .and_then(|tail| tail.strip_suffix(b"\n%%EOF\n"));
-    let xref_offset = require!(tail.and_then(decimal));
-    let rest = require!(data.get(xref_offset..));
-    let id_end = require!(rest.iter().position(|&b| b == b' '));
-    let xref_id = require!(decimal(&rest[..id_end]));
-    let xref = require!(Stream::at(data, xref_offset, xref_id));
-    let (length, info, root, size) = require!(xref_header(xref.header));
+    let (trailer, xref_offset, xref_id, xref) = require!(xref_stream(data));
+    let raw = xref.header.starts_with(b"<< /Type /XRef /Size ");
+    let (length, info, root, size) = require!(if raw {
+        raw::xref_header(xref.header)
+    } else {
+        xref_header(xref.header, None)
+    });
     let (range, end) = require!(xref.encoded(data, length, true));
     if xref_id != size - 1 || end != trailer {
         return Ok(None);
     }
     let mut budget = remaining.min(MAX_BYTES as u64) as usize;
-    let bytes = require!(decoded(&data[range.clone()], &mut budget, &mut check)?);
-    let entries = require!(entries(&bytes, size));
+    let bytes = require!(decoded(&data[range], !raw, &mut budget, &mut check)?);
+    let entries = if raw {
+        require!(raw::entries(&bytes, size))
+    } else {
+        require!(entries(&bytes, size))
+    };
     if entries[xref_id] != Entry::Physical(xref_offset)
         || !matches!(entries[info], Entry::Packed(_, _))
         || !matches!(entries[root], Entry::Packed(_, _))
@@ -351,10 +498,20 @@ pub(super) fn verify(
     let mut next = 15;
     let mut object = None;
     let mut physical = Vec::new();
-    for (id, entry) in entries.iter().enumerate() {
-        let Entry::Physical(offset) = *entry else {
-            continue;
-        };
+    // The carrier can have a higher object number than the page it precedes.
+    // Require every physical row to match the next byte in discovery order.
+    let mut order: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(id, entry)| match entry {
+            Entry::Physical(offset) => Some((*offset, id)),
+            _ => None,
+        })
+        .collect();
+    if raw {
+        order.sort_unstable();
+    }
+    for (offset, id) in order {
         check()?;
         if offset != next {
             return Ok(None);
@@ -365,19 +522,36 @@ pub(super) fn verify(
             continue;
         }
         let stream = require!(Stream::at(data, offset, id));
-        if let Some((length, count, first)) = object_header(stream.header) {
-            if object.is_some() {
+        let carrier = if raw {
+            raw::object_header(stream.header)
+        } else {
+            object_header(stream.header)
+        };
+        if let Some(carrier) = carrier {
+            if object.is_some()
+                || (raw || carrier.compact)
+                    && (!physical.is_empty() || memchr::memmem::find(data, b"/Encrypt").is_some())
+            {
                 return Ok(None);
             }
-            let (range, end) = require!(stream.encoded(data, length, false));
-            let bytes = require!(decoded(&data[range.clone()], &mut budget, &mut check)?);
-            require!(packed_directory(&bytes, count, first, id, &entries));
-            object = Some(stream.metadata(Kind::Object, range));
+            let (range, end) = require!(stream.encoded(data, carrier.length, raw));
+            let bytes = require!(decoded(
+                &data[range],
+                carrier.flate,
+                &mut budget,
+                &mut check
+            )?);
+            require!(packed_directory(&bytes, &carrier, id, &entries, false));
+            object = Some(stream.metadata(Kind::Object, end, carrier.flate));
             next = end;
         } else {
-            let length = require!(plain_header(stream.header));
-            let (range, end) = require!(stream.encoded(data, length, false));
-            require!(decoded(&data[range], &mut budget, &mut check)?);
+            let length = require!(if raw {
+                raw::plain_header(stream.header)
+            } else {
+                plain_header(stream.header)
+            });
+            let (range, end) = require!(stream.encoded(data, length, raw));
+            require!(decoded(&data[range], !raw, &mut budget, &mut check)?);
             next = end;
         }
         physical.push(stream.physical(id, offset, next));
@@ -387,7 +561,7 @@ pub(super) fn verify(
     }
     Ok(Some(Layout {
         object: require!(object),
-        xref: xref.metadata(Kind::Xref, range),
+        xref: xref.metadata(Kind::Xref, end, !raw),
         physical,
     }))
 }
@@ -395,6 +569,70 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_members_need_room_for_the_last_dictionary_close() {
+        let entries = [
+            Entry::Free,
+            Entry::Physical(15),
+            Entry::Packed(1, 0),
+            Entry::Physical(260),
+            Entry::Physical(340),
+        ];
+        let complete = b"2 0\n<< /Type /Page /Contents 3 0 R /Resources << >>>>\n";
+        for encrypted in [false, true] {
+            let targets = |bytes: &[u8]| {
+                let carrier = Carrier {
+                    length: bytes.len(),
+                    count: 1,
+                    first: 4,
+                    compact: true,
+                    flate: false,
+                };
+                packed_directory(bytes, &carrier, 1, &entries, encrypted)
+            };
+            let resolved = targets(complete).unwrap();
+            if encrypted {
+                assert_eq!(resolved, HashSet::from([(3, 0)]));
+            }
+            assert!(targets(b"2 0\n<< /Type /Page >>").is_some());
+            assert!(targets(b"2 0\n<< /Resources << >> >>").is_some());
+            assert!(targets(complete.strip_suffix(b"\n").unwrap()).is_none());
+            assert!(targets(b"2 0\n<<>>").is_none());
+        }
+    }
+
+    #[test]
+    fn compact_members_require_passive_dictionaries_and_resolved_streams() {
+        let entries = [
+            Entry::Free,
+            Entry::Physical(15),
+            Entry::Packed(1, 0),
+            Entry::Physical(260),
+            Entry::Physical(340),
+        ];
+        let accepted = |body: &[u8]| passive_member(body, 1, &entries, false, None).is_some();
+        assert!(accepted(b"<< /Type /Page /Contents 3 0 R >>"));
+        assert!(accepted(b"<< /Title (Monthly report) >>"));
+        assert!(!accepted(b"<< /Contents [] >>"));
+        assert!(!accepted(b"<< /Contents 1 0 R >>"));
+        assert!(!accepted(b"<< /Contents 2 0 R >>"));
+        assert!(!accepted(b"<< /Contents 3 1 R >>"));
+        assert!(!accepted(b"<< /Contents 4 0 R >>"));
+        assert!(!accepted(b"<< /Parent 5 0 R >>"));
+        assert!(!accepted(b"<< /Type /EmbeddedFile >>"));
+
+        let mut targets = HashSet::new();
+        let mut page =
+            |body: &[u8]| passive_member(body, 1, &entries, true, Some(&mut targets)).is_some();
+        assert!(!page(b"<< /Contents 3 0 R >>"));
+        assert!(!page(b"<< /Type /Filespec /Contents 3 0 R >>"));
+        assert!(!page(b"<< /Type /Page /Type /Page /Contents 3 0 R >>"));
+        assert!(!page(b"<< /Type /Page /Contents 3 0 R /Contents 3 0 R >>"));
+        assert!(page(b"<< /Contents 3 0 R /Type /Page >>"));
+        assert!(page(b"<< /Type /Page /Contents 3 0 R >>"));
+        assert_eq!(targets, HashSet::from([(3, 0)]));
+    }
 
     #[test]
     fn ordinary_qpdf_layouts() -> io::Result<()> {

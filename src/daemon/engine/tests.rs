@@ -10,6 +10,8 @@ mod document_precedence;
 mod ole_mso;
 #[path = "../../../tests/common/ole_package.rs"]
 mod ole_package;
+#[path = "../../../tests/common/pdf_page.rs"]
+mod pdf_page;
 #[path = "../../../tests/common/pe.rs"]
 pub(super) mod pe;
 #[path = "../../../tests/common/pe_import.rs"]
@@ -628,10 +630,14 @@ fn archive_publication_requires_complete_mso_wrapper_evidence() -> io::Result<()
 }
 
 #[test]
-fn archive_publication_requires_complete_package_copy() -> io::Result<()> {
+fn archive_publication_requires_verified_package_copy_and_profile() -> io::Result<()> {
+    use objects::{Stage, StageOutcome, StageScope};
     let note = b"The stationery order includes blue folders.";
     let complete = ole_package::package_document(note)?;
     let short = ole_package::package_document_with_size(note, note.len() as u32 + 1)?;
+    let mut unframed = (note.len() as u32 + 1).to_le_bytes().to_vec();
+    unframed.extend_from_slice(note);
+    let unknown = ole_package::compound(&[("/\x01Ole10Native", &unframed)])?;
     let mut longer_note = note.repeat(200);
     longer_note.truncate(8193);
     let retained = ole_package::package_document_with_size(&longer_note, 8194)?;
@@ -641,21 +647,44 @@ fn archive_publication_requires_complete_package_copy() -> io::Result<()> {
         rule(note, "Package")
             + &rule(&longer_note[..8192], "Retained")
             + &rule(&short, "Envelope")
-            + &rule(&retained, "Envelope"),
+            + &rule(&retained, "Envelope")
+            + &rule(&unknown, "Envelope"),
     );
     let mut generation = Generation::load(&fixture.config)?;
     for official in [false, true] {
         generation.has_archive = official;
-        for (input, omitted, winner) in [
-            (complete.as_slice(), false, "Package.UNOFFICIAL"),
-            (short.as_slice(), true, "Envelope.UNOFFICIAL"),
-            (retained.as_slice(), true, "Retained.UNOFFICIAL"),
+        for (input, omitted, copy, winner) in [
+            (complete.as_slice(), false, None, "Package.UNOFFICIAL"),
+            (
+                short.as_slice(),
+                false,
+                Some(StageOutcome::Unrecognized),
+                "Envelope.UNOFFICIAL",
+            ),
+            (
+                retained.as_slice(),
+                false,
+                Some(StageOutcome::Returned),
+                "Retained.UNOFFICIAL",
+            ),
+            (unknown.as_slice(), true, None, "Envelope.UNOFFICIAL"),
         ] {
             let result = generation.scan_checked_observed(
                 input,
                 || Ok(()),
                 |result| {
                     assert_eq!(result.handler_omission, omitted);
+                    let copies = result
+                        .stage_evidence
+                        .entries()
+                        .filter(|entry| entry.stage == Stage::OlePackageShortCopy)
+                        .map(|entry| (entry.scope, entry.outcome, entry.count))
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        copies,
+                        copy.map(|outcome| (StageScope::Object("CL_TYPE_MSOLE2"), outcome, 1))
+                            .as_slice()
+                    );
                     assert!(!result.limit_reached);
                     assert_eq!(result.verdict, Verdict::Found(winner.into()));
                 },

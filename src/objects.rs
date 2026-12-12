@@ -89,6 +89,8 @@ trait ChildSink {
         displayed: &[u8],
         kind: crate::phishing::LinkKind,
     ) -> io::Result<bool>;
+    /// A single-header pass derives the offset from its enclosing Office map.
+    fn office_zip_header(&mut self, directory_offset: Option<u32>, descriptor: bool);
     fn has_zip_metadata(&self) -> bool;
     fn zip_metadata(
         &mut self,
@@ -145,6 +147,8 @@ trait ChildSink {
 
     fn check(&mut self) -> io::Result<()>;
     fn at_root(&self) -> bool;
+    fn ole_last_stream(&self) -> Option<usize>;
+    fn ole_stream_stop(&mut self, id: usize, last: bool);
     fn child_limit(&self) -> Option<Limit>;
     fn can_enter_child(&mut self) -> bool;
     fn autoit_child_stop(&mut self, size: u64) -> bool;
@@ -494,6 +498,7 @@ struct Traversal<'a> {
     root_type: Option<&'static str>,
     encountered_types: Vec<&'static str>,
     stage_evidence: StageEvidence,
+    allow_replay: Option<&'a mut dyn FnMut() -> bool>,
     normalized_depth: usize,
     bytes_scanned: u64,
     files_scanned: usize,
@@ -681,23 +686,117 @@ pub fn scan_with_file_magic_result(
     mut matcher: impl FnMut(Object<'_>, &mut dyn FnMut() -> io::Result<()>) -> io::Result<Verdict>,
     mut check: impl FnMut() -> io::Result<()>,
 ) -> io::Result<TraversalResult> {
+    let input = ScanInput {
+        bytes,
+        options,
+        temporary_directory,
+        rules,
+        file_magic,
+    };
+    traverse(
+        &input,
+        StageEvidence::default(),
+        None,
+        &mut matcher,
+        &mut check,
+    )
+}
+
+/// Immutable inputs shared by a scan and its optional verification pass.
+pub struct ScanInput<'a> {
+    pub bytes: &'a [u8],
+    pub options: &'a Options,
+    pub temporary_directory: &'a Path,
+    pub rules: ScanRules<'a>,
+    pub file_magic: Option<&'a FileMagic>,
+}
+
+/// Recheck an early Office scratch finding with the same input and rules.
+/// The matcher must be repeatable and both traversals share the caller's deadline.
+pub fn scan_with_document_evidence(
+    input: ScanInput<'_>,
+    mut allow_replay: impl FnMut() -> bool,
+    mut matcher: impl FnMut(Object<'_>, &mut dyn FnMut() -> io::Result<()>) -> io::Result<Verdict>,
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<TraversalResult> {
+    let first = traverse(
+        &input,
+        StageEvidence::default(),
+        Some(&mut allow_replay),
+        &mut matcher,
+        &mut check,
+    )?;
+    let Some(target) = first.stage_evidence.early_office_stop() else {
+        return Ok(first);
+    };
+    if !first.immediate_office_finding() {
+        return Ok(first);
+    }
+
+    check()?;
+    let replay = traverse(
+        &input,
+        StageEvidence::replay_office(target),
+        None,
+        &mut matcher,
+        &mut check,
+    )?;
+    // A competing stop, even under the same name, cannot certify the first
+    // stream. Keep the unqualified observation for the normal publication gate.
+    if replay.stage_evidence.office_order_verified()
+        && replay.verdict == first.verdict
+        && replay.immediate_office_finding()
+    {
+        Ok(replay)
+    } else {
+        Ok(first)
+    }
+}
+
+impl TraversalResult {
+    fn immediate_office_finding(&self) -> bool {
+        let pdf = self.encountered_types.contains(&"CL_TYPE_PDF");
+        matches!(self.verdict, Verdict::Found(_))
+            && !self.deferred_finding
+            && !self.consumed_stop
+            && !self.limit_reached
+            && !self.handler_omission
+            && !self.skipped_object
+            && self.stage_evidence.ordered_receipts().is_some()
+            && !self
+                .stage_evidence
+                .entries()
+                .any(|entry| entry.unresolved_for_finding(pdf))
+    }
+}
+
+fn traverse<'a>(
+    input: &ScanInput<'a>,
+    stage_evidence: StageEvidence,
+    allow_replay: Option<&'a mut dyn FnMut() -> bool>,
+    matcher: &'a mut Matcher<'a>,
+    check: &'a mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<TraversalResult> {
+    let rules = &input.rules;
+    let options = input.options;
     let mut walk = Traversal {
         options,
         early_raw: rules.early_raw,
-        temporary_directory,
+        temporary_directory: input.temporary_directory,
         section_hashes: rules.section_hashes,
         import_hashes: rules.import_hashes,
         certificates: rules.certificates,
         metadata: rules.metadata,
         phishing: rules.phishing,
-        file_magic,
+        file_magic: input.file_magic,
         allowlist: rules.allowlist,
         root_hashes: rules.root_hashes,
         allowed: false,
         parents: Vec::new(),
         root_type: None,
         encountered_types: Vec::new(),
-        stage_evidence: StageEvidence::default(),
+        stage_evidence,
+        allow_replay,
         normalized_depth: 0,
         bytes_scanned: 0,
         files_scanned: 0,
@@ -713,10 +812,10 @@ pub fn scan_with_file_magic_result(
         pe_hooks: rules.pe_hooks,
         pe_hook_hits: Vec::new(),
         pdf_hook_hits: Vec::new(),
-        matcher: &mut matcher,
-        check: &mut check,
+        matcher,
+        check,
     };
-    walk.visit(bytes, InputKind::File, None, false)?;
+    walk.visit(input.bytes, InputKind::File, None, false)?;
     let limit_reached = walk.first_limit.is_some();
     if let Some(verdict) = walk.stopped {
         return Ok(TraversalResult {
@@ -887,7 +986,12 @@ impl Traversal<'_> {
         self.files_scanned += 1;
         self.bytes_scanned += bytes.len() as u64;
         let frame = self.stage_evidence.open(ReceiptKind::Classified, None);
-        let result = self.with_map(bytes, |walk| walk.visit_map(bytes, kind, name, normalized));
+        let result = self
+            .with_map(bytes, |walk| walk.visit_map(bytes, kind, name, normalized))
+            .and_then(|()| {
+                self.stage_evidence
+                    .bind_office_map(frame, bytes, self.check)
+            });
         self.stage_evidence
             .close(frame, self.receipt_terminal(result.is_ok()));
         result
@@ -1788,6 +1892,26 @@ impl ChildSink for Traversal<'_> {
         Ok(self.report_heuristic(name))
     }
 
+    fn office_zip_header(&mut self, directory_offset: Option<u32>, descriptor: bool) {
+        let (carrier, offset) = match (self.parents.as_slice(), directory_offset) {
+            ([.., current], Some(offset)) => (current, offset),
+            ([.., parent, suffix], None) => {
+                let Some(offset) = parent
+                    .size
+                    .checked_sub(suffix.size)
+                    .and_then(|n| u32::try_from(n).ok())
+                else {
+                    return;
+                };
+                (parent, offset)
+            }
+            _ => return,
+        };
+        if carrier.file_type.starts_with("CL_TYPE_OOXML_") {
+            self.stage_evidence.zip_header(offset, descriptor);
+        }
+    }
+
     fn has_zip_metadata(&self) -> bool {
         self.metadata.is_some_and(|metadata| {
             self.parents
@@ -1975,6 +2099,17 @@ impl ChildSink for Traversal<'_> {
             }
         }
         Ok(false)
+    }
+
+    fn ole_last_stream(&self) -> Option<usize> {
+        self.stage_evidence.ole_last_stream()
+    }
+
+    fn ole_stream_stop(&mut self, id: usize, last: bool) {
+        if matches!(self.stopped, Some(Verdict::Found(_))) {
+            self.stage_evidence
+                .ole_stream_stop(id, last, self.allow_replay.take());
+        }
     }
 
     fn at_root(&self) -> bool {

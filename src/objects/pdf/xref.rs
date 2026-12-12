@@ -3,10 +3,48 @@ use super::{ChildSink, Id, MAX_OBJECTS, TOKEN_BLOCK, TokenBudget, Tokens, number
 use memchr::{memchr2, memmem};
 use std::{collections::HashMap, io};
 
-const TRAILER_LOOKBACK: usize = 2048;
+pub(super) const TRAILER_LOOKBACK: usize = 2048;
 
-// Only the bounded physical search can supply the actual table for an
-// immediate stop. Strict cross-reference coverage always uses startxref.
+// Stock's pdf_parse_trailer searches the entire final window by raw name.
+// Require its only matches to be the parsed qpdf ID pair and Encrypt reference.
+pub(super) fn visible_security(data: &[u8], table: usize, (id, generation): Id) -> bool {
+    let start = data.len().saturating_sub(TRAILER_LOOKBACK);
+    let visible = &data[start..];
+    if memmem::find_iter(visible, b"/ID").count() != 1
+        || memmem::find_iter(visible, b"/Encrypt").count() != 1
+    {
+        return false;
+    }
+    let mut tokens = Tokens { data, pos: table };
+    let mut trailer = false;
+    while let Some(key) = tokens.next() {
+        match key {
+            b"trailer" => trailer = true,
+            b"/ID" if trailer && tokens.pos - key.len() >= start => {
+                let Some(rest) = data[tokens.pos..].strip_prefix(b" [<") else {
+                    return false;
+                };
+                let Some((first, rest)) = rest.split_at_checked(32) else {
+                    return false;
+                };
+                let Some((second, rest)) = rest
+                    .strip_prefix(b"><")
+                    .and_then(|v| v.split_at_checked(32))
+                else {
+                    return false;
+                };
+                return first.iter().chain(second).all(u8::is_ascii_hexdigit)
+                    && rest.starts_with(format!(">] /Encrypt {id} {generation} R >>").as_bytes());
+            }
+            b"/ID" | b">>" => return false,
+            _ => (),
+        }
+    }
+    false
+}
+
+// The physical search can supply the observed table for precedence checks.
+// Strict cross-reference coverage always uses the declared start and offsets.
 pub(super) fn verify_classic(
     data: &[u8],
     physical: &HashMap<Id, Option<usize>>,
@@ -125,6 +163,10 @@ fn free_list(mut free: HashMap<usize, usize>, sink: &mut dyn ChildSink) -> io::R
         next = link;
     }
     Ok(free.is_empty())
+}
+
+pub(super) fn declared_at(data: &[u8], observed: usize) -> bool {
+    classic_table(data).is_some_and(|(declared, _)| declared == observed)
 }
 
 // Stock looks for the last EOF and startxref within the final 2048 bytes.
@@ -293,4 +335,41 @@ fn file_id(
         }
     }
     Ok(tokens.next_checked(budget, sink)? == Some(b"]"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn security_keys_must_share_the_stock_trailer_window() {
+        let fields = b"/ID [<0123456789abcdef0123456789abcdef><fedcba9876543210fedcba9876543210>] /Encrypt 8 0 R >>";
+        let header = b"trailer << /Size 9 ";
+        let mut metadata = [header.as_slice(), fields].concat();
+        assert!(visible_security(&metadata, 0, (8, 0)));
+        assert!(!visible_security(&metadata, 0, (7, 0)));
+        assert!(!visible_security(&metadata, 0, (8, 1)));
+        metadata.resize(header.len() + TRAILER_LOOKBACK, b' ');
+        assert!(visible_security(&metadata, 0, (8, 0)));
+        metadata.push(b' ');
+        assert!(!visible_security(&metadata, 0, (8, 0)));
+        metadata.extend([b' '; 96]);
+        assert!(!visible_security(&metadata, 0, (8, 0)));
+    }
+
+    #[test]
+    fn security_keys_must_be_unique_and_canonical() {
+        let trailer = b"trailer << /ID [<0123456789abcdef0123456789abcdef><fedcba9876543210fedcba9876543210>] /Encrypt 8 0 R >>";
+        for prefix in [b"/ID ".as_slice(), b"/Encrypt "] {
+            let metadata = [prefix, trailer].concat();
+            assert!(!visible_security(&metadata, prefix.len(), (8, 0)));
+        }
+        for metadata in [
+            b"trailer << /ID [<01><02>] /Encrypt 8 0 R >>".as_slice(),
+            b"trailer << /Encrypt 8 0 R >>",
+            b"trailer << /ID [(A)(B)] /Encrypt 8 0 R >>",
+        ] {
+            assert!(!visible_security(metadata, 0, (8, 0)));
+        }
+    }
 }
