@@ -5,6 +5,8 @@ use sha2::Sha256;
 
 #[path = "../../../tests/common/cud.rs"]
 mod cud_fixture;
+#[path = "../../../tests/common/ole_mso.rs"]
+mod ole_mso;
 #[path = "../../../tests/common/pe.rs"]
 mod pe;
 #[path = "../../../tests/common/pe_import.rs"]
@@ -376,6 +378,43 @@ fn archive_publication_requires_no_recorded_handler_omission() -> io::Result<()>
             assert!(matches!(result, ScanResult::Incomplete));
         } else {
             assert!(matches!(result, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn archive_publication_requires_complete_mso_wrapper_evidence() -> io::Result<()> {
+    let note = b"The stationery order includes blue folders.";
+    let document = ole_mso::compound(&ole_mso::mso(note)?)?;
+    let uncertain = ole_mso::compound(&ole_mso::mso_with_size(note, note.len() as u32 + 1)?)?;
+    let fixture = Fixture::new();
+    let envelopes = rule(&document, "Envelope") + &rule(&uncertain, "Envelope");
+
+    for (rules, winner) in [
+        (envelopes.clone() + &rule(note, "Child"), "Child.UNOFFICIAL"),
+        (envelopes, "Envelope.UNOFFICIAL"),
+    ] {
+        fixture.write("receipt.hdb", rules);
+        let mut generation = Generation::load(&fixture.config)?;
+        for official in [false, true] {
+            generation.has_archive = official;
+            for (input, omitted) in [(document.as_slice(), false), (uncertain.as_slice(), true)] {
+                let result = generation.scan_checked_observed(
+                    input,
+                    || Ok(()),
+                    |result| {
+                        assert_eq!(result.handler_omission, omitted);
+                        assert!(!result.limit_reached);
+                        assert_eq!(result.verdict, Verdict::Found(winner.into()));
+                    },
+                )?;
+                if official && omitted {
+                    assert!(matches!(result, ScanResult::Incomplete));
+                } else {
+                    assert!(matches!(result, ScanResult::Found(hit) if hit.name == winner));
+                }
+            }
         }
     }
     Ok(())

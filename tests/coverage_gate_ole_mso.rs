@@ -1,15 +1,17 @@
 //! Compare ordinary MSO streams in compound files on both pinned feeds.
 #[path = "common/coverage_gate.rs"]
 mod coverage_gate;
+#[path = "common/ole_mso.rs"]
+mod ole_mso;
 
 use barnacle::objects::{
     Limit, Options, ReceiptStage, ScanRules, Stage, StageOutcome, StageScope, Verdict,
     scan_with_file_magic_result,
 };
 use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
-use flate2::{Compression, write::ZlibEncoder};
+use ole_mso::{compound, mso, mso_with_size};
 use std::fs;
-use std::io::{self, Cursor, Write};
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 
 const BLOCK: usize = 8192;
@@ -23,22 +25,6 @@ const SCAN_SIZE: &str = "stream: Heuristics.Limits.Exceeded.MaxScanSize FOUND\0"
 
 fn office_note() -> Vec<u8> {
     b"Stationery inventory updated by the office.\n".repeat(220)
-}
-
-fn mso(text: &[u8]) -> io::Result<Vec<u8>> {
-    let length = u32::try_from(text.len()).expect("ordinary text fixture fits in u32");
-    let mut encoder = ZlibEncoder::new(length.to_le_bytes().to_vec(), Compression::default());
-    encoder.write_all(text)?;
-    let stream = encoder.finish()?;
-    assert_eq!(&stream[4..6], b"\x78\x9c");
-    Ok(stream)
-}
-
-fn compound(stream: &[u8]) -> io::Result<Vec<u8>> {
-    let mut document =
-        cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))?;
-    document.create_stream("/Notes")?.write_all(stream)?;
-    Ok(document.into_inner().into_inner())
 }
 
 #[test]
@@ -163,6 +149,11 @@ fn ole_mso_receipts_distinguish_decoded_admission() -> io::Result<()> {
         };
         assert_eq!(result.verdict, verdict, "{label}");
         assert_eq!(result.limit_reached, outcome == Some(Incomplete), "{label}");
+        assert_eq!(
+            result.handler_omission,
+            outcome == Some(Incomplete),
+            "{label}"
+        );
         assert_eq!(children, u64::from(child_size.is_some()), "{label}");
         let evidence = &result.stage_evidence;
         assert!(evidence.receipts_accounted(), "{label}");
@@ -215,6 +206,9 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
     let small_budget = small_document.len() + SMALL_NOTE.len();
     let other_wrapper = mso(&b"The office confirmed the supplies arrived.\n".repeat(220))?;
     let other_document = compound(&other_wrapper)?;
+    let plain_wrapped_document = compound(&mso(PLAIN)?)?;
+    let uncertain_child = compound(&mso_with_size(&note, note.len() as u32 + 1)?)?;
+    let uncertain_envelope = compound(&mso_with_size(PLAIN, PLAIN.len() as u32 + 1)?)?;
     let child = rule(&note, "Note")?;
     let competing = child.clone()
         + &rule(&wrapper, "FirstWrapper")?
@@ -278,6 +272,37 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
                 ("direct wrapper", &other_wrapper, WRAPPER, WRAPPER),
             ],
         )?;
+        let wrapper_proof = child.clone()
+            + &rule(&document, "Envelope")?
+            + &rule(&uncertain_child, "Envelope")?
+            + &rule(&plain_wrapped_document, "Envelope")?
+            + &rule(&uncertain_envelope, "Envelope")?;
+        compare(
+            "wrapper-completion-evidence",
+            &wrapper_proof,
+            "",
+            &[
+                ("complete child before envelope", &document, CHILD, CHILD),
+                (
+                    "uncertain child before envelope",
+                    &uncertain_child,
+                    CHILD,
+                    INCOMPLETE,
+                ),
+                (
+                    "envelope after complete child",
+                    &plain_wrapped_document,
+                    ENVELOPE,
+                    ENVELOPE,
+                ),
+                (
+                    "envelope after uncertain child",
+                    &uncertain_envelope,
+                    ENVELOPE,
+                    INCOMPLETE,
+                ),
+            ],
+        )?;
         compare(
             "ole-parser-disabled",
             &competing,
@@ -311,6 +336,6 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
 
     eprintln!("OLE MSO matrix: {pairs} paired observations");
     assert!(mismatches.is_empty(), "Reply mismatches: {mismatches:?}");
-    assert_eq!(pairs, 18);
+    assert_eq!(pairs, 26);
     Ok(())
 }

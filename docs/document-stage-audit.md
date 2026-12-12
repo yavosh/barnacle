@@ -234,7 +234,7 @@ The ledger also observes these native document calls.
 | `OleWorkbookSurvey` | Each inspected Book or Workbook stream records whether its BIFF survey reached the exact declared stream boundary. This covers headers, sheet-type prefixes, and declared body spans. The HWP path records incomplete coverage for workbook candidates it skips. |
 | `OleOfficeKind` | Stream classification returns. |
 | `OleStream`, `OleNativePayload` | The parent records whether all declared bytes reached an admitted child. Short streams or payloads and incomplete reads have separate outcomes. |
-| `OleMso` | The parent records the on-the-fly MSO decoder and child admission outcome. Complete evidence requires a finished stream and output that agrees with the declared length. |
+| `OleMso` | The parent records MSO decoding and child admission. Complete evidence requires decoder completion, exact compressed input consumption, and agreement with the declared output length. |
 | `OleTemporaryPass`, `OleWorkbookPass`, `OlePowerPoint` | Applicable Office-specific pass calls return. |
 
 A returned native call is still an observation, not a proof that every applicable operation completed.
@@ -544,8 +544,15 @@ Stock found the text. The earlier Barnacle revision reached the scan size limit 
 
 Barnacle now checks MSO output against the decoded child budget.
 It retains earlier output blocks when the next block exceeds the budget and records `Incomplete`.
+Stock can scan retained output after an unfinished decode. A declared length mismatch only logs a warning.
+Barnacle records an omission when it cannot prove the wrapper completed.
+The official finding gate withholds child and envelope findings after that omission.
+[Stock MSO handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1459-L1515) · [Barnacle MSO decoder](../src/objects/ole/mso.rs)
+
 The [pinned MSO matrix](../tests/coverage_gate_ole_mso.rs) covers decoded and wrapper hashes, envelope precedence, parser disablement, and scan-size limits.
-All 18 comparisons passed with 12 exact findings and six expected incomplete replies.
+Before the omission change, all 18 comparisons passed with 12 exact findings and six expected incomplete replies.
+The expanded 26-case comparison adds child and envelope controls with exact and mismatched length declarations on both feeds.
+The pinned rerun is pending. Local tests exercise both findings through the official publication policy with ordinary text.
 The native checks verify multi-block decoding, the exact decoded budget for a larger wrapper, and the short-output exclusion.
 
 ```sh

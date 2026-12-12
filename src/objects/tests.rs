@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "../../tests/common/ole_mso.rs"]
+mod ole_mso;
 #[path = "../../tests/common/pdf_page.rs"]
 mod pdf_page;
 #[path = "../../tests/common/zip.rs"]
@@ -163,6 +165,46 @@ fn traversal_evidence_distinguishes_walk_omission_and_stop() -> io::Result<()> {
     assert!(!evidence.skipped_object);
     assert!(!evidence.limit_reached);
     assert!(!evidence.handler_omission);
+    Ok(())
+}
+
+#[test]
+fn ole_mso_marks_unproven_wrapper_and_retains_child_finding() -> io::Result<()> {
+    let note = b"The office confirmed the stationery order.\n";
+    let complete = ole_mso::mso(note)?;
+    let scope = StageScope::Object("CL_TYPE_MSOLE2");
+    for (extra, omission, outcome) in [
+        (0, false, StageOutcome::Stopped),
+        (1, true, StageOutcome::Incomplete),
+    ] {
+        let declared_size = note.len() as u32 + extra;
+        let wrapper = ole_mso::mso_with_size(note, declared_size)?;
+        assert_eq!(wrapper[4..], complete[4..]);
+        let document = ole_mso::compound(&wrapper)?;
+        let mut matches = 0;
+        let result = observe(&document, &Options::default(), |object| {
+            if object.parents.is_empty() {
+                Verdict::Miss
+            } else {
+                assert_eq!(object.parents.len(), 1);
+                assert_eq!(object.parents[0].file_type, "CL_TYPE_MSOLE2");
+                assert_eq!(object.bytes, note);
+                matches += 1;
+                Verdict::Found("Local.Stationery".into())
+            }
+        })?;
+        assert_eq!(matches, 1);
+        assert_eq!(result.verdict, Verdict::Found("Local.Stationery".into()));
+        assert!(!result.limit_reached);
+        assert_eq!(
+            result.handler_omission, omission,
+            "declared_size={declared_size}"
+        );
+        assert_eq!(
+            result.stage_evidence.count(scope, Stage::OleMso, outcome),
+            1
+        );
+    }
     Ok(())
 }
 

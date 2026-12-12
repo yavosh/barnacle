@@ -77,6 +77,10 @@ pub(super) fn scan(
         }
     };
 
+    if !complete {
+        // Retained output still reaches matching when the wrapper proof fails.
+        sink.record_handler_omission();
+    }
     let before = sink.files_scanned();
     let stopped =
         size > 5 && sink.can_enter_child() && sink.visit_snapshot(snapshot, None, None)?;
