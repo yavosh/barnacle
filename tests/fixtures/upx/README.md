@@ -109,6 +109,7 @@ BARNACLE_UPX_COMPILER_DIR=/path/to/private/directory \
 ```
 
 The test checks the PE32 subsystem, UPX version, and compression method.
+If the version label starts anywhere except 16 bytes before UPX1, the test stops before comparing stock children.
 It rejects duplicate packed inputs across the 12 cases.
 Verify each input against the build records before attributing results to a compiler.
 Record the tested Barnacle revision and the test output with the build records.

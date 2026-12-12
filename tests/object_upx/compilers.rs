@@ -107,7 +107,7 @@ fn compare(name: &str, bytes: &[u8], subsystem: u16, method: u8) -> io::Result<(
     let size = |offset| u64::from(word(offset)).next_multiple_of(4096);
     let buffer = usize::try_from(size(sections + 8) + size(sections + 48)).unwrap();
     let upx1 = word(sections + 40 + 20) as usize;
-    // UPX 4.2.4 writes its version and method across the UPX1 boundary.
+    // The MinGW controls have the UPX 4.2.4 version label 16 bytes before UPX1.
     let at = upx1.checked_sub(16).expect("UPX1 offset");
     assert_eq!(
         bytes.get(at..at + 11),
