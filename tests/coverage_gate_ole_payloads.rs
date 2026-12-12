@@ -1772,6 +1772,7 @@ fn denied_replay_skips_nested_document_digest() -> io::Result<()> {
 #[test]
 fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Result<()> {
     use StageOutcome::{Returned, Stopped};
+    use barnacle::objects::ReceiptStep::{Call, Child};
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Case {
         SameStop,
@@ -1804,17 +1805,26 @@ fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Resu
             + sibling.1.len()
             + UNRELATED.len()
             + attachments * PACKAGE_NOTE.len();
-        for case in [
-            Case::SameStop,
-            Case::SameSignatureOnSibling,
-            Case::OtherSignatureOnSibling,
-            Case::ChangedSignature,
-            Case::MissingStop,
-            Case::FileBudget,
-            Case::ByteBudget,
-            Case::Interrupted,
+        for (case, first_sibling_agrees) in [
+            (Case::SameStop, false),
+            (Case::SameStop, true),
+            (Case::SameSignatureOnSibling, false),
+            (Case::SameSignatureOnSibling, true),
+            (Case::OtherSignatureOnSibling, false),
+            (Case::OtherSignatureOnSibling, true),
+            (Case::ChangedSignature, false),
+            (Case::ChangedSignature, true),
+            (Case::MissingStop, false),
+            (Case::MissingStop, true),
+            (Case::FileBudget, false),
+            (Case::ByteBudget, false),
+            (Case::Interrupted, false),
+            (Case::Interrupted, true),
         ] {
-            let label = format!("{path} {case:?}");
+            let label = format!(
+                "{path} {} {case:?} first_sibling_agrees={first_sibling_agrees}",
+                sibling.0
+            );
             let mut options = Options::default();
             match case {
                 Case::FileBudget => options.max_files = 4 + attachments,
@@ -1823,6 +1833,7 @@ fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Resu
             }
             let mut visits = Vec::new();
             let mut payloads = 0;
+            let cancelled = std::cell::Cell::new(false);
             let result = scan_with_document_evidence(
                 ScanInput {
                     bytes: &document,
@@ -1855,14 +1866,23 @@ fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Resu
                             _ => found(),
                         });
                     }
+                    if visits.len() == 2 && first_sibling_agrees {
+                        cancelled.set(case == Case::Interrupted);
+                        return Ok(found());
+                    }
                     Ok(match case {
-                        Case::SameSignatureOnSibling => found(),
+                        Case::SameSignatureOnSibling if visits.len() == 3 => found(),
                         Case::OtherSignatureOnSibling => Verdict::Found("competing".into()),
                         Case::Interrupted => return Err(io::ErrorKind::Interrupted.into()),
                         _ => Verdict::Miss,
                     })
                 },
-                || Ok(()),
+                || {
+                    if cancelled.get() {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    Ok(())
+                },
             );
             let limited = matches!(case, Case::FileBudget | Case::ByteBudget);
             assert_eq!(
@@ -1870,20 +1890,17 @@ fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Resu
                 attachments * if limited { 1 } else { 2 },
                 "{label}"
             );
-            match case {
-                Case::FileBudget | Case::ByteBudget => assert_eq!(visits.len(), 1, "{label}"),
-                Case::SameSignatureOnSibling
-                | Case::OtherSignatureOnSibling
-                | Case::Interrupted => {
-                    assert_eq!(visits.len(), 2, "{label}");
-                    assert_ne!(visits[0], visits[1], "{label}");
-                }
-                _ => {
-                    assert_eq!(visits.len(), 4, "{label}");
-                    assert_eq!(visits[0], visits[3], "{label}");
-                    let unique: std::collections::HashSet<_> = visits[1..].iter().collect();
-                    assert_eq!(unique.len(), 3, "{label}");
-                }
+            let expected = match case {
+                Case::FileBudget | Case::ByteBudget => 1,
+                Case::Interrupted => 2,
+                Case::OtherSignatureOnSibling => 2 + usize::from(first_sibling_agrees),
+                _ => 4,
+            };
+            assert_eq!(visits.len(), expected, "{label}");
+            let unique: std::collections::HashSet<_> = visits.iter().take(3).collect();
+            assert_eq!(unique.len(), expected.min(3), "{label}");
+            if expected == 4 {
+                assert_eq!(visits[0], visits[3], "{label}");
             }
             if case == Case::Interrupted {
                 assert!(
@@ -1893,7 +1910,7 @@ fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Resu
                 continue;
             }
             let result = result?;
-            let verified = case == Case::SameStop;
+            let verified = matches!(case, Case::SameStop | Case::SameSignatureOnSibling);
             assert_eq!(result.verdict, Verdict::Found("note".into()), "{label}");
             assert_eq!(
                 result.stage_evidence.office_order_verified(),
@@ -1901,14 +1918,50 @@ fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Resu
                 "{label}"
             );
             assert_precedence(&result, verified, &label);
+            let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+            if verified {
+                let streams: Vec<_> = order
+                    .last()
+                    .unwrap()
+                    .steps
+                    .windows(2)
+                    .filter_map(|pair| match pair {
+                        [Child(id), Call(ReceiptStage::OleStream, outcome)] => {
+                            Some((*outcome, order[usize::from(*id)].office_agreement))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let sibling_stop = |agrees| {
+                    if agrees {
+                        (Stopped, true)
+                    } else {
+                        (Returned, false)
+                    }
+                };
+                assert_eq!(
+                    streams,
+                    [
+                        sibling_stop(first_sibling_agrees),
+                        sibling_stop(case == Case::SameSignatureOnSibling),
+                        (Stopped, false),
+                    ],
+                    "{label}"
+                );
+            } else {
+                assert!(!order.iter().any(|r| r.office_agreement), "{label}");
+            }
             assert_receipts(
                 &result,
                 Stage::OleStream,
                 ReceiptStage::OleStream,
-                if verified {
-                    &[(Returned, 2), (Stopped, 1)]
-                } else {
-                    &[(Stopped, 1)]
+                match (case, first_sibling_agrees) {
+                    (Case::SameStop, false) => &[(Returned, 2), (Stopped, 1)],
+                    (Case::SameStop, true) | (Case::SameSignatureOnSibling, false) => {
+                        &[(Returned, 1), (Stopped, 2)]
+                    }
+                    (Case::SameSignatureOnSibling, true) => &[(Stopped, 3)],
+                    _ => &[(Stopped, 1)],
                 },
                 &label,
             );

@@ -1,5 +1,9 @@
 use super::*;
 
+fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
+    super::ole(steps, terminal, |_| false)
+}
+
 fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     super::pdf(steps, terminal, |_| false)
 }
@@ -67,7 +71,7 @@ fn ole_requires_the_attachment_or_stream_that_propagated_the_stop() {
         Call(OlePrecedence, Stopped),
         Call(BeforeRawDispatch, Stopped),
     ];
-    let ole = |calls: &[ReceiptStep]| super::ole(calls, Stopped);
+    let ole = |calls: &[ReceiptStep]| super::ole(calls, Stopped, |_| false);
     requires_each_step(&steps, ole);
     steps[1] = Call(OleVbaEligibility, Unrecognized);
     assert!(!ole(&steps));
@@ -1054,6 +1058,41 @@ fn temporary_winner_requires_the_complete_office_pass() {
     requires_each_step(&project, accept);
     project[2] = Call(OleVbaProject, Incomplete);
     assert!(!accept(&project));
+}
+
+#[test]
+fn temporary_replay_binds_each_equal_finding_to_its_own_stream() {
+    let calls = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Call(OleOfficeKind, Returned),
+        Call(OleOfficeKind, Returned),
+        Call(OleOfficeKind, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(0),
+        Call(OleStream, Stopped),
+        Child(1),
+        Call(OleStream, Returned),
+        Child(2),
+        Call(OleStream, Stopped),
+        Child(3),
+        Call(OleStream, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(OleTemporaryPass, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ];
+    let agreed = |id| matches!(id, 0 | 2);
+    requires_each_step(&calls, |steps| super::ole(steps, Stopped, agreed));
+    assert!(!ole(&calls, Stopped));
+    assert!(!super::ole(&calls, Stopped, |id| id == 0));
+    assert!(!super::ole(&calls, Stopped, |id| id == 2));
+    assert!(!super::ole(&calls, Stopped, |_| true));
+    let mut changed = calls;
+    changed[1] = Call(OleVbaEligibility, Unrecognized);
+    assert!(!super::ole(&changed, Stopped, agreed));
+    changed = calls;
+    changed[13] = Call(OleStream, Returned);
+    assert!(!super::ole(&changed, Stopped, agreed));
 }
 
 #[test]

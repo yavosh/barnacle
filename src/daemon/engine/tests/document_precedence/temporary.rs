@@ -7,7 +7,7 @@ struct Case {
     workbooks: u64,
     project: bool,
     directory: bool,
-    returned: bool,
+    stops: u64,
 }
 
 fn mixed_documents(modern: Option<&[u8]>) -> io::Result<Vec<Case>> {
@@ -32,39 +32,46 @@ fn mixed_documents(modern: Option<&[u8]>) -> io::Result<Vec<Case>> {
     };
     for members in layouts {
         for reverse in [false, true] {
-            for name in ["/Agenda", "/Notes"] {
-                for returned in [false, true] {
-                    let note = if returned {
-                        b"ordinary meeting".as_slice()
-                    } else {
-                        EICAR
-                    };
-                    let mut streams = members.clone();
-                    streams.push((name, note));
-                    if reverse {
-                        streams.reverse();
-                    }
-                    let doc = ole_package::compound(&streams)?;
-                    let bytes = if returned {
-                        zip::zip(
-                            &[("report.doc", &doc), ("control.txt", EICAR)],
-                            true,
-                            false,
-                            false,
-                        )?
-                    } else {
-                        doc
-                    };
-                    cases.push(Case {
-                        bytes,
-                        streams: streams.len() as u64,
-                        workbooks: u64::from(streams.contains(&book))
-                            + u64::from(streams.contains(&sheet)),
-                        project: streams.contains(&project),
-                        directory: streams.contains(&dir),
-                        returned,
-                    });
+            for (name, stops) in [
+                ("/Agenda", 1),
+                ("/Agenda", 0),
+                ("/Notes", 1),
+                ("/Notes", 0),
+                ("/Notes", 2),
+            ] {
+                let note = if stops == 0 {
+                    b"ordinary meeting".as_slice()
+                } else {
+                    EICAR
+                };
+                let mut streams = members.clone();
+                streams.push((name, note));
+                if stops == 2 {
+                    streams.push(("/Agenda", EICAR));
                 }
+                if reverse {
+                    streams.reverse();
+                }
+                let doc = ole_package::compound(&streams)?;
+                let bytes = if stops == 0 {
+                    zip::zip(
+                        &[("report.doc", &doc), ("control.txt", EICAR)],
+                        true,
+                        false,
+                        false,
+                    )?
+                } else {
+                    doc
+                };
+                cases.push(Case {
+                    bytes,
+                    streams: streams.len() as u64,
+                    workbooks: u64::from(streams.contains(&book))
+                        + u64::from(streams.contains(&sheet)),
+                    project: streams.contains(&project),
+                    directory: streams.contains(&dir),
+                    stops,
+                });
             }
         }
     }
@@ -78,10 +85,11 @@ fn signed_mixed_office_order() -> io::Result<()> {
     let workbook = ole_package::ordinary_workbook();
     let word = ("/WordDocument", &[0; 0x120][..]);
     let note = ("/Notes", EICAR);
-    let uncertain = [
-        ole_package::compound(&[word, ("/Workbook", &workbook), note, ("/Agenda", EICAR)])?,
-        ole_package::compound(&[word, ("/Book", &workbook[..workbook.len() - 1]), note])?,
-    ];
+    let uncertain = [ole_package::compound(&[
+        word,
+        ("/Book", &workbook[..workbook.len() - 1]),
+        note,
+    ])?];
     check_office_order(&cases, &uncertain, false)
 }
 
@@ -92,15 +100,11 @@ fn signed_modern_word_order() -> io::Result<()> {
     for year in [1997, 2000, 2002, 2003, 2007] {
         cases.extend(mixed_documents(Some(&ole_package::modern_word(year)))?);
     }
-    let word = ole_package::modern_word(2003);
-    let mut wrapped = word.clone();
+    let mut wrapped = ole_package::modern_word(2003);
     wrapped[0x118..0x11c].copy_from_slice(&(u32::MAX - 1).to_le_bytes());
     wrapped[0x11c..0x120].copy_from_slice(&2u32.to_le_bytes());
     let note = ("/Notes", EICAR);
-    let uncertain = [
-        ole_package::compound(&[("/WordDocument", &word), note, ("/Agenda", EICAR)])?,
-        ole_package::compound(&[("/WordDocument", &wrapped), note])?,
-    ];
+    let uncertain = [ole_package::compound(&[("/WordDocument", &wrapped), note])?];
     check_office_order(&cases, &uncertain, true)
 }
 
@@ -163,13 +167,16 @@ fn check_office_order(cases: &[Case], uncertain: &[Vec<u8>], modern: bool) -> io
                         count(OleVbaDirectory, Unrecognized),
                         u64::from(case.directory)
                     );
-                    let terminal = if case.returned { Returned } else { Stopped };
+                    let terminal = if case.stops == 0 { Returned } else { Stopped };
                     assert_eq!(
                         count(OleStream, Returned),
-                        case.streams - u64::from(!case.returned),
+                        case.streams - case.stops,
                         "case {i}"
                     );
-                    assert_eq!(count(OleStream, Stopped), u64::from(!case.returned));
+                    assert_eq!(count(OleStream, Stopped), case.stops, "case {i}");
+                    if case.stops > 1 {
+                        assert!(r.stage_evidence.office_order_verified(), "case {i}");
+                    }
                     assert_eq!(count(OleTemporaryPass, terminal), 1);
                     assert_eq!(count(OlePrecedence, terminal), 1);
                     replays += usize::from(r.stage_evidence.office_order_verified());

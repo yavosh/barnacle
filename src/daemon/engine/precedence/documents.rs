@@ -37,9 +37,10 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
     let Some((patterns, order)) = result.stage_evidence.ordered_receipts() else {
         return false;
     };
-    // A stopping child must be its parent's last child. Each ancestor must propagate
-    // that same stop. Validate every earlier map independently, even repeated maps.
+    // Each ancestor must propagate its last child's stop. A verified Office
+    // replay can also have earlier raw stops with the same signature.
     let mut pending = None;
+    let mut agreements = 0usize;
     // A generic virtual map is admissible only as the report of its own workbook.
     let mut workbook_report = None;
     for (index, frame) in order.iter().enumerate() {
@@ -63,7 +64,17 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
         {
             return false;
         }
-        if terminal == Stopped {
+        if frame.office_agreement {
+            if terminal != Stopped
+                || stopping_child.is_some()
+                || pattern.kind != ReceiptKind::Classified
+                || !matches!(kind, "CL_TYPE_BINARY_DATA" | "CL_TYPE_TEXT_ASCII")
+                || !result.stage_evidence.office_order_verified()
+            {
+                return false;
+            }
+            agreements += 1;
+        } else if terminal == Stopped {
             pending = Some(index as u16);
         }
         let valid = match pattern.kind {
@@ -88,7 +99,19 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                             let raw_walk = calls.contains(&Call(OleTemporaryPass, Returned))
                                 || calls.contains(&Call(OleTemporaryPass, Stopped))
                                     && calls.contains(&Call(OleStream, Stopped));
-                            ole(calls, terminal)
+                            let mut accounted = 0;
+                            let valid = ole(calls, terminal, |id| {
+                                let agreed = order[..index]
+                                    .get(usize::from(id))
+                                    .is_some_and(|child| child.office_agreement);
+                                accounted += usize::from(agreed);
+                                agreed
+                            });
+                            if accounted != agreements {
+                                return false;
+                            }
+                            agreements = 0;
+                            valid
                                 && (!raw_walk
                                     || calls.iter().all(|step| {
                                         let Child(id) = step else { return true };
@@ -159,7 +182,7 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
             return false;
         }
     }
-    pending.is_some() && workbook_report.is_none()
+    pending.is_some() && workbook_report.is_none() && agreements == 0
 }
 
 fn ordinary(kind: &str, steps: &[ReceiptStep], terminal: StageOutcome, child_stop: bool) -> bool {
@@ -534,7 +557,7 @@ fn short_package(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         }
 }
 
-fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
+fn ole(steps: &[ReceiptStep], terminal: StageOutcome, mut agreed: impl FnMut(u16) -> bool) -> bool {
     if !ordered_children(steps) {
         return false;
     }
@@ -624,7 +647,13 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         rest = next;
     }
     let mut streams = 0;
-    while let [Child(_), Call(OleStream, Returned), next @ ..] = rest {
+    let mut repeated = false;
+    while let [Child(id), Call(OleStream, outcome), next @ ..] = rest {
+        if *outcome == Stopped && temporary && terminal == Stopped && agreed(*id) {
+            repeated = true;
+        } else if *outcome != Returned {
+            break;
+        }
         streams += 1;
         rest = next;
     }
@@ -640,8 +669,8 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     let [rest @ .., Call(BeforeRawDispatch, Stopped)] = rest else {
         return false;
     };
-    // Only the last raw stream can prove a winner independent of directory
-    // order. Every other stream and any earlier Package payload must return.
+    // Every raw stream must return or agree with the original winner.
+    // The original winner must stop last, after any Package payload.
     if temporary
         && matches!(
             rest,
@@ -655,7 +684,7 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     {
         return survey == streams + 1;
     }
-    if payload || raw_only {
+    if repeated || payload || raw_only {
         return false;
     }
     match eligibility {

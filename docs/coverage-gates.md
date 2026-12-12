@@ -340,17 +340,16 @@ All internal names matched stock. The overlays kept all 28 public replies incomp
 
 The [mixed Office checks](../src/daemon/engine/tests/document_precedence/temporary.rs) combine six root layouts, two insertion orders and two note names.
 On each feed, 24 controls placed EICAR in the note. Another 24 placed it after the document in a ZIP file.
-Barnacle published all 48 stock findings per feed. The first run needed 16 replays per feed.
-A competing note and an incomplete workbook survey each kept one additional finding per feed incomplete.
+Another 12 controls placed EICAR in both notes. Barnacle published all 60 stock findings per feed.
+An incomplete workbook survey kept one additional finding per feed incomplete.
 Separate local rules compared the workbook, Word, project and directory streams against the enclosing document and a report header.
 Both scanners selected the targeted stream or, without a stream rule, the document.
 All 20 internal names matched across both feeds. The local rules kept public replies incomplete.
 
 The [modern Word checks](../src/daemon/engine/tests/document_precedence/temporary.rs) cover five header layouts from Word 97 through Word 2007.
 They cover simple documents and documents with workbook, project, and directory streams.
-On each feed, Barnacle published 40 direct note findings and 40 later ZIP findings.
-The first run needed 30 replays per feed.
-A competing note and an overflowing WordBasic end offset each kept one additional finding per feed incomplete.
+On each feed, Barnacle published 40 single-note findings, 20 findings with two matching notes and 40 later ZIP findings.
+An overflowing WordBasic end offset kept one additional finding per feed incomplete.
 Run these checks with `cargo test --release --locked --bin barnacle signed_modern_word_order -- --ignored --nocapture`.
 
 The [Debian checks](compatibility/test-corpora.md#debian-corpus-parity) separately compare the four previously withheld signatures on each feed.
@@ -367,8 +366,18 @@ ZIP controls place each document after a text member or a PDF with a shifted or 
 Stock selected EICAR in each note. Barnacle published all 32 findings on each feed.
 On each feed, 16 of the 32 cases required replay. Filesystem order can change this count.
 A PDF generation mismatch blocked each of the eight later Word findings on both feeds.
-A separate document contained two matching notes. Barnacle withheld that finding on both feeds.
-Enabling the cache disabled replay and kept all 53 Office controls per feed incomplete.
+Eight more cases per feed included two or three matching notes, both insertion orders and standalone or nested documents.
+Each replay checked every stream and confirmed the same signature on the original winning stream last.
+Barnacle published all eight findings on each feed. Enabling the cache disabled replay and kept all 60 Office controls incomplete.
+
+Together, the three Office comparisons checked 40 documents with multiple matching streams per feed.
+All 40 required a verified replay. The [stage audit](document-stage-audit.md) describes the checks for each child.
+
+```sh
+cargo test --release --locked --bin barnacle -- \
+  signed_office_member_precedence signed_mixed_office_order signed_modern_word_order \
+  --ignored --nocapture --test-threads=1
+```
 
 The [classic PDF image comparisons](../src/daemon/engine/tests/document_precedence/images.rs) cover stored, Flate, `DCT` and `DCTDecode` images.
 Each image appears before and after a compressed attachment.

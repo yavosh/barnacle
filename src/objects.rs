@@ -149,7 +149,7 @@ trait ChildSink {
     fn check(&mut self) -> io::Result<()>;
     fn at_root(&self) -> bool;
     fn ole_last_stream(&self) -> Option<usize>;
-    fn ole_stream_stop(&mut self, id: usize, last: bool);
+    fn continue_ole_replay(&mut self, id: usize, last: bool) -> bool;
     fn child_limit(&self) -> Option<Limit>;
     fn can_enter_child(&mut self) -> bool;
     fn autoit_child_stop(&mut self, size: u64) -> bool;
@@ -500,6 +500,7 @@ struct Traversal<'a> {
     encountered_types: Vec<&'static str>,
     stage_evidence: StageEvidence,
     allow_replay: Option<&'a mut dyn FnMut() -> bool>,
+    replay_verdict: Option<&'a Verdict>,
     normalized_depth: usize,
     bytes_scanned: u64,
     files_scanned: usize,
@@ -698,6 +699,7 @@ pub fn scan_with_file_magic_result(
         &input,
         StageEvidence::default(),
         None,
+        None,
         &mut matcher,
         &mut check,
     )
@@ -724,6 +726,7 @@ pub fn scan_with_document_evidence(
         &input,
         StageEvidence::default(),
         Some(&mut allow_replay),
+        None,
         &mut matcher,
         &mut check,
     )?;
@@ -739,11 +742,12 @@ pub fn scan_with_document_evidence(
         &input,
         StageEvidence::replay_office(target),
         None,
+        Some(&first.verdict),
         &mut matcher,
         &mut check,
     )?;
-    // A competing stop, even under the same name, cannot certify the first
-    // stream. Keep the unqualified observation for the normal publication gate.
+    // Replay may continue past equal raw findings. The original winning
+    // stream must still repeat its finding after every other stream.
     if replay.stage_evidence.office_order_verified()
         && replay.verdict == first.verdict
         && replay.immediate_office_finding()
@@ -775,6 +779,7 @@ fn traverse<'a>(
     input: &ScanInput<'a>,
     stage_evidence: StageEvidence,
     allow_replay: Option<&'a mut dyn FnMut() -> bool>,
+    replay_verdict: Option<&'a Verdict>,
     matcher: &'a mut Matcher<'a>,
     check: &'a mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<TraversalResult> {
@@ -798,6 +803,7 @@ fn traverse<'a>(
         encountered_types: Vec::new(),
         stage_evidence,
         allow_replay,
+        replay_verdict,
         normalized_depth: 0,
         bytes_scanned: 0,
         files_scanned: 0,
@@ -2108,11 +2114,21 @@ impl ChildSink for Traversal<'_> {
         self.stage_evidence.ole_last_stream()
     }
 
-    fn ole_stream_stop(&mut self, id: usize, last: bool) {
-        if matches!(self.stopped, Some(Verdict::Found(_))) {
-            self.stage_evidence
-                .ole_stream_stop(id, last, self.allow_replay.take());
+    fn continue_ole_replay(&mut self, id: usize, last: bool) -> bool {
+        if !matches!(self.stopped, Some(Verdict::Found(_))) {
+            return false;
         }
+        if !last
+            && self.stopped.as_ref() == self.replay_verdict
+            && self.stage_evidence.record_office_agreement(id)
+        {
+            // The child keeps its stopped receipt. Only the replay continues.
+            self.stopped = None;
+            return true;
+        }
+        self.stage_evidence
+            .ole_stream_stop(id, last, self.allow_replay.take());
+        false
     }
 
     fn at_root(&self) -> bool {
