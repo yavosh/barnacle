@@ -181,6 +181,8 @@ A return needs every image. An image stop needs all earlier images and the match
 Report stops, delayed pictures and unresolved layouts remain unqualified.
 A Word stream needs a readable header with zero WordBasic length. A missing declared section leaves the scan incomplete.
 This rule applies to legacy headers. The modern Word check below handles fields that have a different meaning.
+For either header, a verified unencrypted stream with zero WordBasic length follows the ordinary path.
+The scanner records `OleOfficeKind` as `Returned` and skips `OleWordBasic`.
 A Package return requires an exact outer length. A complete copy must account for the entire attachment.
 The [short copy check](#legacy-office) also accepts a verified single root Package with fewer bytes than declared.
 The scanner checks any retained attachment before the raw temporary file.
@@ -456,12 +458,13 @@ The ledger also observes these native document calls.
 | `OleInventory` | The compound directory walk finishes, or records incomplete for a failed or partial inventory. |
 | `OleVbaEligibility` | The compound records an exclusion only after the supported inventory shows no stream name that enables stock VBA dispatch. A verified selector records `Returned`. An uncertain inventory records `Incomplete`. |
 | `OleVbaProject` | A verified plain-text project in an eligible root layout records `Unrecognized`. A short header, binary data or an unverified layout records `Incomplete`. |
+| `OleWordBasic` | A verified modern Word header records `Unrecognized` when the nonzero legacy length and offset exclude a readable section. The offset must be at or beyond EOF. Neither 32-bit addition may wrap. |
 | `OleVbaDirectory` | For Word or a plain project paired with `dir`, verified rejection before report scanning records `Unrecognized`. An unresolved directory check records `Incomplete`. |
 | `OleWorkbookSurvey` | Each inspected Book or Workbook stream records whether its BIFF survey reached the exact declared stream boundary. This covers headers, sheet-type prefixes and the complete record bodies. The HWP path records incomplete coverage for workbook candidates it skips. |
 | `OleTemporaryWorkbook` | A complete ordinary workbook qualifies for the temporary raw pass. Each later reader and raw visit still needs its own evidence. |
 | `OleWorkbookReport` | The bounded BIFF report reaches its generic matcher. Only a returned report can precede a qualified image. |
 | `OleWorkbookImage` | Each matching inline image must enter one child scan. A missing admission or a limit invalidates the proof. |
-| `OleOfficeKind` | Stream classification records `Returned` or `Incomplete`. A verified project or directory exclusion records `Unrecognized`. |
+| `OleOfficeKind` | Stream classification records `Returned` or `Incomplete`. A verified project, WordBasic, or directory exclusion records `Unrecognized`. |
 | `OlePackageShortCopy` | A verified short copy records `Unrecognized` for empty output or `Returned` for retained blocks. The attachment visit follows this check. |
 | `OleStream`, `OleNativePayload` | The parent records whether the full raw stream or copied attachment reached an admitted child. An empty copy needs no child. Unverified short copies record `Incomplete`. |
 | `OleMso` | The parent records MSO decoding and child admission. Complete evidence requires decoder completion, exact compressed input consumption, and agreement with the declared output length. |

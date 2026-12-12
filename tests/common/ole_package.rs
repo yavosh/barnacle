@@ -24,7 +24,7 @@ pub fn package_document_with_size(note: &[u8], declared_size: u32) -> io::Result
     compound(&[("/\x01Ole10Native", &stream)])
 }
 
-// The modern table fields alias a legacy WordBasic offset beyond the stream.
+// The modern table fields alias a legacy WordBasic offset at or beyond EOF.
 pub fn modern_word(year: u16) -> Vec<u8> {
     let (pairs, words, version): (u8, u16, u16) = match year {
         1997 => (0x5d, 0, 0xc1),
@@ -44,8 +44,15 @@ pub fn modern_word(year: u16) -> Vec<u8> {
     if words != 0 {
         fib[tail + 2..tail + 4].copy_from_slice(&version.to_le_bytes());
     }
-    fib[0x11a] = 1;
-    fib[0x11c] = 1;
+    if year == 2007 {
+        // After skipping the first byte, stock attempts one read past EOF.
+        let eof = u32::try_from(fib.len()).unwrap();
+        fib[0x118..0x11c].copy_from_slice(&eof.to_le_bytes());
+        fib[0x11c] = 2;
+    } else {
+        fib[0x11a] = 1;
+        fib[0x11c] = 1;
+    }
     fib
 }
 
