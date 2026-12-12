@@ -1,0 +1,150 @@
+use super::{PACKED, RICH, UNRELATED, check_case, check_limits, hash};
+use barnacle::objects::{Options, Verdict, scan};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::{fs, io, process::Command};
+
+fn pin_stock() -> io::Result<()> {
+    let packages = Command::new("dpkg-query")
+        .args([
+            "-W",
+            r"-f=${Version}\n",
+            "clamav",
+            "clamav-daemon",
+            "libclamav12",
+        ])
+        .output()?;
+    assert!(packages.status.success());
+    assert_eq!(
+        packages.stdout,
+        b"1.4.3+dfsg-1\n1.4.3+dfsg-1\n1.4.3+dfsg-1\n"
+    );
+    Ok(())
+}
+
+fn stock_child(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let root = tempfile::tempdir()?;
+    let input = root.path().join("input.exe");
+    let db = root.path().join("unrelated.hdb");
+    let mut path = root.path().join("children");
+    fs::create_dir(&path)?;
+    fs::write(&input, bytes)?;
+    fs::write(&db, UNRELATED)?;
+    let status = Command::new("/usr/bin/clamscan")
+        .args(["--leave-temps=yes", "--disable-cache", "--quiet"])
+        .arg("--database")
+        .arg(db)
+        .arg("--tempdir")
+        .arg(&path)
+        .arg(input)
+        .status()?;
+    assert!(status.success(), "stock extraction failed: {status}");
+    // Stock creates nested temporary directories with random names.
+    while path.is_dir() {
+        let mut entries = fs::read_dir(path)?;
+        path = entries.next().expect("missing stock child")?.path();
+        assert!(entries.next().is_none(), "expected a single stock child");
+    }
+    fs::read(path)
+}
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn compare(name: &str, bytes: &[u8], subsystem: u16, method: u8) -> io::Result<()> {
+    eprintln!("{name} packed SHA-256 {}", digest(bytes));
+    let word = |offset: usize| {
+        u32::from_le_bytes(
+            *bytes
+                .get(offset..)
+                .and_then(|b| b.first_chunk())
+                .expect("PE field"),
+        )
+    };
+    let pe = word(0x3c) as usize;
+    assert_eq!(bytes.get(pe..pe + 6), Some(b"PE\0\0\x4c\x01".as_slice()));
+    let optional = pe + 24;
+    assert_eq!(word(optional) & 0xffff, 0x10b);
+    assert_eq!(word(optional + 68) & 0xffff, u32::from(subsystem));
+    let sections = optional + (word(pe + 20) & 0xffff) as usize;
+    let size = |offset| u64::from(word(offset)).next_multiple_of(4096);
+    let buffer = usize::try_from(size(sections + 8) + size(sections + 48)).unwrap();
+    let upx1 = word(sections + 40 + 20) as usize;
+    // UPX 4.2.4 writes its version and method across the UPX1 boundary.
+    let at = upx1.checked_sub(16).expect("UPX1 offset");
+    assert_eq!(
+        bytes.get(at..at + 11),
+        Some(b"4.24\0UPX!\x0d\x09".as_slice())
+    );
+    assert_eq!(bytes.get(at + 11), Some(&method));
+
+    let child = stock_child(bytes)?;
+    let rules = hash(&child, "Unpacked")?;
+    eprintln!("{name} child SHA-256 {}, rule {rules}", digest(&child));
+    let temporary = tempfile::tempdir()?;
+    let verdict = scan(
+        bytes,
+        &Options::default(),
+        temporary.path(),
+        |object, _| {
+            Ok(if object.parents.len() == 1 && object.bytes == child {
+                Verdict::Found("Child".into())
+            } else {
+                Verdict::Miss
+            })
+        },
+        || Ok(()),
+    )?;
+    assert_eq!(verdict, Verdict::Found("Child".into()), "{name}");
+    for (exe, stock) in [
+        ("/usr/sbin/clamd", true),
+        (env!("CARGO_BIN_EXE_barnacle"), false),
+    ] {
+        let check = |options: &str, want: &str| {
+            check_case(Path::new(exe), stock, bytes, &rules, "", options, want)
+        };
+        check("", "Unpacked")?;
+        check("ScanPE no", "Miss")?;
+        check_limits(bytes.len(), buffer, check)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamscan and clamd"]
+fn mingw_control() -> io::Result<()> {
+    pin_stock()?;
+    for ((name, bytes), method) in PACKED.iter().zip([2, 5, 8]) {
+        compare(name, bytes, 3, method)?;
+    }
+    compare("rich-nrv2b", RICH, 2, 2)
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamscan, clamd and private MSVC and Delphi fixtures"]
+fn windows_compilers() -> io::Result<()> {
+    pin_stock()?;
+    let root = PathBuf::from(
+        std::env::var_os("BARNACLE_UPX_COMPILER_DIR").expect("set BARNACLE_UPX_COMPILER_DIR"),
+    );
+    let mut inputs = BTreeSet::new();
+    for compiler in ["msvc", "delphi"] {
+        for (program, subsystem) in [("ledger", 3), ("rich", 2)] {
+            for (method, id) in [("nrv2b", 2), ("nrv2d", 5), ("nrv2e", 8)] {
+                let name = format!("{compiler}-{program}-{method}.exe");
+                let bytes = fs::read(root.join(&name))?;
+                assert!(
+                    inputs.insert(Sha256::digest(&bytes)),
+                    "{name}: duplicate input"
+                );
+                compare(&name, &bytes, subsystem, id)?;
+            }
+        }
+    }
+    Ok(())
+}

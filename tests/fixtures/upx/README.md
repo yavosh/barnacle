@@ -55,6 +55,77 @@ NRV2B reads the same stream without error. A tail after the declared stream, sti
 Stock decodes the file with NRV2B. Its child is 69,632 bytes with MD5 `96528825d91d01f6cbcd99b0c341b6fd`.
 [Comparisons](../../object_upx.rs)
 
+## Compare MSVC and Delphi builds
+
+Compiler qualification is pending for [issue #25](https://github.com/yavosh/barnacle/issues/25).
+The MinGW control uses the three packed NRV ledger files and `rich-nrv2b.exe`.
+It cannot establish MSVC or Delphi support.
+
+Use a new private build directory outside the checkout.
+Copy `ledger.c`, `rich.c`, `rich.rc`, `ledger.dpr`, and `rich.dpr` into it.
+Do not run the Windows executables.
+Record the compiler and linker versions, Windows SDK version, command lines, and SHA-256 digests of the four original executables.
+Keep the build records with the fixtures.
+
+Run these commands in the MSVC x86 Native Tools Command Prompt.
+
+```bat
+cl /std:c11 /O2 /MT /Femsvc-ledger.exe ledger.c /link /SUBSYSTEM:CONSOLE
+rc /fo rich.res rich.rc
+cl /std:c11 /O2 /MT /Femsvc-rich.exe rich.c rich.res advapi32.lib user32.lib /link /SUBSYSTEM:WINDOWS
+```
+
+Use the RAD Studio command prompt in the same directory with the Win32 compiler and `Winapi.Windows` unit.
+The Delphi programs print a ledger line and send an inventory message to the debugger.
+
+```bat
+dcc32 -B ledger.dpr
+ren ledger.exe delphi-ledger.exe
+dcc32 -B rich.dpr
+ren rich.exe delphi-rich.exe
+```
+
+Transfer the four executables to an empty private directory on Debian 13 arm64.
+Use `upx-ucl 4.2.4-1.1` to pack the files there.
+
+```sh
+for compiler in msvc delphi; do
+  for program in ledger rich; do
+    base="$compiler-$program"
+    for method in nrv2b nrv2d nrv2e; do
+      upx -q -9 "--$method" "$base.exe" -o "$base-$method.exe" || exit 1
+    done
+  done
+done
+```
+
+Run the [comparisons](../../object_upx/compilers.rs) as an ordinary user from the repository root.
+Use Debian `clamav`, `clamav-daemon`, and `libclamav12` version `1.4.3+dfsg-1`.
+
+```sh
+cargo test --locked --test object_upx compilers::mingw_control -- --ignored --nocapture
+BARNACLE_UPX_COMPILER_DIR=/path/to/private/directory \
+  cargo test --locked --test object_upx compilers::windows_compilers -- --ignored --nocapture
+```
+
+The test checks the PE32 subsystem, UPX version, and compression method.
+It rejects duplicate packed inputs across the 12 cases.
+Verify each input against the build records before attributing results to a compiler.
+Record the tested Barnacle revision and the test output with the build records.
+
+For extraction, stock `clamscan` disables caching and loads only `00000000000000000000000000000000:6:Upx.Unrelated`.
+The test compares the single retained child byte for byte with Barnacle's direct child.
+It reports both SHA-256 digests and the exact local hash rule for each stock child.
+Both daemons load only that rule, with default options and `DisableCache yes`.
+The default scan must report `Upx.Unpacked.UNOFFICIAL`.
+With `ScanPE no`, stock must return OK and Barnacle must report incomplete coverage.
+
+Limit cases set `AlertExceedsMax yes` and change one limit at a time.
+The test rounds each of the first two section sizes up to 4,096 bytes and adds them.
+It checks that sum for `MaxFileSize` and adds the packed size for `MaxScanSize`.
+Both daemons must report the child at each boundary and the corresponding limit one byte below.
+The test also checks `MaxFiles` at 1 and 2, and `MaxRecursion` at 1.
+
 ## Provenance
 
 The Barnacle decoders and image rebuild come from the NRV2B, NRV2D, and NRV2E bit-stream format.
