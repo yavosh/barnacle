@@ -146,8 +146,9 @@ impl Layout {
                     && prefix.plain_temporary()
                     && sink.recorded_limit().is_none()
                     && sink.files_scanned().checked_sub(before) == Some(seen.len())
+                    && sink.continue_ole_replay(id, seen.len() == directory.streams.len())
                 {
-                    sink.ole_stream_stop(id, seen.len() == directory.streams.len());
+                    continue;
                 }
                 return Ok(Some(result));
             }
@@ -187,7 +188,7 @@ impl Layout {
         }
         let mut seen = HashSet::new();
         let raw_result = self.raw_walk(path, doc, directory, prefix, &mut seen, sink)?;
-        // A stop qualifies only after every other expected stream has returned.
+        // A stop qualifies only after accounting for every expected stream.
         // In a single storage chain the folder index equals its depth.
         if (*prefix == Prefix::Package || prefix.plain_temporary())
             && directory

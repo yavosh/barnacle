@@ -67,7 +67,7 @@ The [policy tests](../src/daemon/engine/precedence/documents/tests.rs) check omi
 | --- | --- |
 | PDF | Raw evaluation and recognition, pre and parsed hooks, physical inventory and a separate sequential proof. Each earlier stream needs admission, its post-dump hook and any page-text child. |
 | DOCX, XLSX, PPTX | Applicable central and local header checks precede the catalog. Each earlier primary member must complete. A stopping child needs a verified member and catalog prefix. |
-| Compound document | The complete directory and normalized selectors determine whether processing uses temporary files. Each earlier stream must complete. The stopping child needs a native precedence receipt. |
+| Compound document | The complete directory and normalized selectors determine whether processing uses temporary files. Each earlier stream must complete or report the same verified raw finding during replay. The stopping child needs a native precedence receipt. |
 
 The [PDF proof](../src/objects/pdf/precedence.rs) compares decimal object headers, raw end markers, indirect references and dump decisions.
 Stock [discovers objects in physical order](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3592-L3655).
@@ -155,7 +155,7 @@ Version 4 remains unqualified. Stock [reads 128 allocation entries](https://gith
 The [selector](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1269-L1276) enables a temporary pass for Package, Word, PowerPoint or VBA project names.
 A root [Package runs before VBA](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L2517-L2557).
 A later Package needs a single storage chain and every earlier raw walk must account for its entire subtree.
-All earlier raw visits must return without a finding. A finding that depends on scratch enumeration order remains incomplete.
+Before a nested Package, all earlier raw visits must return without a finding. An order-dependent finding remains incomplete.
 The [PowerPoint check](../src/objects/ole/powerpoint.rs) requires one applicable record and complete decompression with matching input and output lengths.
 Unsupported macro, workbook and encryption paths remain incomplete.
 
@@ -252,7 +252,7 @@ The [tests](../tests/coverage_gate_ole_payloads.rs) check both insertion orders 
 For [multiple temporary files](../src/objects/ole/temporary.rs), the gate requires distinct names and exactly one visit per stream.
 The candidate reserves space for the largest temporary view and one additional file slot.
 Only ordinary text and binary children may complete this pass.
-A raw finding can win only after all other streams and any earlier Package payload have returned.
+Any earlier Package payload must return before the raw pass.
 
 The first pass uses filesystem order. An early finding leaves other streams unchecked.
 For the pinned profiles, Barnacle can [replay the scan once](../src/objects.rs) with the winning stream last.
@@ -263,10 +263,16 @@ Barnacle checks the document's position in the traversal and compares SHA-256 di
 The scanner checks the profile before hashing a nested document for replay.
 A stale PDF row still requires independent physical evidence. A generation mismatch blocks a later finding regardless of temporary file order.
 Only a complete sequence of [verified child visits](../src/daemon/engine/precedence/documents.rs) permits publication.
-A competing match leaves the first finding unqualified, even when both streams match the same signature.
+On replay, another raw stream may stop with the same immediate signature.
+The ledger keeps its stopped receipt and marks that child occurrence with `office_agreement`.
+Only a classified text or binary child with a direct raw signature stop can carry this marker.
+The gate pairs each marker with its own stopped `OleStream` call.
+The replay must account for every stream and repeat the original finding last.
+A different signature, missing final match, unresolved child or limit prevents publication.
 
 The [paired checks](../src/daemon/engine/tests/document_precedence.rs) vary the note name and insertion order in standalone and nested documents.
-The [local checks](../tests/coverage_gate_ole_payloads.rs) cover Word and Package streams, competing matches, limits and interruption.
+The [local checks](../tests/coverage_gate_ole_payloads.rs) cover 60 replay scenarios across Word, project, workbook and Package layouts.
+They include late disagreements, incomplete siblings, changed or absent final matches, limits and cancellation.
 The [mixed Office comparisons](../src/daemon/engine/tests/document_precedence/temporary.rs) exercise temporary findings and later ZIP siblings.
 Run both checks with `cargo test --release --locked --bin barnacle signed_mixed_office -- --ignored --nocapture`.
 The [stock encryption check](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L2567-L2575) runs independently of the stream names.

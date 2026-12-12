@@ -354,6 +354,8 @@ pub enum ReceiptStep {
 /// A single occurrence of a grouped receipt, including its direct children.
 #[derive(Debug)]
 pub struct OrderedReceipt {
+    /// This raw Office child stopped with the original name during replay.
+    pub office_agreement: bool,
     pub pattern_index: u8,
     pub steps: Vec<ReceiptStep>,
 }
@@ -439,6 +441,52 @@ impl StageEvidence {
     pub(super) fn ole_last_stream(&self) -> Option<usize> {
         let target = self.office_target?;
         (self.frames.last()?.id == target.frame).then_some(target.index)
+    }
+
+    // Bind agreement to the actual child occurrence, not a grouped receipt.
+    pub(super) fn record_office_agreement(&mut self, index: usize) -> bool {
+        use ReceiptStep::{Call, Child};
+        let Some(target) = self.ole_last_stream() else {
+            return false;
+        };
+        if target == index || self.invalid || self.order_steps >= MAX_ORDER_STEPS {
+            return false;
+        }
+        let Some(parent) = self.frames.last() else {
+            return false;
+        };
+        let [
+            ..,
+            Child(id),
+            Call(ReceiptStage::OleStream, StageOutcome::Stopped),
+        ] = parent.steps.as_slice()
+        else {
+            return false;
+        };
+        if parent.initial_type != Some("CL_TYPE_MSOLE2") || usize::from(*id) + 1 != self.order.len()
+        {
+            return false;
+        }
+        let child = &mut self.order[usize::from(*id)];
+        let pattern = &self.receipts[usize::from(child.pattern_index)].pattern;
+        if pattern.kind != ReceiptKind::Classified
+            || !matches!(
+                pattern.initial_type,
+                "CL_TYPE_TEXT_ASCII" | "CL_TYPE_BINARY_DATA"
+            )
+            || pattern.terminal != ReceiptTerminal::Stopped
+            || !matches!(
+                child.steps.last(),
+                Some(Call(
+                    ReceiptStage::RawSignatureEvaluation,
+                    StageOutcome::Stopped
+                ))
+            )
+        {
+            return false;
+        }
+        child.office_agreement = true;
+        true
     }
 
     pub(super) fn ole_stream_stop(
@@ -627,6 +675,7 @@ impl StageEvidence {
             self.order_steps += 1;
             let child = self.order.len() as u16;
             self.order.push(OrderedReceipt {
+                office_agreement: false,
                 pattern_index: index as u8,
                 steps: frame.steps,
             });
