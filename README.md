@@ -16,7 +16,8 @@ The compatibility reference is Debian 13 arm64, with ClamAV 1.4.3+dfsg-1.
 - Paired tests cover legacy patterns and metadata, PE import hashes, OpenIOC, and selected YARA and CUD formats.
 
 The experimental Stage 1 candidate runs official generations through the scanner.
-The daemon withholds signed-generation findings after it encounters PDF, Office XML, or OLE2.
+[Document findings](docs/document-stage-audit.md#immediate-findings-from-signed-generations) require verified stage order on one of two pinned archive profiles.
+Other document outcomes remain incomplete.
 Only a verified release with the [reviewed local text profile](docs/coverage-gates.md#local-text-scope) can report a completed clean scan.
 Signed-generation misses remain incomplete.
 The [coverage gate evidence](docs/coverage-gates.md) is not complete. Do not deploy this candidate.

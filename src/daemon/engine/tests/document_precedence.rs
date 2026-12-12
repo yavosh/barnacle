@@ -5,6 +5,61 @@ mod office_headers;
 
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_office_member_precedence() -> io::Result<()> {
+    const EICAR: &[u8] = br"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+    let later = later_daily_from_env()?;
+    let mut cases = vec![("CL_TYPE_MSOLE2", ole_package::package_document(EICAR)?)];
+    for (kind, part) in [
+        ("CL_TYPE_OOXML_WORD", "word/document.xml"),
+        ("CL_TYPE_OOXML_XL", "xl/workbook.xml"),
+        ("CL_TYPE_OOXML_PPT", "ppt/presentation.xml"),
+    ] {
+        cases.push((
+            kind,
+            zip::zip(
+                &[(part, b"ordinary report"), ("media/control.txt", EICAR)],
+                true,
+                false,
+                false,
+            )?,
+        ));
+    }
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        f.config.stream_max_length = 25 << 20;
+        {
+            let (_daemon, socket) =
+                start_verified_stock(&f, "DisableCache yes\nStreamMaxLength 25M\n", version)?;
+            for (_, bytes) in &cases {
+                assert_eq!(
+                    stock::unix_request(&socket, &stock::stream_frame(bytes)?)?,
+                    "stream: Eicar-Test-Signature FOUND\0",
+                    "{version}"
+                );
+            }
+        }
+        let db = Generation::load(&f.config)?;
+        assert_eq!(db.version(), version);
+        for (kind, bytes) in &cases {
+            let reply = db.scan_checked_observed(
+                bytes.as_slice(),
+                || Ok(()),
+                |r| {
+                    assert_eq!(r.verdict, Verdict::Found("Eicar-Test-Signature".into()));
+                    assert_eq!(r.root_type, Some(*kind));
+                },
+            )?;
+            assert!(
+                matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_document_winners_stay_internal() -> io::Result<()> {
     let later = later_daily_from_env()?;
     let pdf = include_bytes!("../../../../tests/fixtures/pdf/open/ordinary.pdf");
@@ -73,6 +128,7 @@ fn debian_document_winners() -> io::Result<()> {
         f.config.stream_max_length = 25 << 20;
         let db = Generation::load(&f.config)?;
         assert_eq!(db.version(), version);
+        let mut withheld = Vec::new();
         for (name, kind) in [
             ("clam_ISmsi_int.exe", "CL_TYPE_MSOLE2"),
             ("clam.pdf", "CL_TYPE_PDF"),
@@ -95,6 +151,17 @@ fn debian_document_winners() -> io::Result<()> {
                         "{version} {name} {:?} {:?}",
                         result.encountered_types, result.verdict
                     );
+                    let stage = if kind == "CL_TYPE_PDF" {
+                        objects::Stage::PdfPrecedence
+                    } else {
+                        objects::Stage::OlePrecedence
+                    };
+                    let count = result.stage_evidence.count(
+                        objects::StageScope::Object(kind),
+                        stage,
+                        objects::StageOutcome::Stopped,
+                    );
+                    assert_eq!(count, if name == "clam.ppt" { 2 } else { 1 }, "{name}");
                     assert!(result.encountered_types.contains(&kind));
                     assert_eq!(
                         result.verdict,
@@ -104,8 +171,12 @@ fn debian_document_winners() -> io::Result<()> {
                 },
             )?;
             assert!(observed);
-            assert!(matches!(reply, ScanResult::Incomplete));
+            if !matches!(reply, ScanResult::Found(ref hit) if hit.name == expected["stock"]["signature"].as_str().unwrap())
+            {
+                withheld.push(name);
+            }
         }
+        assert!(withheld.is_empty(), "{version}: {withheld:?}");
     }
     Ok(())
 }

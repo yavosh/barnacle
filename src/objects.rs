@@ -13,8 +13,8 @@ mod autoit;
 mod classify;
 mod coverage;
 pub use coverage::{
-    ReceiptCount, ReceiptKind, ReceiptObservation, ReceiptPattern, ReceiptStage, ReceiptTerminal,
-    Stage, StageCount, StageEvidence, StageOutcome, StageScope,
+    OrderedReceipt, ReceiptCount, ReceiptKind, ReceiptObservation, ReceiptPattern, ReceiptStage,
+    ReceiptStep, ReceiptTerminal, Stage, StageCount, StageEvidence, StageOutcome, StageScope,
 };
 mod cryptff;
 mod dmg;
@@ -852,6 +852,7 @@ impl Traversal<'_> {
                 None => allowlist.matches_bytes(bytes, self.check)?,
             };
         }
+        self.stage_evidence.map_policy(self.allowed);
         let result = scan(self);
         self.allowed = owner;
         result

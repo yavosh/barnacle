@@ -7,7 +7,8 @@ Each run creates a private directory and binds an available loopback port. [Repl
 
 Stock clamd supplies the full-scan verdicts. The Barnacle daemon reports incomplete coverage as a scan error.
 The [Stage 1 candidate](coverage-gates.md) remains experimental. Historical comparisons describe their original gate behavior.
-Signed generations withhold findings after any observed PDF, Office XML, or OLE2 object.
+The [document gate](document-stage-audit.md#immediate-findings-from-signed-generations) checks processing order on two pinned archive-only profiles.
+It admits selected physical PDF streams, Office ZIP members, and compound document attachments or streams.
 Only the [local text profile](coverage-gates.md#local-text-scope) can qualify for clean verdicts on verified releases.
 Each profile tests the same fixtures against the stock daemon and Barnacle. [Daemon guide](daemon.md)
 

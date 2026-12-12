@@ -9,6 +9,7 @@ mod filters;
 mod hooks;
 use hooks::{FlateStart, Hooks};
 mod object_stream;
+mod precedence;
 mod security;
 mod xref;
 use filters::{Filter, Output};
@@ -979,18 +980,23 @@ pub(super) fn extract(
                 .map(|obj| obj.id),
         )
     });
-    let no_dump = if hooks.is_some() {
+    let passive = (start == 0 && hooks.as_ref().is_none_or(Hooks::continued))
+        .then(|| precedence::passive_count(data, &pdf))
+        .flatten();
+    let mut verified = passive.is_some();
+    let no_dump = if hooks.is_some() && !verified {
         // Stock PDF bytecode can override the native dump policy.
         Handling::Incomplete
     } else {
         Handling::Unrecognized
     };
-    let mut accounted = pdf.undumped_objects.unwrap_or(0);
+    let mut accounted = passive.or(pdf.undumped_objects).unwrap_or(0);
     for _ in 0..accounted {
         sink.record_native_handling(Stage::PdfPhysicalObject, no_dump);
     }
     for mut obj in std::mem::take(&mut pdf.objects) {
         sink.check()?;
+        let mut verified_stream = false;
         let outcome = 'object: {
             if obj.unsupported {
                 return Ok(incomplete_physical_object(sink));
@@ -1285,6 +1291,8 @@ pub(super) fn extract(
                     }
                 }
             }
+            let encoded = &bytes[..end];
+            let flate = decoded.is_some();
             let source = match decoded {
                 Some(s) => s.into_bytes()?,
                 None => input_bytes,
@@ -1319,6 +1327,11 @@ pub(super) fn extract(
                 } else {
                     (false, false)
                 };
+            verified_stream = verified
+                && !skipped
+                && sink.child_limit().is_none()
+                && data.len() as u64 <= sink.remaining()
+                && precedence::complete(encoded, data, flate, content);
             let outcome = if skipped {
                 sink.record_native_stage(Stage::PdfStream, StageOutcome::Incomplete);
                 Handling::Incomplete
@@ -1338,9 +1351,16 @@ pub(super) fn extract(
             }
         };
         sink.record_native_handling(Stage::PdfPhysicalObject, outcome);
+        verified = verified_stream
+            && sink.recorded_limit().is_none()
+            && hooks.as_ref().is_none_or(Hooks::continued);
         if outcome == Handling::Stopped {
+            if verified {
+                sink.record_native_stage(Stage::PdfPrecedence, StageOutcome::Stopped);
+            }
             return Ok(Handling::Stopped);
         }
+        verified &= outcome == Handling::Complete;
         accounted += 1;
     }
     if accounted != pdf.count {

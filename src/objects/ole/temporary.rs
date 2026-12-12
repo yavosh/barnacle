@@ -1,9 +1,9 @@
 //! Match the directory order of the Office-specific extractor on the configured scratch filesystem.
 use super::directory::{Inventory, Member};
 use super::{
-    ChildSink, Document, Handling, native, native_payload, normalized_name, raw, temp_name,
+    ChildSink, Document, Handling, Prefix, native, native_payload, normalized_name, raw, temp_name,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -77,13 +77,17 @@ impl Layout {
         path: &Path,
         doc: &mut Document,
         directory: &Inventory,
+        prefix: &mut Prefix,
+        seen: &mut HashSet<usize>,
         sink: &mut dyn ChildSink,
     ) -> io::Result<Option<Handling>> {
         for file in fs::read_dir(path)? {
             sink.check()?;
             let file = file?;
             if file.file_type()?.is_dir() {
-                if let Some(result) = self.raw_walk(&file.path(), doc, directory, sink)? {
+                if let Some(result) =
+                    self.raw_walk(&file.path(), doc, directory, prefix, seen, sink)?
+                {
                     return Ok(Some(result));
                 }
             } else if let Some((name, &id)) = file
@@ -91,10 +95,17 @@ impl Layout {
                 .to_str()
                 .and_then(|n| self.files.get_key_value(n))
             {
+                if *prefix == Prefix::Package && !seen.insert(id) {
+                    *prefix = Prefix::Unknown;
+                }
                 let stream = &directory.streams[id];
-                if let Some(result) = raw(doc, directory, stream, Some(name.as_bytes()), sink)? {
+                if let Some(result) =
+                    raw(doc, directory, stream, Some(name.as_bytes()), prefix, sink)?
+                {
                     return Ok(Some(result));
                 }
+            } else {
+                *prefix = Prefix::Unknown;
             }
         }
         Ok(None)
@@ -106,6 +117,7 @@ impl Layout {
         folder: usize,
         doc: &mut Document,
         directory: &Inventory,
+        prefix: &mut Prefix,
         sink: &mut dyn ChildSink,
     ) -> io::Result<Option<Handling>> {
         // The caller already compared root Package attachments before checking for Office-specific stages.
@@ -113,14 +125,14 @@ impl Layout {
             && let Some(files) = self.native.get(&folder)
         {
             for &id in files.iter().rev() {
-                if native_payload(doc, directory, &directory.streams[id], sink)? {
+                if native_payload(doc, directory, &directory.streams[id], *prefix, sink)? {
                     return Ok(Some(Handling::Stopped));
                 }
             }
         }
         if let Some(&id) = self.presentations.get(&folder)
             && let Some(result) =
-                super::powerpoint::scan(doc, directory, &directory.streams[id], sink)?
+                super::powerpoint::scan(doc, directory, &directory.streams[id], *prefix, sink)?
         {
             return Ok(Some(result));
         }
@@ -129,15 +141,27 @@ impl Layout {
         {
             return Ok(Some(result));
         }
-        if let Some(result) = self.raw_walk(path, doc, directory, sink)? {
+        let mut seen = HashSet::new();
+        if let Some(result) = self.raw_walk(path, doc, directory, prefix, &mut seen, sink)? {
             return Ok(Some(result));
+        }
+        // In a single storage chain the folder index equals its depth.
+        // Each earlier walk must return every stream in its subtree exactly once.
+        if *prefix == Prefix::Package
+            && directory
+                .streams
+                .iter()
+                .enumerate()
+                .any(|(id, stream)| (stream.depth > folder) != seen.contains(&id))
+        {
+            *prefix = Prefix::Unknown;
         }
         for entry in fs::read_dir(path)? {
             sink.check()?;
             let file = entry?;
             if file.file_type()?.is_dir()
                 && let Some(&id) = file.file_name().to_str().and_then(|n| self.folders.get(n))
-                && let Some(result) = self.visit(&file.path(), id, doc, directory, sink)?
+                && let Some(result) = self.visit(&file.path(), id, doc, directory, prefix, sink)?
             {
                 return Ok(Some(result));
             }
@@ -150,6 +174,7 @@ pub(super) fn scan(
     doc: &mut Document,
     directory: &Inventory,
     pictures: bool,
+    mut prefix: Prefix,
     sink: &mut dyn ChildSink,
 ) -> io::Result<Handling> {
     let scratch = tempfile::tempdir_in(sink.temporary_directory())?;
@@ -157,7 +182,7 @@ pub(super) fn scan(
         return Ok(Handling::Incomplete);
     };
     Ok(layout
-        .visit(scratch.path(), 0, doc, directory, sink)?
+        .visit(scratch.path(), 0, doc, directory, &mut prefix, sink)?
         .unwrap_or(Handling::Complete))
 }
 

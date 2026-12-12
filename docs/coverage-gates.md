@@ -8,9 +8,11 @@ Do not activate the candidate before the acceptance criteria pass.
 
 Report a finding only after the production scanner selects it.
 The [publication gate](../src/daemon/engine/precedence.rs) checks common dispatch calls on each receipt through the winning object.
-Consumed stops, incomplete stages, and missing evidence keep the reply incomplete.
-PDF, XDP, Office XML, HWPML, and OLE2 still lack a complete precedence audit.
-Encountering any of them blocks publication, even for a later sibling.
+Consumed stops and missing stage evidence keep the reply incomplete.
+The [document gate](document-stage-audit.md#immediate-findings-from-signed-generations) also checks ordered calls and child visits.
+It rejects incomplete stages except for an independently verified PDF stream stop with a stale cross-reference table.
+This exception applies only to immediate findings.
+XDP, HWPML, HWP-wrapped OLE, Word 2003 XML and SpreadsheetML remain outside this policy.
 The [signed controls](../src/daemon/engine/tests/document_precedence.rs) check internal winners separately from public replies.
 Archive scans with an omitted object or limit return incomplete, with one verified exception.
 The pinned corpus profile disables caching and limit alerts.
@@ -292,7 +294,10 @@ The internal winner matched stock in all 52 paired cases across both generations
 The cases cover six competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
 The header checks include generic ZIP rules alone and with competing whole-file hashes.
 The remaining 18 cases check XML attachments and both orders of ZIP siblings.
-The [Debian checks](compatibility/test-corpora.md#debian-corpus-parity) separately verify the four withheld signatures on each feed.
+The [Debian checks](compatibility/test-corpora.md#debian-corpus-parity) separately compare the four previously withheld signatures on each feed.
+They require the exact internal and public name, including two nested OLE proofs for the PowerPoint case.
+Four more controls use the standard EICAR test string in a Package attachment and three Office ZIP packages.
+Each ZIP control visits an ordinary member before the test string.
 
 The earlier traversal revision recorded 1,058 observations, 71 exact published findings, and 987 incomplete replies.
 Those totals predate the document precedence gate.

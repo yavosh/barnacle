@@ -517,6 +517,11 @@ pub(super) fn permits_tar_sibling(
     {
         return false;
     }
+    corpus_profile(identity)
+}
+
+/// Only the two authenticated archive-only snapshots and their tested daemon options.
+pub(super) fn corpus_profile(identity: Option<&QualificationIdentity>) -> bool {
     let Some(identity) = identity else {
         return false;
     };
@@ -525,7 +530,9 @@ pub(super) fn permits_tar_sibling(
         stream_max_length: 25 << 20,
         ..Config::default()
     };
-    if identity.requested != RequestedProfile::capture(&config, PuaPolicy::Disabled) {
+    if identity.inputs != Inputs::Archives
+        || identity.requested != RequestedProfile::capture(&config, PuaPolicy::Disabled)
+    {
         return false;
     }
     let [daily, second, third] = identity.archive_provenance.as_slice() else {

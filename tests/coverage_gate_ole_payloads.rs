@@ -12,7 +12,7 @@ use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
 use flate2::{Compression, write::ZlibEncoder};
 use ole_package::{compound, package_document, package_document_with_size};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 
 const PACKAGE_NOTE: &[u8; 46] = b"Ordinary second note inside compound storage.\n";
@@ -29,7 +29,7 @@ fn long_package_note() -> Vec<u8> {
     PACKAGE_NOTE.repeat((2 * PACKAGE_BLOCK).div_ceil(PACKAGE_NOTE.len()) + 1)
 }
 
-fn powerpoint_document() -> io::Result<Vec<u8>> {
+fn powerpoint_stream() -> io::Result<Vec<u8>> {
     // Use the single compressed text attachment from stock_powerpoint_container.
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(PPT_NOTE)?;
@@ -39,7 +39,11 @@ fn powerpoint_document() -> io::Result<Vec<u8>> {
     stream.extend((4 + compressed.len() as u32).to_le_bytes());
     stream.extend((PPT_NOTE.len() as u32).to_le_bytes());
     stream.extend(compressed);
-    compound(&[("/PowerPoint Document", &stream)])
+    Ok(stream)
+}
+
+fn powerpoint_document() -> io::Result<Vec<u8>> {
+    compound(&[("/PowerPoint Document", &powerpoint_stream()?)])
 }
 
 fn scan_document(
@@ -102,6 +106,16 @@ fn assert_receipts(
     assert_eq!(aggregate, expected, "{label}: {stage:?}");
 }
 
+fn assert_precedence(result: &TraversalResult, stopped: bool, label: &str) {
+    assert_receipts(
+        result,
+        Stage::OlePrecedence,
+        ReceiptStage::OlePrecedence,
+        stopped.then_some((StageOutcome::Stopped, 1)).as_slice(),
+        label,
+    );
+}
+
 #[test]
 fn ole_payloads_reach_distinct_extraction_stages() -> io::Result<()> {
     for (document, note, stage, receipt_stage) in [
@@ -127,6 +141,7 @@ fn ole_payloads_reach_distinct_extraction_stages() -> io::Result<()> {
             Verdict::Miss
         })?;
         assert_eq!(result.verdict, Verdict::Found("attachment".into()));
+        assert_precedence(&result, true, "attachment");
         assert_receipts(
             &result,
             stage,
@@ -135,6 +150,105 @@ fn ole_payloads_reach_distinct_extraction_stages() -> io::Result<()> {
             "attachment finding",
         );
     }
+    Ok(())
+}
+
+#[test]
+fn ole_powerpoint_requires_one_complete_record() -> io::Result<()> {
+    let stream = powerpoint_stream()?;
+    let mut wrong_size = stream.clone();
+    wrong_size[8..12].copy_from_slice(&0u32.to_le_bytes());
+    let mut partial = stream.clone();
+    partial.pop();
+    let length = u32::try_from(partial.len() - 8).unwrap();
+    partial[4..8].copy_from_slice(&length.to_le_bytes());
+    for (label, bytes) in [
+        ("two records", stream.repeat(2)),
+        ("wrong size", wrong_size),
+        ("partial trailer", partial),
+    ] {
+        let document = compound(&[("/PowerPoint Document", &bytes)])?;
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == PPT_NOTE {
+                return Verdict::Found("attachment".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(
+            result.verdict,
+            Verdict::Found("attachment".into()),
+            "{label}"
+        );
+        assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_package_prefix_requires_complete_earlier_walks_and_unique_storage_order() -> io::Result<()> {
+    let mut native = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?
+        .open_stream("/\x01Ole10Native")?
+        .read_to_end(&mut native)?;
+    for (label, sibling, winner, proven) in [
+        ("single chain", false, PACKAGE_NOTE, true),
+        ("sibling folders", true, PACKAGE_NOTE, false),
+        ("scratch winner", false, STREAM_NOTE, false),
+    ] {
+        let mut document =
+            cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))?;
+        document.create_storage_all("/ObjectPool/item")?;
+        document
+            .create_stream("/ObjectPool/item/\x01Ole10Native")?
+            .write_all(&native)?;
+        document.create_stream("/Notes")?.write_all(STREAM_NOTE)?;
+        if sibling {
+            document.create_storage("/Other")?;
+        }
+        let document = document.into_inner().into_inner();
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == winner {
+                return Verdict::Found("note".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("note".into()), "{label}");
+        if winner == PACKAGE_NOTE {
+            assert_receipts(
+                &result,
+                Stage::OleStream,
+                ReceiptStage::OleStream,
+                &[(StageOutcome::Returned, 3)],
+                label,
+            );
+        }
+        assert_precedence(&result, proven, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_root_package_precedes_the_office_pass() -> io::Result<()> {
+    let mut document = cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?;
+    document
+        .create_stream("/_VBA_PROJECT")?
+        .write_all(UNRELATED)?;
+    let document = document.into_inner().into_inner();
+    let result = scan_document(&document, &Options::default(), |object| {
+        if object.bytes == PACKAGE_NOTE {
+            return Verdict::Found("package".into());
+        }
+        Verdict::Miss
+    })?;
+    assert_eq!(result.verdict, Verdict::Found("package".into()));
+    assert_receipts(
+        &result,
+        Stage::OleOfficeKind,
+        ReceiptStage::OleOfficeKind,
+        &[],
+        "root",
+    );
+    assert_precedence(&result, true, "root");
     Ok(())
 }
 
@@ -263,6 +377,7 @@ fn ole_raw_stream_receipts_distinguish_admission_and_inventory_limits() -> io::R
         assert_eq!(result.verdict, verdict, "{label}");
         assert_eq!(result.limit_reached, limit.is_some(), "{label}");
         assert_eq!(children, child_count, "{label}");
+        assert_precedence(&result, finding, label);
         assert_receipts(
             &result,
             Stage::OleInventory,
@@ -289,6 +404,7 @@ fn ole_office_receipts_distinguish_selection_and_workbook_survey() -> io::Result
 
     let note = compound(&[("/Notes", STREAM_NOTE)])?;
     let unicode_note = compound(&[("/Résumé", STREAM_NOTE)])?;
+    let msi = compound(&[("/\u{4840}\u{3871}", STREAM_NOTE)])?;
     let package = package_document(PACKAGE_NOTE)?;
     let named_note = compound(&[("/Book", b"Note!")])?;
     let limited = compound(&[("/Notes", STREAM_NOTE), ("/Agenda", UNRELATED)])?;
@@ -317,11 +433,12 @@ fn ole_office_receipts_distinguish_selection_and_workbook_survey() -> io::Result
             "non-ASCII stream name",
             &unicode_note,
             &defaults,
-            Some(Incomplete),
+            Some(Unrecognized),
             None,
         ),
-        ("macro-free PPT", PPT, &defaults, Some(Incomplete), None),
-        ("plain Package", &package, &defaults, Some(Incomplete), None),
+        ("MSI name", &msi, &defaults, Some(Unrecognized), None),
+        ("macro-free PPT", PPT, &defaults, Some(Returned), None),
+        ("plain Package", &package, &defaults, Some(Returned), None),
         (
             "arithmetic XLS",
             XLS,
@@ -442,6 +559,7 @@ fn ole_package_receipts_distinguish_admission_and_short_payloads() -> io::Result
         };
         assert_eq!(result.verdict, verdict, "{label}");
         assert_eq!(result.limit_reached, outcome == Incomplete, "{label}");
+        assert_precedence(&result, outcome == Stopped, label);
         assert_eq!(
             (payloads, children),
             (payload_count, child_count),
@@ -514,6 +632,7 @@ fn ole_package_short_copy_retains_only_full_blocks() -> io::Result<()> {
         });
         assert_eq!(result.verdict, verdict, "{label}");
         assert!(result.handler_omission, "{label}");
+        assert_precedence(&result, false, label);
         assert!(!result.limit_reached, "{label}");
         assert_receipts(
             &result,

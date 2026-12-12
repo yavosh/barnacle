@@ -111,6 +111,7 @@ pub(super) struct Inventory {
     pub members: Vec<Member>,
     pub streams: Vec<Stream>,
     pub(super) complete: bool,
+    pub(super) stock_layout: bool,
 }
 
 impl Inventory {
@@ -148,7 +149,15 @@ impl Inventory {
         if root[66] != 5 {
             return Ok(None);
         }
-        let mut out = Self::default();
+        // The reference follows root sibling links and stream child links.
+        // Our walk only covers storage children and ordinary sibling links.
+        let mut out = Self {
+            stock_layout: word(root, 68) == Some(NONE)
+                && word(root, 72) == Some(NONE)
+                && bytes[32..34] == [6, 0]
+                && word(bytes, 56) == Some(4096),
+            ..Self::default()
+        };
         let mut todo = vec![(word(root, 76).unwrap(), 0usize, 1usize)];
         let mut seen = vec![false; directory.0.len() * RECORDS_PER_BLOCK];
         while let Some((id, parent, depth)) = todo.pop() {
@@ -186,6 +195,7 @@ impl Inventory {
             todo.push((word(record, 68).unwrap(), parent, depth));
             todo.push((word(record, 72).unwrap(), parent, depth));
             if is_stream {
+                out.stock_layout &= word(record, 76) == Some(NONE);
                 out.members.push(Member::File(out.streams.len()));
                 out.streams.push(Stream {
                     name,

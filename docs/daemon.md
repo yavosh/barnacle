@@ -46,7 +46,9 @@ A zero `MaxFileSize` leaves `StreamMaxLength` as the storage limit.
 The experimental Stage 1 candidate scans authenticated official generations and can report immediate findings.
 It returns incomplete coverage for misses, traversal skips, deferred findings, and recorded limits or handler omissions.
 The root size and tiny-file policies remain separate.
-Signed scans also withhold findings after encountering PDF, Office XML, or OLE2, including earlier siblings.
+[Document findings](document-stage-audit.md#immediate-findings-from-signed-generations) require ordered evidence through the winning child, including earlier siblings.
+Only the pinned archive-only profiles with caching disabled and a 25 MiB stream limit can publish these findings.
+A database overlay, a different profile or an unsupported document path keeps the reply incomplete.
 The [local text scope](coverage-gates.md#local-text-scope) admits only one reviewed hash database and short lowercase ASCII input.
 A clean reply requires a complete matching traversal and an independently verified release.
 No document or signed generation qualifies for a clean verdict.

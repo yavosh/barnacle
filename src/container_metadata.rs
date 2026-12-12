@@ -267,7 +267,8 @@ impl ContainerMetadata {
         self.zip.values().map(Vec::len).sum::<usize>() + self.rar_count
     }
 
-    pub(crate) fn has_zip(&self, container_type: &str) -> bool {
+    /// Whether ZIP cataloging must evaluate header rules for this container type.
+    pub fn has_zip(&self, container_type: &str) -> bool {
         self.zip.contains_key(container_type)
     }
 

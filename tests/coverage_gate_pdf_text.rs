@@ -84,6 +84,107 @@ fn split_xref_page() -> io::Result<Vec<u8>> {
 }
 
 #[test]
+fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
+    use barnacle::objects::{
+        Options, ScanRules, Stage, StageOutcome, StageScope, Verdict, scan_with_file_magic_result,
+    };
+    let scratch = tempfile::tempdir()?;
+    let mut stale = flate_page(ORDINARY_PAGE_CONTENT)?;
+    let table = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap();
+    // A stale row does not change stock's sequential physical object discovery.
+    stale[table + b"xref\n0 6\n0000000000 65535 f \n".len() + 9] = b'9';
+    let split = split_xref_page()?;
+    let replaced = revised_page(true)?;
+    let updated = revised_page(false)?;
+    let attachment = artwork_page(false)?;
+    let image = artwork_page(true)?;
+    let note = b"warehouse";
+    let direct = b"<< /Length 9\n>>\nstream\nwarehouse\nendstream";
+    let indirect = b"<< /Length 2 0 R >>\nstream\nwarehouse\nendstream";
+    let plain = document(&[direct])?;
+    let length = document(&[indirect, b"9"])?;
+    let earlier = document(&[b"<< /Contents <FEFF> >>", direct])?;
+    let later = document(&[direct, b"<< /Contents <FEFF> >>"])?;
+    let open = include_bytes!("fixtures/pdf/open/ordinary.pdf");
+    for (profile, file, target, proved, xref) in [
+        ("direct length", &plain[..], &note[..], true, true),
+        ("indirect length", &length, note, true, true),
+        ("earlier inline contents", &earlier, note, false, true),
+        ("later inline contents", &later, note, true, true),
+        ("stale xref", &stale, ORDINARY_PAGE_CONTENT, true, false),
+        ("split xref", &split, ORDINARY_PAGE_TEXT, true, true),
+        (
+            "repeated ID",
+            &replaced,
+            ORDINARY_PAGE_CONTENT,
+            false,
+            false,
+        ),
+        ("incremental", &updated, ORDINARY_PAGE_CONTENT, false, false),
+        ("preceding page", &attachment, ARTWORK, true, true),
+        (
+            "unverified image",
+            &image,
+            ORDINARY_PAGE_CONTENT,
+            false,
+            true,
+        ),
+        (
+            "ordinary",
+            open,
+            b"Quarterly statement from accounting.",
+            true,
+            true,
+        ),
+    ] {
+        let result = scan_with_file_magic_result(
+            file,
+            &Options {
+                scan_html: false,
+                ..Options::default()
+            },
+            scratch.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: None,
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |object, _| {
+                Ok(if object.bytes == target {
+                    Verdict::Found("Local".into())
+                } else {
+                    Verdict::Miss
+                })
+            },
+            || Ok(()),
+        )?;
+        assert_eq!(result.verdict, Verdict::Found("Local".into()), "{profile}");
+        assert!(result.stage_evidence.receipts_accounted(), "{profile}");
+        let scope = StageScope::Object("CL_TYPE_PDF");
+        let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+        assert_eq!(
+            count(Stage::PdfPrecedence, StageOutcome::Stopped),
+            u64::from(proved),
+            "{profile}"
+        );
+        assert_eq!(
+            count(Stage::PdfCrossReference, StageOutcome::Incomplete),
+            u64::from(!xref),
+            "{profile}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn pdf_physical_receipts_account_for_inventory_and_admission() -> io::Result<()> {
     use barnacle::objects::{
         Options, ReceiptStage, ScanRules, StageOutcome, StageScope, Verdict,

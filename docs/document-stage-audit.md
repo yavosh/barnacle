@@ -41,16 +41,47 @@ Otherwise, the gate requires a finish receipt for active patterns and a dispatch
 Virtual views require a matcher receipt. Embedded maps require a handler receipt.
 An incomplete stage, a consumed stop, or an unexplained termination blocks publication.
 
-The audit still lacks independent proof of every applicable detection, naming, and suppression stage for documents.
-The daemon withholds findings after encountering PDF, XML Data Packages (XDP), Office Open XML, OLE2, or HWP-wrapped OLE2.
-It also withholds findings for Word 2003 XML, SpreadsheetML, and HWPML attachment handlers.
-This covers nested objects, reclassifications, local rules loaded alongside signed archives, and matches in later siblings.
-A document after the winning sibling has no effect when traversal stops before reaching it.
+The [ordered document policy](../src/daemon/engine/precedence/documents.rs) applies to archive-only generations in the Debian corpus profile.
+It requires the exact verified archive digests below, disabled caching, a 25 MiB stream limit and otherwise default settings.
+The gate rejects local overlays, extra files, exclusions and different profiles.
 Local-only findings retain their existing policy.
-The [regression tests](../src/daemon/engine/tests.rs) compare both sibling orders and check the internal signature separately.
 
-These checks cannot establish unobserved parser activity, correct classification, or complete precedence for other file types.
-The paired results below describe their original revisions. Earlier published document findings are historical observations.
+The [ledger](../src/objects/coverage.rs) keeps call order separately from grouped receipt counts.
+A map records its allowlist result before matching. Each child links to its own earlier receipt in postorder.
+The ledger reserves at most 16,384 steps per scan. Reaching that bound disables document publication.
+The gate checks every earlier map and requires each parent to propagate the last child's stop.
+It rejects suppressed maps, uncertain classification changes, omitted objects, unrecognized paths, deferred findings and limits.
+The approved paths include ordinary text and its normalized view, binary data, JPEG and executable maps.
+They also cover the installer and cabinet calls used by the Debian comparison.
+The [policy tests](../src/daemon/engine/precedence/documents/tests.rs) check omitted, duplicated and reordered calls.
+
+| Handler | Evidence required before publishing an immediate finding |
+| --- | --- |
+| PDF | Raw evaluation and recognition, pre and parsed hooks, physical inventory and a separate sequential proof. Each earlier stream needs admission, its post-dump hook and any page-text child. |
+| DOCX, XLSX, PPTX | Applicable central and local header checks precede the catalog. Each earlier primary member must complete. A stopping child needs a verified member and catalog prefix. |
+| Compound document | The complete directory and normalized selectors determine whether processing uses temporary files. Each earlier stream must complete. The stopping child needs a native precedence receipt. |
+
+The [PDF proof](../src/objects/pdf/precedence.rs) compares decimal object headers, raw end markers, indirect references and dump decisions.
+Stock [discovers objects in physical order](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3592-L3655).
+The pinned bytecode programs use [read-only PDF APIs](../src/bytecode/program/pdf.rs).
+A verified physical stop can therefore precede an unresolved later object.
+A stale classic table still records an incomplete cross-reference check. Only this diagnostic can accompany a proved immediate PDF stop.
+The proof bounds the input and each decoded stream to 64 KiB.
+It excludes encrypted, packed, image and incremental paths. No cross-reference exception applies to a clean verdict.
+
+The [compound proof](../src/objects/ole.rs) checks admission and exact consumption of each relevant stream.
+The [selector](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1269-L1276) enables a temporary pass for Package, Word, PowerPoint or VBA project names.
+A root [Package runs before VBA](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L2517-L2557).
+A later Package needs a single storage chain and every earlier raw walk must account for its entire subtree.
+All earlier raw visits must return without a finding. A finding that depends on scratch enumeration order remains incomplete.
+The [PowerPoint check](../src/objects/ole/powerpoint.rs) requires one applicable record and complete decompression with matching input and output lengths.
+Unsupported macro, workbook and encryption paths remain incomplete.
+
+The [paired comparisons](../src/daemon/engine/tests/document_precedence.rs) verify the reported signature separately from the internal match.
+The [Debian replay](compatibility/test-corpora.md#debian-corpus-parity) covers two verified daily generations.
+These observations do not qualify arbitrary documents, scratch order, other database generations or the deployment profile.
+XDP, HWPML, HWP-wrapped OLE, Word 2003 XML and SpreadsheetML remain unqualified.
+An unsupported earlier sibling blocks publication. Later siblings after the winning stop are irrelevant.
 
 ## Qualification inputs
 
