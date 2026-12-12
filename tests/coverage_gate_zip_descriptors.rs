@@ -115,3 +115,71 @@ fn verified_archive_zip_descriptors_follow_raw_and_directory_paths() -> io::Resu
     assert_eq!(count, 20);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn verified_archive_raw_zip_cutoff_and_window_replay() -> io::Result<()> {
+    const WINDOW: usize = 128 * 1024;
+    const POLICY_OFFSET: usize = 2048;
+    const POLICY_TEXT: &[u8] = b"End of office appendix index";
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let appendix = receipt_archive(false)?;
+    let report = |title: &[u8], zip_offset: usize| {
+        let mut bytes =
+            vec![b' '; (zip_offset + appendix.len()).max(POLICY_OFFSET + POLICY_TEXT.len())];
+        bytes[..title.len()].copy_from_slice(title);
+        bytes[POLICY_OFFSET..POLICY_OFFSET + POLICY_TEXT.len()].copy_from_slice(POLICY_TEXT);
+        bytes[zip_offset..zip_offset + appendix.len()].copy_from_slice(&appendix);
+        bytes
+    };
+    let early = report(b"Office report with a ZIP appendix", 1536);
+    let late = report(b"Office report with a ZIP appendix", 4096);
+    let replayed = report(b"Office report with a ZIP appendix", WINDOW - 4);
+    let competing = report(b"Office report with an envelope rule", WINDOW - 4);
+    let rules = rule(NOTE, "Child")? + &rule(&competing, "Envelope")?;
+    let policy_hex: String = POLICY_TEXT
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let ignore =
+        format!("1:{POLICY_OFFSET}:{policy_hex}:Appendix index:CL_TYPE_ANY:CL_TYPE_IGNORED\n");
+    let expected = [
+        ("before cutoff", early.as_slice(), CHILD, CHILD),
+        ("after cutoff", late.as_slice(), MISS, INCOMPLETE),
+        ("next window", replayed.as_slice(), CHILD, CHILD),
+        (
+            "competing envelope rule",
+            competing.as_slice(),
+            ENVELOPE,
+            ENVELOPE,
+        ),
+    ];
+    let inputs: Vec<_> = expected.iter().map(|(_, input, _, _)| *input).collect();
+    for (generation, db, version) in verified_generations(root.path())? {
+        fs::write(db.join("zip-cutoff.hdb"), &rules)?;
+        fs::write(db.join("zip-cutoff.ftm"), &ignore)?;
+        let profile = format!("{generation} raw ZIP cutoff and replay");
+        let replies = paired_scan(
+            root.path(),
+            &db,
+            version,
+            &profile,
+            "ScanHTML no\n",
+            &inputs,
+        )?;
+        assert_eq!(replies.len(), expected.len(), "{profile}");
+        for ((label, _, stock_expected, candidate_expected), (stock, candidate)) in
+            expected.iter().zip(replies)
+        {
+            eprintln!("{profile} {label}: stock {stock:?}, candidate {candidate:?}");
+            assert_eq!(
+                (stock.as_str(), candidate.as_str()),
+                (*stock_expected, *candidate_expected),
+                "{profile} {label}"
+            );
+        }
+    }
+    Ok(())
+}

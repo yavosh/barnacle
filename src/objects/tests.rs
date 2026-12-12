@@ -1319,6 +1319,78 @@ fn configured_zip_collection_cap_excludes_offset_zero_and_zip_carrier() -> io::R
 }
 
 #[test]
+fn zip_candidate_receipts_account_for_raw_cutoffs_and_window_replay() -> io::Result<()> {
+    let appendix = zip::zip(&[("note.txt", b"notes")], false, false, false)?;
+    let mut report = b"Office report with ZIP appendices\n".to_vec();
+    report.resize(2048, b' ');
+    report.extend_from_slice(&appendix);
+    report.extend_from_slice(b"\nEnd of report\n");
+    let root = tempfile::tempdir()?;
+    let types = root.path().join("report-end.ftm");
+    std::fs::write(
+        &types,
+        "1:*:456e64206f66207265706f7274:Report end:CL_TYPE_ANY:CL_TYPE_IGNORED\n",
+    )?;
+    let file_magic = FileMagic::load(&[&types], crate::PINNED_FLEVEL)?;
+    let scope = StageScope::Object("CL_TYPE_TEXT_ASCII");
+    for (label, appendix_at, scan_zip, admitted, omitted, excluded) in [
+        ("same window", 4096, true, 1, 1, 0),
+        (
+            "overlap replay",
+            crate::body::STOCK_WINDOW - 16,
+            true,
+            2,
+            0,
+            0,
+        ),
+        ("ZIP parser disabled", 4096, false, 0, 0, 1),
+    ] {
+        let mut bytes = report.clone();
+        bytes.resize(appendix_at, b' ');
+        bytes.extend_from_slice(&appendix);
+        let options = Options {
+            scan_zip,
+            scan_html: false,
+            ..Options::default()
+        };
+        let result =
+            observe_with_matchers(&bytes, &options, None, Some(&file_magic), |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Miss, "{label}");
+        assert!(result.finished, "{label}");
+        let evidence = &result.stage_evidence;
+        assert!(evidence.receipts_accounted(), "{label}");
+        let source = evidence
+            .receipts()
+            .find(|receipt| receipt.pattern.root)
+            .unwrap();
+        assert_eq!(source.pattern.initial_type, "CL_TYPE_TEXT_ASCII", "{label}");
+        let candidates: Vec<_> = source
+            .pattern
+            .observations
+            .iter()
+            .filter(|entry| entry.stage == ReceiptStage::ZipCandidate)
+            .map(|entry| (entry.scope, entry.outcome, entry.count))
+            .collect();
+        let expected: Vec<_> = [
+            (StageOutcome::Returned, admitted),
+            (StageOutcome::Unrecognized, excluded),
+            (StageOutcome::Incomplete, omitted),
+        ]
+        .into_iter()
+        .filter(|&(_, count)| count != 0)
+        .map(|(outcome, count)| (scope, outcome, count))
+        .collect();
+        assert_eq!(candidates, expected, "{label}");
+        assert_eq!(
+            evidence.count(scope, Stage::ZipEmbedded, StageOutcome::Returned),
+            admitted,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn traversal_evidence_includes_normalized_text_views() -> io::Result<()> {
     let mut bytes = vec![0xff, 0xfe];
     for point in "office stationery receipt".encode_utf16() {

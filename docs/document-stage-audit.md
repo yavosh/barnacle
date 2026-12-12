@@ -225,7 +225,7 @@ The ledger also observes these native document calls.
 | `ZipDirectory` | The source package records the catalog outcome before member visits. An absent or partial catalog records `Incomplete`. Reaching `MaxFiles` also records `Incomplete`, even on the final declared record. A metadata finding can stop cataloging. |
 | `ZipMembers` | The primary visit pass completes one visit for every retained record in a validated, uncapped ZIP catalog. An incomplete visit pass or a local-header retry leaves the catalog unreconciled. |
 | `ZipCentralMetadata`, `ZipLocalMetadata` | Each central or local header records its rule evaluation on its active object. The ZIP metadata aggregate combines both stages. |
-| `ZipCandidate` | The source records whether an observed ZIP candidate can proceed to dispatch. Omission at the collection or dispatch cap records `Incomplete`. |
+| `ZipCandidate` | The source records whether an observed ZIP candidate can proceed to dispatch. An eligible marker hidden by a recognition cutoff or omitted at a cap records `Incomplete`. |
 | `ZipEmbedded` | The source object records the embedded ZIP dispatch outcome. A denied view records `Incomplete`, and a disabled ZIP module records `Unrecognized`. |
 | `ZipLocalHeader` | An embedded ZIP header records `Returned` when it produces a member to visit. A verified descriptor-only path records `Unrecognized`. Uncertain headers record `Incomplete`. |
 | `ZipMember` | The parent package records member admission, a confirmed short result, a finding, or incomplete processing. An admitted child has its own receipt. |
@@ -404,8 +404,13 @@ Barnacle records the source dispatch and the embedded local-header check on sepa
 Stock applies a file limit when collecting raw ZIP matches, separately from the child scan limits. [Stock type matcher](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher-ac.c#L1628-L1658)
 Barnacle records observed candidate selection for both built-in and configured ZIP recognition.
 When the collection cap omits one or more eligible configured hits, the source records one `Incomplete` observation.
-The clean gate rejects this outcome.
-Candidate selection across recognition-window cutoffs and replay still needs paired evidence.
+Stock stops the current matcher window when an ignore type matches and continues with subsequent windows.
+Barnacle records `Incomplete` for eligible built-in ZIP markers hidden in every applicable window.
+A marker visible in a later window keeps its ordinary candidate and dispatch receipts.
+The clean gate rejects an incomplete candidate receipt.
+The [paired cutoff matrix](../tests/coverage_gate_zip_descriptors.rs) covers both positions relative to a cutoff, replay, and a competing envelope rule.
+These eight paired observations are pending on the pinned runtime.
+[Stock type matcher](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher-ac.c#L2059-L2074) · [Stock scan windows](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/matcher.c#L1281-L1339)
 Stock's `cli_unzip_single` passes no central header to the local parser.
 When the data descriptor flag is set, stock checks local metadata and returns without extracting a child.
 Barnacle records `Unrecognized` after the raw parser verifies the local magic, filename bounds, and supported plain flags.

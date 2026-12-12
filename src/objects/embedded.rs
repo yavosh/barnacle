@@ -125,6 +125,12 @@ pub(super) fn extract(
                 break;
             }
             let (magic, kind) = MAGICS[found.pattern().as_usize()];
+            let zip_candidate = kind == "CL_TYPE_ZIP";
+            let zip_eligible = zip_candidate
+                && options.scan_archive
+                && options.scan_zip
+                && at != 0
+                && kind != carrier;
             // The stock AC parts differ from these parser markers by one byte.
             let part_len = match kind {
                 "CL_TYPE_ISO9660" => iso::PVD.len() - 1,
@@ -132,6 +138,10 @@ pub(super) fn extract(
                 _ => magic.len(),
             };
             if types.is_some_and(|types| !types.permits(at, part_len)) {
+                if zip_eligible {
+                    // ZIP dispatch under this cutoff still needs paired qualification.
+                    record_zip_candidate(sink, true, false);
+                }
                 continue;
             }
             if kind == "CL_TYPE_ISO9660" {
@@ -159,10 +169,8 @@ pub(super) fn extract(
                 continue;
             }
             let queued = can_queue(kind, *count, max_files);
-            if kind == "CL_TYPE_ZIP" {
-                let eligible =
-                    options.scan_archive && options.scan_zip && at != 0 && kind != carrier;
-                record_zip_candidate(sink, eligible, queued);
+            if zip_candidate {
+                record_zip_candidate(sink, zip_eligible, queued);
             }
             if !options.scan_archive && kind != "CL_TYPE_MSEXE" {
                 continue;

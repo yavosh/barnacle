@@ -208,9 +208,10 @@ The first time-limit run found two generic timeout replies; both now return expl
 The expanded preflight remained byte-identical to the earlier candidate report.
 The final regression run passed 428 tests, with 190 ignored and the specialized overlap-trigger tests excluded.
 The ignored local artifact directory contains the 12 raw logs and preflight report under `revision-cld-evidence/`.
-The optional ZIP recognition stage remains a Stage 1 qualification blocker.
-The daemon accepts only the pinned `MaxZipTypeRcg` default as partial configuration.
-Nondefault values are rejected rather than ignored.
+Raw ZIP recognition inside other carrier types still needs Stage 1 qualification.
+Stock checks `MaxZipTypeRcg` only for `CL_TYPE_ZIP`. Its raw scanner excludes that type from file type recognition at every size.
+Barnacle accepts the pinned default and rejects nondefault values.
+[Stock option check](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L4923-L4937) · [Stock raw exclusions](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L3275-L3293)
 
 ## Document clean-verdict qualification
 
