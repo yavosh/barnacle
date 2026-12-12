@@ -271,8 +271,8 @@ The replay must account for every stream and repeat the original finding last.
 A different signature, missing final match, unresolved child or limit prevents publication.
 
 The [paired checks](../src/daemon/engine/tests/document_precedence.rs) vary the note name and insertion order in standalone and nested documents.
-The [local checks](../tests/coverage_gate_ole_payloads.rs) cover 56 replay scenarios across Word, project, workbook and Package layouts.
-They include late disagreements, changed or absent final matches, limits and cancellation.
+The [local checks](../tests/coverage_gate_ole_payloads.rs) cover 60 replay scenarios across Word, project, workbook and Package layouts.
+They include late disagreements, incomplete siblings, changed or absent final matches, limits and cancellation.
 The [mixed Office comparisons](../src/daemon/engine/tests/document_precedence/temporary.rs) exercise temporary findings and later ZIP siblings.
 Run both checks with `cargo test --release --locked --bin barnacle signed_mixed_office -- --ignored --nocapture`.
 The [stock encryption check](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L2567-L2575) runs independently of the stream names.

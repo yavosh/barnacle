@@ -1778,6 +1778,7 @@ fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Resu
         SameStop,
         SameSignatureOnSibling,
         OtherSignatureOnSibling,
+        IncompleteSibling,
         ChangedSignature,
         MissingStop,
         FileBudget,
@@ -1812,6 +1813,7 @@ fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Resu
             (Case::SameSignatureOnSibling, true),
             (Case::OtherSignatureOnSibling, false),
             (Case::OtherSignatureOnSibling, true),
+            (Case::IncompleteSibling, true),
             (Case::ChangedSignature, false),
             (Case::ChangedSignature, true),
             (Case::MissingStop, false),
@@ -1873,6 +1875,7 @@ fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Resu
                     Ok(match case {
                         Case::SameSignatureOnSibling if visits.len() == 3 => found(),
                         Case::OtherSignatureOnSibling => Verdict::Found("competing".into()),
+                        Case::IncompleteSibling => Verdict::Incomplete,
                         Case::Interrupted => return Err(io::ErrorKind::Interrupted.into()),
                         _ => Verdict::Miss,
                     })
@@ -1893,6 +1896,7 @@ fn ole_temporary_replay_requires_the_original_stream_and_signature() -> io::Resu
             let expected = match case {
                 Case::FileBudget | Case::ByteBudget => 1,
                 Case::Interrupted => 2,
+                Case::IncompleteSibling => 3,
                 Case::OtherSignatureOnSibling => 2 + usize::from(first_sibling_agrees),
                 _ => 4,
             };
