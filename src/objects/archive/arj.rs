@@ -2,6 +2,13 @@ use super::{ChildSink, Handling, decoded};
 use delharc::decode::{Decoder, Lh7Decoder};
 use std::io::{self, Read};
 
+const MAX_HEADER_SIZE: usize = 2600;
+
+pub(in crate::objects) fn oversized_header(bytes: &[u8]) -> bool {
+    matches!(bytes, [0x60, 0xea, lo, hi, ..]
+        if usize::from(u16::from_le_bytes([*lo, *hi])) > MAX_HEADER_SIZE)
+}
+
 fn header<'a>(input: &mut &'a [u8]) -> Result<Option<&'a [u8]>, ()> {
     if input.split_off(..2) != Some(&[0x60, 0xea]) {
         return Err(());
@@ -14,7 +21,7 @@ fn header<'a>(input: &mut &'a [u8]) -> Result<Option<&'a [u8]>, ()> {
     if size == 0 {
         return Ok(None);
     }
-    if !(30..=2600).contains(&size) {
+    if !(30..=MAX_HEADER_SIZE).contains(&size) {
         return Err(());
     }
     let data = input.split_off(..size).ok_or(())?;

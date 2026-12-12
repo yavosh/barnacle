@@ -109,7 +109,7 @@ BARNACLE_UPX_COMPILER_DIR=/path/to/private/directory \
 ```
 
 The test checks the PE32 subsystem, UPX version, and compression method.
-If the version label starts anywhere except 16 bytes before UPX1, the test stops before comparing stock children.
+The test requires the UPX 4.2.4 version label 16 or 37 bytes before UPX1.
 It rejects duplicate packed inputs across the 12 cases.
 Verify each input against the build records before attributing results to a compiler.
 Record the tested Barnacle revision and the test output with the build records.
@@ -130,9 +130,10 @@ The test also checks `MaxFiles` at 1 and 2, and `MaxRecursion` at 1.
 ## Replay upstream executables
 
 This separate comparison covers Inno Setup 6.4.2 and 7-Zip 24.09.
-It records the current differences from stock and leaves MSVC and Delphi qualification pending.
+The replay requires byte-for-byte agreement with stock. Compiler qualification remains pending.
 Each executable has three UPX 4.2.4 variants, one each for NRV2B, NRV2D, and NRV2E.
-Their version labels start 37 bytes before UPX1. The MinGW control uses 16 bytes.
+Their streams start at the beginning of UPX1, with version labels 37 bytes earlier.
+The MinGW controls use stream offset 0x15 and version labels 16 bytes before UPX1.
 
 ### Upstream inputs
 
@@ -179,7 +180,7 @@ done
 
 ### Reproduce the comparison
 
-The comparison used Barnacle `dc7c04a` on Debian 13 arm64.
+The baseline used Barnacle `dc7c04a` on Debian 13 arm64.
 The [manifest](upstream.csv) pins each packed file, stock child, and buffer size.
 Use the same pinned Debian packages, local rules, and scan options as the compiler comparison.
 Run the replay from the repository root with all 12 packed files in one private directory.
@@ -189,7 +190,7 @@ BARNACLE_UPX_UPSTREAM_DIR=/path/to/private/directory/packed \
   cargo test --locked --test object_upx compilers::upstream_replay -- --ignored --nocapture
 ```
 
-| Original program | Stock child size (bytes) | Default stock findings | Default Barnacle incomplete replies |
+| Original program | Stock child size (bytes) | Default stock findings | Required Barnacle findings |
 | --- | ---: | ---: | ---: |
 | `7z.exe` | 376,832 | 3 | 3 |
 | `7zFM.exe` | 626,688 | 3 | 3 |
@@ -197,15 +198,13 @@ BARNACLE_UPX_UPSTREAM_DIR=/path/to/private/directory/packed \
 | `ISCC.exe` | 970,752 | 3 | 3 |
 
 Stock rebuilt the same child for all three variants of each program.
-Barnacle exposed no direct child to the matcher for any of the 12 inputs.
-The replay checks these differences explicitly. A passing replay does not establish parity.
+Barnacle `dc7c04a` exposed no direct child for any of the 12 inputs.
+It matched 22 stock limit alerts and returned 86 incomplete replies across 108 paired scans.
 
-Across 108 paired scans, Barnacle matched 22 stock limit alerts and returned 86 incomplete replies.
-The two daemons agreed one byte below the file and scan size boundaries for 11 inputs.
-Barnacle returned incomplete for both size alerts on `ISCC-nrv2e.exe`.
-Stock reported the child at both size boundaries and with `MaxFiles 2`.
-Stock reported limit alerts with `MaxFiles 1` and `MaxRecursion 1`, and OK with `ScanPE no`.
-Barnacle returned incomplete in each of those profiles.
+The replay now requires each direct child to match stock byte for byte.
+Both daemons must report `Upx.Unpacked.UNOFFICIAL` by default, at both size boundaries, and with `MaxFiles 2`.
+Both must report the corresponding limit one byte below each size boundary, with `MaxFiles 1`, and with `MaxRecursion 1`.
+With `ScanPE no`, stock must return OK and Barnacle must report incomplete coverage.
 
 ## Provenance
 

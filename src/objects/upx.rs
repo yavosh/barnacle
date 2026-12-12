@@ -171,7 +171,7 @@ impl<'a> Packed<'a> {
             _ => return None,
         };
         let stream_at_expected_offset = match (version, method, start) {
-            (b"3.01\0", Method::Nrv2b, 0) => true,
+            (b"3.01\0", Method::Nrv2b, 0) | (b"4.24\0", _, 0) => true,
             (b"3.96\0" | b"4.24\0" | b"5.31\0", _, _) => start == FALLBACK_STREAM_START,
             _ => return None,
         };

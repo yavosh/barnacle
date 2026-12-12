@@ -54,6 +54,40 @@ fn rebuild_matches_stock() -> io::Result<()> {
 }
 
 #[test]
+fn upx_424_stream_at_section_start() -> io::Result<()> {
+    for (mut bytes, method) in packed() {
+        // Leave the section table intact. Move UPX1 to the next file boundary
+        // and place the ledger stream at its start, as in the upstream fixtures.
+        let entry = super::le32(&bytes, 0xa8).unwrap();
+        let stub = 0x400 + (entry - 0xd000) as usize;
+        bytes.splice(0x1f0..0x1f0, [0; 0x200]);
+        bytes.copy_within(0x3f0..stub, 0x3db);
+        bytes[stub - 0x15..stub].fill(0);
+        // Adjust the raw pointers for UPX1 and UPX2, then the stub's source and displacement.
+        for (at, delta) in [
+            (0x1b4, 0x200),
+            (0x1dc, 0x200),
+            (stub + 2, -0x15),
+            (stub + 8, 0x15),
+        ] {
+            let value = super::le32(&bytes, at).unwrap().wrapping_add_signed(delta);
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let packed = Packed::recognize(&bytes).unwrap();
+        assert_eq!(packed.method, method);
+        let image = packed.unpack(u64::MAX, &mut || Ok(()))?.unwrap();
+        assert_eq!(md5(&image), "52bd7b6f5b3a2c728c73c46d48c1ac51");
+
+        for label in [b"3.96\0", b"5.31\0"] {
+            bytes[0x3db..0x3e0].copy_from_slice(label);
+            let other = Packed::recognize(&bytes).unwrap();
+            assert!(other.unpack(u64::MAX, &mut || Ok(()))?.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn other_layouts_stay_unrecognized() {
     for name in [
         "ledger.exe",

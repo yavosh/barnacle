@@ -26,6 +26,11 @@ static FINDER: LazyLock<AhoCorasick> = LazyLock::new(|| {
 
 pub(super) fn contents(bytes: &[u8], kind: &str, sink: &mut dyn ChildSink) -> io::Result<Handling> {
     match kind {
+        // Stock rejects this initial header and continues scanning the carrier.
+        "CL_TYPE_ARJ" if archive::oversized_arj_header(bytes) => {
+            sink.record_handler_omission();
+            Ok(Handling::Unrecognized)
+        }
         "CL_TYPE_AUTOIT" => autoit::extract(bytes, sink),
         "CL_TYPE_ZIP" => archive::zip_single(bytes, sink),
         "CL_TYPE_NULSFT" | "CL_TYPE_ISHIELD_MSI" => installer::extract(kind, bytes, sink),

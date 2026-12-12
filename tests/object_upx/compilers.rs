@@ -88,8 +88,7 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn compare(name: &str, bytes: &[u8], subsystem: u16, method: u8) -> io::Result<()> {
-    eprintln!("{name} packed SHA-256 {}", digest(bytes));
+fn checked_buffer(bytes: &[u8], subsystem: u16, method: u8) -> usize {
     let word = |offset: usize| {
         u32::from_le_bytes(
             *bytes
@@ -107,17 +106,25 @@ fn compare(name: &str, bytes: &[u8], subsystem: u16, method: u8) -> io::Result<(
     let size = |offset| u64::from(word(offset)).next_multiple_of(4096);
     let buffer = usize::try_from(size(sections + 8) + size(sections + 48)).unwrap();
     let upx1 = word(sections + 40 + 20) as usize;
-    // The MinGW controls have the UPX 4.2.4 version label 16 bytes before UPX1.
-    let at = upx1.checked_sub(16).expect("UPX1 offset");
-    assert_eq!(
-        bytes.get(at..at + 11),
-        Some(b"4.24\0UPX!\x0d\x09".as_slice())
-    );
-    assert_eq!(bytes.get(at + 11), Some(&method));
+    let label = [16, 37]
+        .into_iter()
+        .filter_map(|distance| upx1.checked_sub(distance))
+        .find(|&at| bytes.get(at..at + 11) == Some(b"4.24\0UPX!\x0d\x09"))
+        .expect("UPX 4.2.4 header");
+    assert_eq!(bytes.get(label + 11), Some(&method));
+    buffer
+}
 
+fn compare(name: &str, bytes: &[u8], subsystem: u16, method: u8) -> io::Result<()> {
+    eprintln!("{name} packed SHA-256 {}", digest(bytes));
+    let buffer = checked_buffer(bytes, subsystem, method);
     let child = stock_child(bytes)?;
-    let rules = hash(&child, "Unpacked")?;
-    eprintln!("{name} child SHA-256 {}, rule {rules}", digest(&child));
+    check_child(name, bytes, &child, buffer)
+}
+
+fn check_child(name: &str, bytes: &[u8], child: &[u8], buffer: usize) -> io::Result<()> {
+    let rules = hash(child, "Unpacked")?;
+    eprintln!("{name} child SHA-256 {}, rule {rules}", digest(child));
     let temporary = super::private_dir()?;
     let verdict = scan(
         bytes,
@@ -190,8 +197,8 @@ fn upstream_replay() -> io::Result<()> {
         std::env::var_os("BARNACLE_UPX_UPSTREAM_DIR").expect("set BARNACLE_UPX_UPSTREAM_DIR"),
     );
     let mut cases = include_str!("../fixtures/upx/upstream.csv").lines().skip(1);
-    for program in ["7z", "7zFM", "Compil32", "ISCC"] {
-        for method in ["nrv2b", "nrv2d", "nrv2e"] {
+    for (program, subsystem) in [("7z", 3), ("7zFM", 2), ("Compil32", 2), ("ISCC", 3)] {
+        for (method, id) in [("nrv2b", 2), ("nrv2d", 5), ("nrv2e", 8)] {
             let row = cases.next().expect("missing upstream case");
             let columns: Vec<_> = row.split(',').collect();
             let [name, packed, stock_hash, buffer] = columns[..] else {
@@ -201,74 +208,13 @@ fn upstream_replay() -> io::Result<()> {
             let bytes = fs::read(root.join(name))
                 .map_err(|error| io::Error::new(error.kind(), format!("{name}: {error}")))?;
             assert_eq!(digest(&bytes), packed, "{name}");
+            let buffer = buffer.parse::<usize>().expect("buffer size");
+            assert_eq!(checked_buffer(&bytes, subsystem, id), buffer, "{name}");
             let child = stock_child(&bytes)?;
             assert_eq!(digest(&child), stock_hash, "{name}");
-            eprintln!(
-                "{name} stock child {} bytes, SHA-256 {stock_hash}",
-                child.len()
-            );
-            check_upstream(name, &bytes, &child, buffer.parse().expect("buffer size"))?;
+            check_child(name, &bytes, &child, buffer)?;
         }
     }
     assert!(cases.next().is_none());
     Ok(())
-}
-
-fn check_upstream(name: &str, bytes: &[u8], child: &[u8], buffer: usize) -> io::Result<()> {
-    let temporary = super::private_dir()?;
-    let mut other_child = None;
-    let verdict = scan(
-        bytes,
-        &Options::default(),
-        temporary.path(),
-        |object, _| {
-            if !object.parents.is_empty() && object.bytes == child {
-                return Ok(Verdict::Found("Child".into()));
-            }
-            if object.parents.len() == 1 {
-                other_child.get_or_insert_with(|| digest(object.bytes));
-            }
-            Ok(Verdict::Miss)
-        },
-        || Ok(()),
-    )?;
-    assert_ne!(
-        verdict,
-        Verdict::Found("Child".into()),
-        "{name}: stock child now matches"
-    );
-    assert_eq!(other_child, None, "{name}: different direct child");
-    let rules = hash(child, "Unpacked")?;
-    let check = |options: &str, want: &str| {
-        check_case(
-            Path::new("/usr/sbin/clamd"),
-            true,
-            bytes,
-            &rules,
-            "",
-            options,
-            want,
-        )?;
-        // Only the two size alerts agree, with one exception in the recorded run.
-        let expected = match want {
-            "Heuristics.Limits.Exceeded.MaxFileSize" | "Heuristics.Limits.Exceeded.MaxScanSize"
-                if name != "ISCC-nrv2e.exe" =>
-            {
-                want
-            }
-            _ => "Miss",
-        };
-        check_case(
-            Path::new(env!("CARGO_BIN_EXE_barnacle")),
-            false,
-            bytes,
-            &rules,
-            "",
-            options,
-            expected,
-        )
-    };
-    check("", "Unpacked")?;
-    check("ScanPE no", "Miss")?;
-    check_limits(bytes.len(), buffer, check)
 }

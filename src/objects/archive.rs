@@ -19,6 +19,7 @@ mod szdd;
 pub(super) mod workspace;
 mod xar;
 mod zip;
+pub(super) use arj::oversized_header as oversized_arj_header;
 pub(super) use zip::directory as zip_directory;
 pub(super) use zip::extract as zip_extract;
 pub(super) use zip::single as zip_single;
