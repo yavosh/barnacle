@@ -746,45 +746,70 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
 }
 
 // The catalog and security dictionary are the only passive objects.
-// Stock dumps the spaced carrier without visiting packed members or text.
+// A compact directory resolves page references before the first stream dump.
+// Spaced carriers have no packed member or page text visits.
 fn encrypted_packed(objects: &[ReceiptStep], terminal: StageOutcome) -> bool {
     let [
         Call(PdfPhysicalObject, Unrecognized),
         Call(PdfPhysicalObject, Unrecognized),
-        Call(PdfPackedDirectory, Unrecognized),
-        rest @ ..,
+        Call(PdfPackedDirectory, mode @ (Returned | Unrecognized)),
+        remaining @ ..,
     ] = objects
     else {
         return false;
     };
-    let returned = match (terminal, rest) {
-        (Returned, [streams @ .., Call(PdfPackedMembers, Unrecognized)]) => streams,
-        (
-            Stopped,
-            [
-                streams @ ..,
-                Child(_),
-                Call(PdfStream, Stopped),
-                Call(PdfPhysicalObject, Stopped),
-            ],
-        ) => streams,
-        _ => return false,
+    let stopped = |tail: &[ReceiptStep]| {
+        terminal == Stopped && matches!(tail, [Call(PdfPhysicalObject, Stopped)])
     };
-    let (visits, remainder) = returned.as_chunks::<4>();
-    // A return must visit at least the carrier and cross-reference stream.
-    remainder.is_empty()
-        && (terminal == Stopped || visits.len() >= 2)
-        && visits.iter().all(|visit| {
-            matches!(
-                visit,
-                [
-                    Child(_),
-                    Call(PdfStream, Returned),
-                    Call(PdfHookPostDump, Returned),
-                    Call(PdfPhysicalObject, Returned)
-                ]
-            )
-        })
+    let mut rest = remaining;
+    let mut first = true;
+    loop {
+        let mut text = false;
+        if *mode == Returned {
+            let [
+                Call(PdfPackedContents, decision @ (Returned | Unrecognized)),
+                next @ ..,
+            ] = rest
+            else {
+                return false;
+            };
+            text = *decision == Returned;
+            if first && text {
+                return false;
+            }
+            rest = next;
+        }
+        let [Child(_), Call(PdfStream, outcome), next @ ..] = rest else {
+            return false;
+        };
+        if *outcome == Stopped {
+            return stopped(next);
+        }
+        let [Call(PdfHookPostDump, Returned), next @ ..] = next else {
+            return false;
+        };
+        if *outcome != Returned {
+            return false;
+        }
+        rest = if text {
+            match next {
+                [Child(_), Call(PdfText, Stopped), tail @ ..] => return stopped(tail),
+                [Child(_), Call(PdfText, Returned), tail @ ..] => tail,
+                _ => return false,
+            }
+        } else {
+            next
+        };
+        let [Call(PdfPhysicalObject, Returned), next @ ..] = rest else {
+            return false;
+        };
+        if let [Call(PdfPackedMembers, members)] = next {
+            // The final physical stream is the cross-reference table.
+            return terminal == Returned && !first && !text && members == mode;
+        }
+        first = false;
+        rest = next;
+    }
 }
 
 #[cfg(test)]

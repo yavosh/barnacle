@@ -1,14 +1,22 @@
-//! One spaced qpdf AES carrier. Stock dumps it as a physical stream. Only
-//! contiguous /Type/ObjStm would append its members or resolve packed Contents.
+//! One qpdf AES carrier. Only contiguous /Type/ObjStm appends members and
+//! resolves packed Contents before the carrier dump.
 use super::{
     Carrier, Entry, MAX_BYTES, Stream, decoded, entries, number, object_header, packed_directory,
     xref_header, xref_stream,
 };
 use crate::objects::pdf::{
-    ChildSink, Filter, Output, Pdf, filters::Retain, precedence, security, xref,
+    ChildSink, Filter, Id, ObjectBytes, Output, Pdf, filters::Retain, precedence, security, xref,
 };
 use memchr::memmem;
-use std::io;
+use std::{collections::HashSet, io};
+
+pub(in crate::objects::pdf) enum Layout {
+    Spaced,
+    Compact {
+        bytes: ObjectBytes<'static>,
+        contents: HashSet<Id>,
+    },
+}
 
 // The physical catalog may name packed filespecs and a packed page tree.
 // No actions, direct stream references, or other metadata are admitted.
@@ -91,7 +99,7 @@ fn physical(
             || obj.filters != [Filter::Flate]
             || obj.unsupported
             || obj.extra_stream_lf
-            || obj.directory.is_some()
+            || !obj.object_stream && obj.directory.is_some()
             || obj.xref != (id == rows.len() - 1)
             || obj.object_stream != carrier.is_none()
         {
@@ -118,7 +126,12 @@ fn physical(
         }
         if obj.object_stream {
             let header = object_header(stream.header)?;
-            if header.compact || header.length != length {
+            if header.length != length
+                || header.compact != obj.directory.is_some()
+                || obj
+                    .directory
+                    .is_some_and(|d| !d.matches(header.first, header.count))
+            {
                 return None;
             }
             carrier = Some(header);
@@ -136,9 +149,9 @@ pub(in crate::objects::pdf) fn verify(
     data: &[u8],
     pdf: &Pdf<'_>,
     sink: &mut dyn ChildSink,
-) -> io::Result<bool> {
+) -> io::Result<Option<Layout>> {
     let Some(handler) = &pdf.security else {
-        return Ok(false);
+        return Ok(None);
     };
     if data.len() > MAX_BYTES
         || data.len() < 15
@@ -156,17 +169,17 @@ pub(in crate::objects::pdf) fn verify(
         || memmem::find_iter(data, b"/ID").count() != 1
         || memmem::find_iter(data, b"%%EOF").count() != 1
     {
-        return Ok(false);
+        return Ok(None);
     }
     let Some((trailer, offset, id, xref)) = xref_stream(data) else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some((length, info, root, size)) = xref_header(xref.header, Some(handler.dictionary_id))
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some((range, end)) = xref.encoded(data, length, true) else {
-        return Ok(false);
+        return Ok(None);
     };
     // pdf_parse_trailer reads the ID and Encrypt reference from the last 2048 bytes.
     if id != size - 1
@@ -174,35 +187,47 @@ pub(in crate::objects::pdf) fn verify(
         || offset < data.len().saturating_sub(xref::TRAILER_LOOKBACK)
         || root == handler.dictionary_id.0
     {
-        return Ok(false);
+        return Ok(None);
     }
     let mut budget = sink.remaining().min(MAX_BYTES as u64) as usize;
     let Some(bytes) = decoded(&data[range], true, &mut budget, &mut || sink.check())? else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(rows) = entries(&bytes, size) else {
-        return Ok(false);
+        return Ok(None);
     };
     if rows[id] != Entry::Physical(offset)
         || !matches!(rows[info], Entry::Packed(_, _))
         || !matches!(rows[root], Entry::Physical(_))
         || !matches!(rows.get(handler.dictionary_id.0), Some(Entry::Physical(_)))
     {
-        return Ok(false);
+        return Ok(None);
     }
     sink.check()?;
     let Some(carrier) = physical(data, pdf, &rows, root, trailer) else {
-        return Ok(false);
+        return Ok(None);
     };
     sink.check()?;
     let first = &pdf.objects[0];
     let Some(cipher) = first.stream_bytes() else {
-        return Ok(false);
+        return Ok(None);
     };
     let (Output::Decoded(file), true) =
         handler.decode(first, None, cipher, Retain::Directory, sink)?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    file.with_bytes(|data| Ok(packed_directory(data, &carrier, first.id.0, &rows, true).is_some()))
+    let bytes = file.into_bytes()?;
+    let Some(contents) = packed_directory(bytes.as_ref(), &carrier, first.id.0, &rows, true) else {
+        return Ok(None);
+    };
+    if !carrier.compact {
+        return Ok(Some(Layout::Spaced));
+    }
+    // Each distinct page target must be an upcoming physical data stream.
+    let resolved = pdf.objects[1..]
+        .iter()
+        .filter(|obj| !obj.xref && !obj.embedded && !obj.metadata && contents.contains(&obj.id))
+        .count();
+    Ok((resolved == contents.len()).then_some(Layout::Compact { bytes, contents }))
 }

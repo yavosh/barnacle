@@ -585,6 +585,7 @@ fn signed_packed_aes_winners() -> io::Result<()> {
     use packed_aes::{CARRIER, PAGE, R6, predictor_rows};
     let later = later_daily_from_env()?;
     let rows = predictor_rows()?;
+    let compact = packed_aes::compact(R6);
     let views = [
         (CARRIER, "Carrier"),
         (pdf_streams::ATTACHMENT, "Note"),
@@ -592,7 +593,7 @@ fn signed_packed_aes_winners() -> io::Result<()> {
         (&rows, "Predictors"),
     ];
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
-        // Remove one winning rule at a time. This layout has no separate page text visit.
+        // Only the compact carrier resolves page text before the predictor rows.
         for first in 0..=views.len() {
             let mut f = verified_fixture_with_daily(daily)?;
             f.config.disable_cache = true;
@@ -603,13 +604,79 @@ fn signed_packed_aes_winners() -> io::Result<()> {
             let expected = views
                 .get(first)
                 .map(|(_, name)| format!("{name}.UNOFFICIAL"));
+            let compact_winner = if first < 3 {
+                expected.as_deref()
+            } else {
+                Some("Text.UNOFFICIAL")
+            };
             f.write("ordering.hdb", rules);
             compare_verified_controls(
                 &f,
                 version,
                 "DisableCache yes\n",
-                &[(R6, expected.as_deref())],
+                &[(R6, expected.as_deref()), (&compact, compact_winner)],
             )?;
+        }
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        f.write("ordering.hdb", rule(&rows, "Predictors"));
+        compare_verified_controls(
+            &f,
+            version,
+            "DisableCache yes\n",
+            &[(&compact, Some("Predictors.UNOFFICIAL"))],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires both verified daily generations"]
+fn signed_compact_aes_receipt_policy() -> io::Result<()> {
+    use objects::{Stage::*, StageOutcome::*, StageScope::Object};
+    let later = later_daily_from_env()?;
+    let compact = packed_aes::compact(packed_aes::R6);
+    let rows = rule(&packed_aes::predictor_rows()?, "Predictors");
+    let text = rule(b"quarterly report", "Text") + &rows;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut base = verified_fixture_with_daily(daily)?;
+        base.config.disable_cache = true;
+        base.config.stream_max_length = 25 << 20;
+        let signed = Generation::load(&base.config)?;
+        assert_eq!(signed.version(), version);
+        for (rules, winner, outcome) in [
+            (&text, "Text.UNOFFICIAL", Stopped),
+            (&rows, "Predictors.UNOFFICIAL", Returned),
+        ] {
+            let mut local = verified_fixture_with_daily(daily)?;
+            local.config.disable_cache = true;
+            local.config.stream_max_length = 25 << 20;
+            local.write("ordering.hdb", rules);
+            let overlay = Generation::load(&local.config)?;
+            assert_eq!(overlay.version(), version);
+            let mut observed = false;
+            let reply = overlay.scan_checked_observed(
+                compact.as_slice(),
+                || Ok(()),
+                |result| {
+                    observed = true;
+                    assert_eq!(result.verdict, Verdict::Found(winner.into()));
+                    let count = |stage, outcome| {
+                        result
+                            .stage_evidence
+                            .count(Object("CL_TYPE_PDF"), stage, outcome)
+                    };
+                    assert_eq!(count(PdfPackedContents, Returned), 1);
+                    assert_eq!(count(PdfText, outcome), 1);
+                    assert_eq!(count(PdfPrecedence, Stopped), 1);
+                    assert!(
+                        precedence::permits_finding(&signed, result),
+                        "{version} {winner}"
+                    );
+                },
+            )?;
+            assert!(observed);
+            assert!(matches!(reply, ScanResult::Incomplete));
         }
     }
     Ok(())
@@ -990,6 +1057,7 @@ fn signed_document_siblings() -> io::Result<()> {
             Some(1),
         ));
     }
+    let open = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdf/open");
     for (name, expected) in [
         ("r4.pdf", Some(1)),
         ("r5.pdf", Some(1)),
@@ -998,16 +1066,24 @@ fn signed_document_siblings() -> io::Result<()> {
         ("stored.pdf", Some(1)),
         ("restricted.pdf", Some(1)),
         ("locked.pdf", None),
-        ("r4-packed.pdf", Some(1)),
-        ("r5-packed.pdf", Some(1)),
-        ("r6-packed.pdf", Some(1)),
-        ("r6-restricted-packed.pdf", Some(1)),
-        ("r6-two-packed.pdf", Some(1)),
     ] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/pdf/open")
-            .join(name);
-        cases.push((name, "CL_TYPE_PDF", fs::read(path)?, expected));
+        cases.push((name, "CL_TYPE_PDF", fs::read(open.join(name))?, expected));
+    }
+    for (name, compact_name) in [
+        ("r4-packed.pdf", "r4-compact.pdf"),
+        ("r5-packed.pdf", "r5-compact.pdf"),
+        ("r6-packed.pdf", "r6-compact.pdf"),
+        ("r6-restricted-packed.pdf", "restricted-compact.pdf"),
+        ("r6-two-packed.pdf", "two-compact.pdf"),
+    ] {
+        let file = fs::read(open.join(name))?;
+        cases.push((
+            compact_name,
+            "CL_TYPE_PDF",
+            packed_aes::compact(&file),
+            Some(1),
+        ));
+        cases.push((name, "CL_TYPE_PDF", file, Some(1)));
     }
     cases.push(("packed.pdf", "CL_TYPE_PDF", PACKED.to_vec(), Some(1)));
     let compact = compact_pdf();

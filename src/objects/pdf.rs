@@ -930,13 +930,15 @@ pub(super) fn extract(
         sink.record_native_stage(Stage::PdfCrossReference, StageOutcome::Incomplete);
         return Ok(Handling::Incomplete);
     };
+    let mut encrypted_layout = None;
     let cross_reference_verified = start == 0
         && pdf.qualified_physical_ids
         && pdf.undumped_objects.is_some()
         && if pdf.packed_carriers == 0 {
             xref::verify_classic(data, &pdf.object_ids, None, sink)?
         } else if pdf.security.is_some() {
-            let verified = hooks::verify_encrypted(data, &pdf, sink)?;
+            encrypted_layout = hooks::verify_encrypted(data, &pdf, sink)?;
+            let verified = encrypted_layout.is_some();
             sink.record_native_stage(
                 Stage::PdfEncryptedDirectory,
                 if verified {
@@ -1004,6 +1006,10 @@ pub(super) fn extract(
         && pdf.packed_carriers == 1
         && pdf.security.is_some()
         && hooks.as_ref().is_none_or(Hooks::continued);
+    let compact_encrypted = matches!(
+        encrypted_layout,
+        Some(hooks::EncryptedLayout::Compact { .. })
+    );
     let (passive, exact_startxref) = if encrypted_packed {
         (pdf.undumped_objects, true)
     } else if ordinary_packed {
@@ -1121,8 +1127,9 @@ pub(super) fn extract(
                 length
             };
             let mut decoded: Option<Snapshot> = None;
+            let mut complete_carrier = false;
             if let Some((handler, stream)) = encrypted {
-                if encrypted_packed && obj.object_stream {
+                if encrypted_packed && obj.object_stream && obj.directory.is_none() {
                     // The spaced carrier is dumped without parsing packed members.
                     sink.record_native_stage(Stage::PdfPackedDirectory, StageOutcome::Unrecognized);
                     uninspected_carriers -= 1;
@@ -1172,10 +1179,10 @@ pub(super) fn extract(
                         return Ok(incomplete_physical_object(sink));
                     }
                     // The decoded carrier continues through the unencrypted object-stream path.
-                    match handler
-                        .decode(&obj, name, stream.bytes, filters::Retain::Carrier, sink)?
-                        .0
-                    {
+                    let (output, complete) =
+                        handler.decode(&obj, name, stream.bytes, filters::Retain::Carrier, sink)?;
+                    complete_carrier = complete;
+                    match output {
                         Output::Decoded(file) => decoded = Some(file),
                         Output::StageLimit(0, required) => {
                             sink.skip_declared_size(required);
@@ -1215,6 +1222,9 @@ pub(super) fn extract(
                                     && sink.child_limit().is_none()
                                     && b.len() as u64 <= sink.remaining()
                                     && precedence::bounded(b, content);
+                                if compact_encrypted && verified_stream {
+                                    record_packed_contents(content, sink);
+                                }
                                 let (outcome, text) =
                                     visit_stream_stages(b, content, hooks.as_ref(), sink)?;
                                 text_complete &= !content || text == Some(Handling::Complete);
@@ -1389,7 +1399,12 @@ pub(super) fn extract(
                     hooks.as_mut(),
                     sink,
                 )?;
-                verified &= !ordinary_packed || inspection.passive;
+                verified &= !(ordinary_packed || encrypted_packed) || inspection.passive;
+                if let Some(hooks::EncryptedLayout::Compact { bytes, contents }) = &encrypted_layout
+                {
+                    verified &=
+                        complete_carrier && bytes.as_ref() == data && contents == &pdf.contents;
+                }
                 uninspected_carriers -= 1;
                 (
                     inspection.retain,
@@ -1409,11 +1424,18 @@ pub(super) fn extract(
                 && !skipped
                 && sink.child_limit().is_none()
                 && data.len() as u64 <= sink.remaining()
-                && precedence::complete(encoded, data, flate, content);
+                && if compact_encrypted && obj.object_stream {
+                    precedence::bounded(data, content)
+                } else {
+                    precedence::complete(encoded, data, flate, content)
+                };
             let outcome = if skipped {
                 sink.record_native_stage(Stage::PdfStream, StageOutcome::Incomplete);
                 Handling::Incomplete
             } else {
+                if compact_encrypted && verified_stream {
+                    record_packed_contents(content, sink);
+                }
                 let (outcome, text) = visit_stream_stages(data, content, hooks.as_ref(), sink)?;
                 text_complete &= !content || text == Some(Handling::Complete);
                 outcome
@@ -1505,6 +1527,17 @@ pub(super) fn extract(
         sink.record_native_stage(Stage::PdfPrecedence, StageOutcome::Returned);
     }
     Ok(Handling::Complete)
+}
+
+fn record_packed_contents(content: bool, sink: &mut dyn ChildSink) {
+    sink.record_native_stage(
+        Stage::PdfPackedContents,
+        if content {
+            StageOutcome::Returned
+        } else {
+            StageOutcome::Unrecognized
+        },
+    );
 }
 
 fn incomplete_physical_object(sink: &mut dyn ChildSink) -> Handling {

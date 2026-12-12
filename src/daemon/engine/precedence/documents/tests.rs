@@ -495,6 +495,85 @@ fn encrypted_packed_documents_require_the_security_and_directory_decisions() {
 }
 
 #[test]
+fn compact_aes_requires_the_text_decision_before_each_dump() {
+    let mut calls = vec![
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(PdfHookPre, Returned),
+        Call(PdfSecurity, Returned),
+        Call(PdfInventory, Returned),
+        Call(PdfEncryptedDirectory, Returned),
+        Call(PdfCrossReference, Returned),
+        Call(PdfHookParsed, Returned),
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPackedDirectory, Returned),
+    ];
+    let check_stop = |prefix: &[ReceiptStep], stage| {
+        let mut stop = prefix.to_vec();
+        stop.extend([
+            Call(stage, Stopped),
+            Call(PdfPhysicalObject, Stopped),
+            Call(PdfPrecedence, Stopped),
+            Call(AfterRawDispatch, Stopped),
+        ]);
+        requires_each_step(&stop, |steps| pdf(steps, Stopped));
+        stop
+    };
+    calls.extend([Call(PdfPackedContents, Unrecognized), Child(0)]);
+    let mut carrier = check_stop(&calls, PdfStream);
+    carrier[14] = Call(PdfPackedContents, Returned);
+    assert!(!pdf(&carrier, Stopped));
+    calls.extend([
+        Call(PdfStream, Returned),
+        Call(PdfHookPostDump, Returned),
+        Call(PdfPhysicalObject, Returned),
+        Call(PdfPackedContents, Returned),
+        Child(1),
+    ]);
+    check_stop(&calls, PdfStream);
+    calls.extend([
+        Call(PdfStream, Returned),
+        Call(PdfHookPostDump, Returned),
+        Child(2),
+    ]);
+    check_stop(&calls, PdfText);
+    calls.extend([
+        Call(PdfText, Returned),
+        Call(PdfPhysicalObject, Returned),
+        Call(PdfPackedContents, Unrecognized),
+        Child(3),
+    ]);
+    let mut xref = check_stop(&calls, PdfStream);
+    xref.drain(23..25);
+    assert!(!pdf(&xref, Stopped));
+    calls.extend([
+        Call(PdfStream, Returned),
+        Call(PdfHookPostDump, Returned),
+        Call(PdfPhysicalObject, Returned),
+        Call(PdfPackedMembers, Returned),
+        Call(PdfHookEnd, Returned),
+        Call(PdfPrecedence, Returned),
+        Call(AfterRawDispatch, Returned),
+    ]);
+    requires_each_step(&calls, |steps| pdf(steps, Returned));
+    for (index, stage) in [
+        (13, PdfPackedDirectory),
+        (19, PdfPackedContents),
+        (31, PdfPackedMembers),
+    ] {
+        let mut wrong = calls.clone();
+        wrong[index] = Call(stage, Unrecognized);
+        assert!(!pdf(&wrong, Returned));
+    }
+    calls.swap(23, 27);
+    assert!(!pdf(&calls, Returned));
+}
+
+#[test]
 fn multi_stream_temporary_returns_require_the_directory_walk() {
     let mut calls = [
         Call(OleInventory, Returned),

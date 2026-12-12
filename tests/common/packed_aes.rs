@@ -9,6 +9,15 @@ pub const CARRIER: &[u8] = b"3 0 4 32 5 88 6 132\n\
         << /Count 1 /Kids [ 6 0 R ] /Type /Pages >>\n\
         << /Contents 8 0 R /MediaBox [ 0 0 100 100 ] /Parent 5 0 R /Resources << >> /Type /Page >>\n";
 
+// Keep the encrypted bytes and cross-reference offsets intact.
+pub fn compact(file: &[u8]) -> Vec<u8> {
+    let mut compact = file.to_vec();
+    let spelling = b"/Type /ObjStm";
+    let at = memchr::memmem::find(file, spelling).unwrap();
+    compact[at..at + spelling.len()].copy_from_slice(b"/Type/ObjStm ");
+    compact
+}
+
 pub fn physical_stream<'a>(bytes: &'a [u8], object: &[u8]) -> &'a [u8] {
     let start = memchr::memmem::find(bytes, object).unwrap();
     let start = start + memchr::memmem::find(&bytes[start..], b"stream\n").unwrap() + 7;
@@ -17,7 +26,11 @@ pub fn physical_stream<'a>(bytes: &'a [u8], object: &[u8]) -> &'a [u8] {
 }
 
 pub fn predictor_rows() -> io::Result<Vec<u8>> {
-    let xref = physical_stream(R6, b"\n10 0 obj\n");
+    predictor_rows_for(R6)
+}
+
+pub fn predictor_rows_for(file: &[u8]) -> io::Result<Vec<u8>> {
+    let xref = physical_stream(file, b"\n10 0 obj\n");
     let stored_xref = xref.strip_suffix(b"\n").unwrap();
     let mut predictor_rows = Vec::new();
     flate2::read::ZlibDecoder::new(stored_xref).read_to_end(&mut predictor_rows)?;

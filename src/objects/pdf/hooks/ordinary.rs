@@ -1,7 +1,12 @@
 //! Bounded proof of ordinary packed PDF stream layouts.
 use super::{Id, Tokens};
 use flate2::{Decompress, FlushDecompress, Status};
-use std::{borrow::Cow, collections::HashMap, io, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    io,
+    ops::Range,
+};
 
 pub(super) mod encrypted;
 mod raw;
@@ -306,7 +311,7 @@ fn packed_directory(
     stream: usize,
     entries: &[Entry],
     encrypted: bool,
-) -> Option<()> {
+) -> Option<HashSet<Id>> {
     let [directory @ .., b'\n' | b' '] = bytes.get(..carrier.first)? else {
         return None;
     };
@@ -335,6 +340,7 @@ fn packed_directory(
         return None;
     }
     offsets.push(body.len());
+    let mut targets = HashSet::new();
     // This ordinary profile packs dictionaries, not streams.
     for ends in offsets.windows(2) {
         let dictionary = body[ends[0]..ends[1]].trim_ascii();
@@ -342,22 +348,35 @@ fn packed_directory(
             return None;
         }
         if carrier.compact || encrypted {
-            passive_member(dictionary, stream, entries, encrypted)?;
+            passive_member(
+                dictionary,
+                stream,
+                entries,
+                encrypted,
+                (encrypted && carrier.compact).then_some(&mut targets),
+            )?;
         }
     }
-    Some(())
+    Some(targets)
 }
 
 // pdf_find_and_parse_objs_in_objstm appends compact members in directory
 // order. Permit only non-dumps and direct references to physical page streams.
-fn passive_member(data: &[u8], carrier: usize, entries: &[Entry], encrypted: bool) -> Option<()> {
+fn passive_member(
+    data: &[u8],
+    carrier: usize,
+    entries: &[Entry],
+    encrypted: bool,
+    targets: Option<&mut HashSet<Id>>,
+) -> Option<()> {
     if memchr::memchr3(b'%', b'#', 0, data).is_some() {
         return None;
     }
     let mut input = Tokens { data, pos: 0 };
     let mut closing: Vec<&[u8]> = Vec::new();
     let mut prior = [None, None];
-    let mut contents = false;
+    let mut contents = None;
+    let mut kind = None;
     while let Some(token) = input.next() {
         match token {
             b"<<" => closing.push(b">>"),
@@ -375,7 +394,12 @@ fn passive_member(data: &[u8], carrier: usize, entries: &[Entry], encrypted: boo
                     return None;
                 }
             }
-            b"/Contents" if !contents && closing.len() == 1 => {
+            b"/Type" if targets.is_some() && closing.len() == 1 => {
+                if kind.replace(input.clone().next()?).is_some() {
+                    return None;
+                }
+            }
+            b"/Contents" if contents.is_none() && closing.len() == 1 => {
                 let (id, generation) = input.reference()?;
                 if generation != 0
                     || id == carrier
@@ -385,15 +409,21 @@ fn passive_member(data: &[u8], carrier: usize, entries: &[Entry], encrypted: boo
                 {
                     return None;
                 }
-                contents = true;
+                contents = Some((id, generation));
             }
             b"/EmbeddedFile" | b"stream" | b"endstream" | b"endobj" => return None,
-            // A Unicode filename in a spaced carrier is data, never a new dump.
+            // A Unicode filename is data, never a new dump.
             b"/UF" if encrypted => (),
             _ if super::passive_token(token) => (),
             _ => return None,
         }
         prior = [prior[1], decimal(token)];
+    }
+    if let (Some(targets), Some(id)) = (targets, contents) {
+        if kind != Some(b"/Page") {
+            return None;
+        }
+        targets.insert(id);
     }
     closing.is_empty().then_some(())
 }
@@ -543,7 +573,7 @@ mod tests {
             Entry::Physical(260),
             Entry::Physical(340),
         ];
-        let accepted = |body: &[u8]| passive_member(body, 1, &entries, false).is_some();
+        let accepted = |body: &[u8]| passive_member(body, 1, &entries, false, None).is_some();
         assert!(accepted(b"<< /Type /Page /Contents 3 0 R >>"));
         assert!(accepted(b"<< /Title (Monthly report) >>"));
         assert!(!accepted(b"<< /Contents [] >>"));
@@ -553,6 +583,17 @@ mod tests {
         assert!(!accepted(b"<< /Contents 4 0 R >>"));
         assert!(!accepted(b"<< /Parent 5 0 R >>"));
         assert!(!accepted(b"<< /Type /EmbeddedFile >>"));
+
+        let mut targets = HashSet::new();
+        let mut page =
+            |body: &[u8]| passive_member(body, 1, &entries, true, Some(&mut targets)).is_some();
+        assert!(!page(b"<< /Contents 3 0 R >>"));
+        assert!(!page(b"<< /Type /Filespec /Contents 3 0 R >>"));
+        assert!(!page(b"<< /Type /Page /Type /Page /Contents 3 0 R >>"));
+        assert!(!page(b"<< /Type /Page /Contents 3 0 R /Contents 3 0 R >>"));
+        assert!(page(b"<< /Contents 3 0 R /Type /Page >>"));
+        assert!(page(b"<< /Type /Page /Contents 3 0 R >>"));
+        assert_eq!(targets, HashSet::from([(3, 0)]));
     }
 
     #[test]

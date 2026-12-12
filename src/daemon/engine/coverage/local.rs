@@ -98,6 +98,7 @@ fn disposition(stage: ReceiptStage) -> StageDisposition {
         | PdfCrossReference
         | PdfEncryptedDirectory
         | PdfPackedDirectory
+        | PdfPackedContents
         | PdfPackedMembers
         | PdfPhysicalObject
         | PdfSecurity

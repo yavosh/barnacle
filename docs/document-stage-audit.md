@@ -97,15 +97,23 @@ These checks establish scan order for the physical bytes. They do not establish 
 A successful return also requires the encrypted document's end hook.
 An unsupported hook query fails the scan. Locked documents remain unqualified.
 
-The [encrypted directory check](../src/objects/pdf/hooks/ordinary/encrypted.rs) covers a single spaced qpdf object stream with AES and Flate.
+The [encrypted directory check](../src/objects/pdf/hooks/ordinary/encrypted.rs) covers one qpdf object stream with AES and Flate.
 It verifies the physical catalog and security dictionary, every stream boundary, and each cross-reference row.
 The decoded directory must agree with the carrier ID and every packed index.
 The proof reads at most 64 KiB of directory output within the remaining scan budget.
 Stock visits the decoded carrier, attachments, page operators and predictor rows in physical order.
-This layout has no separate packed member or page text visit.
-The [paired comparisons](../src/daemon/engine/tests/document_precedence.rs) remove the first matching rule after each comparison.
-The [local checks](../tests/object_pdf_security.rs) require every preceding post-dump hook and the end hook on return.
-Encrypted compact carriers, stored packed streams and deferred member dumps remain unqualified.
+A spaced carrier has no separate packed member or page text visit.
+
+For a compact carrier, [stock parses the packed members](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3498-L3555) before the carrier's post-dump hook.
+Barnacle checks that both decodes produce identical bytes and that both directory readers resolve the same page targets.
+Every member must be passive. Each direct page reference must resolve to a later physical data stream.
+The [gate](../src/daemon/engine/precedence/documents.rs) requires the text decision before each physical visit.
+A page stream must return through its post-dump hook before its text can win.
+A later finding requires that text visit to return.
+A full return also requires the packed member pass and the end hook.
+The [local checks](../tests/object_pdf_security.rs) cover stops at each visit, full returns, incorrect rows and scan limits.
+The [paired comparisons](../src/daemon/engine/tests/document_precedence.rs) check which rule wins as earlier matches are removed.
+Stored encrypted carriers, multiple encrypted carriers and deferred member dumps remain unqualified.
 
 The [packed PDF verifier](../src/objects/pdf/hooks/ordinary.rs) checks the first carrier, every physical stream and the complete cross-reference stream.
 The [unfiltered cross-reference layout](../src/objects/pdf/hooks/ordinary/raw.rs) requires direct lengths and seven-byte rows with widths `[1 4 2]`.
@@ -210,10 +218,12 @@ The [local checks](../tests/coverage_gate_ole_payloads.rs) cover Word and Packag
 The [stock encryption check](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L2567-L2575) runs independently of the stream names.
 Possible encrypted on-the-fly handling excludes both a stream stop and a completed return.
 
-Run the paired test with both verified feeds and the pinned daemon.
+Run the paired tests with both verified feeds and the pinned daemon.
 
 ```sh
 cargo test --release --locked --bin barnacle signed_document_siblings -- --ignored --nocapture
+cargo test --release --locked --bin barnacle signed_packed_aes_winners -- --ignored --nocapture
+cargo test --release --locked --bin barnacle signed_compact_aes_receipt_policy -- --ignored --nocapture
 ```
 
 ## Qualification inputs
@@ -409,6 +419,7 @@ The ledger also observes these native document calls.
 | `PdfStream` | The recovered stream enters child scanning, produces a stop, is too short to scan, or is denied admission. |
 | `PdfEncryptedDirectory` | The AES layout check records `Returned` when the physical objects, decoded carrier and cross-reference rows agree. A failed check records `Incomplete`. |
 | `PdfPackedDirectory` | An inspected carrier needs the declared member count, nonempty bodies, and a consumed numeric index. Its IDs must be distinct from all discovered physical objects and previously inspected packed members. A verified spaced carrier records `Unrecognized`. Other uninspected carriers record `Incomplete` on normal return. |
+| `PdfPackedContents` | Before each verified compact AES stream, `Returned` requires page text after the dump. `Unrecognized` excludes a text visit. |
 | `PdfPackedMembers` | The deferred member pass records its outcome or the verified exclusion for a spaced carrier. A denied member or page-text view records `Incomplete`, even if the pass can continue. |
 | `PdfPhysicalObject` | Each accounted physical object records its dump or exclusion outcome on the enclosing PDF. A denied selected view, unresolved exclusion, or inventory discrepancy records `Incomplete`. |
 | `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |

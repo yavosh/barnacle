@@ -25,6 +25,10 @@ struct Opening {
 }
 
 impl Directory {
+    pub(super) fn matches(self, first: usize, members: usize) -> bool {
+        self.first == first && self.members == members
+    }
+
     pub(super) fn read(dictionary: &[u8]) -> Option<Self> {
         // The pinned reader requires this contiguous spelling when interpreting the directory.
         if !dictionary.windows(12).any(|s| s == b"/Type/ObjStm") {

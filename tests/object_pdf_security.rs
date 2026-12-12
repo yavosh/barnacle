@@ -244,6 +244,12 @@ fn packed_aes_stops_follow_the_physical_maps() -> io::Result<()> {
         }
         assert_eq!(count(Stage::PdfPhysicalObject, Unrecognized), 2);
         assert_eq!(count(Stage::PdfPackedDirectory, Unrecognized), 1);
+        assert!(
+            result
+                .stage_evidence
+                .entries()
+                .all(|entry| entry.stage != Stage::PdfPackedContents)
+        );
         assert_eq!(count(Stage::PdfStream, Returned), stop as u64);
         assert_eq!(count(Stage::PdfStream, Stopped), u64::from(!done));
         assert_eq!(count(Stage::PdfHookPostDump, Returned), stop as u64);
@@ -255,6 +261,164 @@ fn packed_aes_stops_follow_the_physical_maps() -> io::Result<()> {
         assert_eq!(count(Stage::PdfHookEnd, Returned), u64::from(done));
         assert_eq!(count(Stage::PdfPrecedence, Returned), u64::from(done));
         assert_eq!(count(Stage::PdfPrecedence, Stopped), u64::from(!done));
+    }
+    Ok(())
+}
+
+const PAGE_TEXT: &[u8] = b"quarterly report";
+
+fn assert_compact_order(result: &barnacle::objects::TraversalResult, stop: usize, hooks: bool) {
+    use barnacle::objects::{
+        ReceiptStage::*,
+        ReceiptStep::{Call, Child},
+        ReceiptTerminal,
+        StageOutcome::{Returned, Stopped, Unrecognized},
+    };
+    let (patterns, order) = result.stage_evidence.ordered_receipts().unwrap();
+    let mut steps = order
+        .last()
+        .unwrap()
+        .steps
+        .iter()
+        .copied()
+        .skip_while(|step| !matches!(step, Call(PdfHookPre | PdfSecurity, _)));
+    if hooks {
+        assert_eq!(steps.next(), Some(Call(PdfHookPre, Returned)));
+    }
+    for expected in [
+        Call(PdfSecurity, Returned),
+        Call(PdfInventory, Returned),
+        Call(PdfEncryptedDirectory, Returned),
+        Call(PdfCrossReference, Returned),
+    ] {
+        assert_eq!(steps.next(), Some(expected));
+    }
+    if hooks {
+        assert_eq!(steps.next(), Some(Call(PdfHookParsed, Returned)));
+    }
+    for _ in 0..2 {
+        assert_eq!(steps.next(), Some(Call(PdfPhysicalObject, Unrecognized)));
+    }
+    assert_eq!(steps.next(), Some(Call(PdfPackedDirectory, Returned)));
+    let maps = [PdfStream, PdfStream, PdfStream, PdfText, PdfStream];
+    for (index, stage) in maps.into_iter().enumerate() {
+        let page = index == 2;
+        if stage == PdfStream {
+            let contents = if page { Returned } else { Unrecognized };
+            assert_eq!(steps.next(), Some(Call(PdfPackedContents, contents)));
+        }
+        let Some(Child(id)) = steps.next() else {
+            panic!("missing child {index}")
+        };
+        let pattern = &patterns[order[id as usize].pattern_index as usize].pattern;
+        if index == stop {
+            assert_eq!(pattern.terminal, ReceiptTerminal::Stopped);
+            assert_eq!(steps.next(), Some(Call(stage, Stopped)));
+            assert_eq!(steps.next(), Some(Call(PdfPhysicalObject, Stopped)));
+            break;
+        }
+        assert_eq!(pattern.terminal, ReceiptTerminal::Returned);
+        assert_eq!(steps.next(), Some(Call(stage, Returned)));
+        if hooks && stage == PdfStream {
+            assert_eq!(steps.next(), Some(Call(PdfHookPostDump, Returned)));
+        }
+        // The page stays open through its text child.
+        if !page {
+            assert_eq!(steps.next(), Some(Call(PdfPhysicalObject, Returned)));
+        }
+    }
+    let outcome = if stop == maps.len() {
+        assert_eq!(steps.next(), Some(Call(PdfPackedMembers, Returned)));
+        if hooks {
+            assert_eq!(steps.next(), Some(Call(PdfHookEnd, Returned)));
+        }
+        Returned
+    } else {
+        Stopped
+    };
+    assert_eq!(steps.next(), Some(Call(PdfPrecedence, outcome)));
+    assert_eq!(steps.next(), Some(Call(AfterRawDispatch, outcome)));
+    assert_eq!(steps.next(), None);
+}
+
+#[test]
+fn compact_aes_stops_follow_the_page_text_and_physical_order() -> io::Result<()> {
+    use barnacle::objects::Verdict;
+    use packed_aes::{CARRIER, PAGE, R6};
+    for (file, hooks) in [
+        (
+            include_bytes!("fixtures/pdf/open/r4-packed.pdf").as_slice(),
+            true,
+        ),
+        (include_bytes!("fixtures/pdf/open/r5-packed.pdf"), true),
+        (R6, true),
+        (R6, false),
+    ] {
+        let file = packed_aes::compact(file);
+        let rows = packed_aes::predictor_rows_for(&file)?;
+        let maps = [CARRIER, NOTE, PAGE, PAGE_TEXT, &rows];
+        for stop in 0..=maps.len() {
+            let target = maps.get(stop).copied().unwrap_or(b"absent");
+            let prefix = &maps[..(stop + 1).min(maps.len())];
+            let bytes = prefix.iter().map(|map| map.len() as u64).sum();
+            let (result, visits) = aes_scan(&file, target, prefix.len() + 1, bytes, hooks)?;
+            assert_eq!(visits, prefix);
+            assert!(!result.handler_omission && !result.limit_reached);
+            assert_eq!(result.finished, stop == maps.len());
+            assert_eq!(
+                result.verdict,
+                if result.finished {
+                    Verdict::Miss
+                } else {
+                    Verdict::Found("AES.Control".into())
+                }
+            );
+            assert_compact_order(&result, stop, hooks);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn compact_aes_limits_withhold_text_and_later_stops() -> io::Result<()> {
+    use barnacle::objects::{
+        Limit, Stage,
+        StageOutcome::{Returned, Stopped},
+        StageScope, Verdict,
+    };
+    use packed_aes::{CARRIER, PAGE, R6};
+    let file = packed_aes::compact(R6);
+    let rows = packed_aes::predictor_rows()?;
+    let maps = [CARRIER, NOTE, PAGE, PAGE_TEXT, &rows];
+    for index in [0, 3, 4] {
+        let through = maps[..=index]
+            .iter()
+            .map(|map| map.len() as u64)
+            .sum::<u64>();
+        for (files, bytes, limit) in [
+            (index + 1, 65536, Limit::MaxFiles),
+            (6, through - 1, Limit::MaxScanSize),
+        ] {
+            let (result, visits) = aes_scan(&file, maps[index], files, bytes, true)?;
+            assert!(result.limit_reached);
+            assert_eq!(result.verdict, Verdict::Found(limit.signature()));
+            // A denied carrier dump still leaves the smaller, later maps eligible.
+            if index == 0 && limit == Limit::MaxScanSize {
+                assert_eq!(visits, maps[1..]);
+            } else {
+                assert_eq!(visits, maps[..index]);
+            }
+            for outcome in [Returned, Stopped] {
+                assert_eq!(
+                    result.stage_evidence.count(
+                        StageScope::Object("CL_TYPE_PDF"),
+                        Stage::PdfPrecedence,
+                        outcome
+                    ),
+                    0
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -293,20 +457,31 @@ fn packed_aes_rejects_mismatched_directory_and_physical_rows() -> io::Result<()>
         file.extend_from_slice(header);
         file.extend_from_slice(&encoded);
         file.extend_from_slice(&R6[start + stream.len()..]);
-        let maps = [CARRIER, NOTE, PAGE, rows.as_slice()];
-        for (target, expected, verdict) in [
-            (NOTE, &maps[..2], Verdict::Found("AES.Control".into())),
-            (b"absent", &maps[..], Verdict::Miss),
+        let compact = packed_aes::compact(&file);
+        for (input, maps) in [
+            (&file, &[CARRIER, NOTE, PAGE, rows.as_slice()][..]),
+            (&compact, &[CARRIER, NOTE, PAGE, PAGE_TEXT, rows.as_slice()]),
         ] {
-            let (result, visited) = aes_scan(&file, target, 8, 65536, true)?;
-            assert_eq!(visited, expected, "row {id}");
-            assert_eq!(result.verdict, verdict, "row {id}");
-            let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
-            assert_eq!(count(Stage::PdfSecurity, Returned), 1);
-            assert_eq!(count(Stage::PdfEncryptedDirectory, Incomplete), 1);
-            assert_eq!(count(Stage::PdfCrossReference, Incomplete), 1);
-            assert_eq!(count(Stage::PdfPrecedence, Stopped), 0);
-            assert_eq!(count(Stage::PdfPrecedence, Returned), 0);
+            for target in [NOTE, PAGE_TEXT, b"absent"] {
+                let stop = maps.iter().position(|&map| map == target);
+                let expected = stop.map_or(maps, |index| &maps[..=index]);
+                let verdict = stop.map_or(Verdict::Miss, |_| Verdict::Found("AES.Control".into()));
+                let (result, visited) = aes_scan(input, target, 8, 65536, true)?;
+                assert_eq!(visited, expected, "row {id}");
+                assert_eq!(result.verdict, verdict, "row {id}");
+                let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+                assert_eq!(count(Stage::PdfSecurity, Returned), 1);
+                assert_eq!(count(Stage::PdfEncryptedDirectory, Incomplete), 1);
+                assert_eq!(count(Stage::PdfCrossReference, Incomplete), 1);
+                assert!(
+                    result
+                        .stage_evidence
+                        .entries()
+                        .all(|entry| entry.stage != Stage::PdfPackedContents)
+                );
+                assert_eq!(count(Stage::PdfPrecedence, Stopped), 0);
+                assert_eq!(count(Stage::PdfPrecedence, Returned), 0);
+            }
         }
     }
     Ok(())
@@ -456,11 +631,7 @@ fn check_packed(
 
     let text = hash(b"quarterly report", "Text")?;
     check(R6, &text, "", "", "Miss")?;
-    // Keep the encrypted bytes and cross-reference offsets intact.
-    let mut compact = R6.to_vec();
-    let spelling = b"/Type /ObjStm";
-    let at = memchr::memmem::find(R6, spelling).unwrap();
-    compact[at..at + spelling.len()].copy_from_slice(b"/Type/ObjStm ");
+    let compact = packed_aes::compact(R6);
     check(&compact, &text, "", "", "Text")?;
     check(&compact, &(text + &page), "", "", "Page")?;
 
