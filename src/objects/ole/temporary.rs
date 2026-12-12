@@ -229,6 +229,7 @@ fn workbook(
     super::drawing::scan(
         super::Input::open(doc, directory, &directory.streams[id])?,
         sink,
+        None,
     )
 }
 

@@ -272,6 +272,7 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
         stream,
     ])?;
     let ordinary = include_bytes!("fixtures/pdf/open/ordinary.pdf");
+    let stored = include_bytes!("fixtures/pdf/open/stored.pdf");
     let page = flate_page(ORDINARY_PAGE_CONTENT)?;
     let mut stale = simple.clone();
     let row = stale.windows(10).position(|w| w == b"0000000015").unwrap();
@@ -338,12 +339,14 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
             false,
         ),
         (
-            "stored",
-            include_bytes!("fixtures/pdf/open/stored.pdf"),
+            "encrypted R6 restricted",
+            include_bytes!("fixtures/pdf/open/restricted.pdf"),
             false,
             0,
-            false,
+            true,
         ),
+        ("stored", stored, false, 0, true),
+        ("stored limited", stored, false, 2, false),
         ("stale row without hooks", &stale, false, 0, false),
         ("wrong generation", &wrong_generation, true, 0, false),
         ("outside header", &outside_header, true, 0, false),
@@ -406,8 +409,12 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
             );
             assert_eq!(
                 count(Stage::PdfText, StageOutcome::Returned),
-                u64::from(opened || file == ordinary || file == page)
+                u64::from(opened && file != stored || file == ordinary || file == page)
             );
+            if file == stored {
+                assert_eq!(count(Stage::PdfText, StageOutcome::Unrecognized), 1);
+                assert_eq!(count(Stage::PdfStream, StageOutcome::Returned), 2);
+            }
         }
     }
     Ok(())

@@ -290,10 +290,12 @@ The previous local hash controls produced 12 exact findings and two incomplete r
 The updated gate withholds all 14 document findings.
 
 The [internal comparisons](../src/daemon/engine/tests/document_precedence.rs) use daily 28187 CVD and 28197 CLD.
-The internal winner matched stock in all 78 paired cases across both generations.
-The cases cover 32 competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
+The internal winner matched stock in all 92 paired cases across both generations.
+The cases cover 44 competing document rules, 24 Office header and disabled-parser checks, and six exact-budget checks.
 The competitions include packed page text, encrypted attachments, Word streams and an inert project selector.
 Two workbooks reverse the order of the competing workbook and note streams.
+The stored AES controls check the attachment before the page. A separate rule set selects the page alone.
+The workbook controls check the report before the picture and the picture before the enclosing document.
 The header checks include generic ZIP rules alone and with competing whole-file hashes.
 The remaining 18 cases check XML attachments and both orders of ZIP siblings.
 
@@ -316,22 +318,22 @@ Stock selected EICAR in each note. Barnacle published the finding only when it v
 The observed order can vary by filesystem. The test checks the actual visits in each scan.
 Enabling the cache withheld all 16 findings on each feed.
 
-The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 36 documents before and after the standard EICAR control.
-It covers 18 PDFs, 10 compound documents and eight Office ZIP packages on each feed.
-Stock selected EICAR in all 144 cases. Barnacle published 132 matching findings and withheld 12.
+The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 39 documents before and after the standard EICAR control.
+It covers 19 PDFs, 12 compound documents and eight Office ZIP packages on each feed.
+Stock selected EICAR in all 156 cases. Barnacle published 146 matching findings and withheld 10.
 The original 48 cases now all publish the stock finding.
-Six earlier documents on each feed still prevent publication.
+The new returns cover a stored AES document, an openable restricted PDF and workbooks with one or two inline JPEGs.
+Five earlier documents on each feed still prevent publication.
 
 | Earlier input | Reason for withholding |
 | --- | --- |
 | Invalid PDF row | The row points outside its object's header and leading whitespace. |
-| Stored encrypted PDF | The scanner lacks a verified Flate stage for the stored stream. |
 | Locked PDF | The security handler cannot establish access. |
 | Encrypted packed PDF | The packed layout has no verified encrypted directory. |
 | Short Package | The attachment length exceeds the available bytes. |
 | Word document with a `dir` stream | Macro processing remains unresolved. Traversal stops before the later finding. |
 
-In the other five withheld cases per feed, the internal matcher selected EICAR.
+In the other four withheld cases per feed, the internal matcher selected EICAR.
 Reversing the order published the finding before the unqualified document was visited.
 The [stage audit](document-stage-audit.md#earlier-document-siblings) lists the evidence for each completed document.
 These checks apply to finding precedence only. Signed misses remain incomplete.

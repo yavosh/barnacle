@@ -1,6 +1,9 @@
 //! Compare qpdf standard-security attachments with pinned Debian clamd.
 #[path = "../examples/compat_oracle/daemon.rs"]
 mod client;
+#[allow(dead_code)]
+#[path = "bytecode_reference/scalar.rs"]
+mod scalar;
 use client::{Daemon, stream_frame, unix_request};
 use std::{
     fs,
@@ -59,6 +62,147 @@ fn physical_stream<'a>(bytes: &'a [u8], object: &[u8]) -> &'a [u8] {
     let start = start + memchr::memmem::find(&bytes[start..], b"stream\n").unwrap() + 7;
     let end = start + memchr::memmem::find(&bytes[start..], b"endstream").unwrap();
     &bytes[start..end]
+}
+
+#[test]
+fn stored_aes_precedence_requires_the_complete_physical_prefix() -> io::Result<()> {
+    use StageOutcome::{Returned, Stopped, Unrecognized};
+    use barnacle::bytecode::Program;
+    use barnacle::objects::{
+        Options, PdfHooks, ScanRules, Stage, StageOutcome, StageScope, Verdict,
+        scan_with_file_magic_result,
+    };
+
+    let file = include_bytes!("fixtures/pdf/open/stored.pdf");
+    let receipt = physical_stream(file, b"\n5 0 obj\n");
+    let page = physical_stream(file, b"\n7 0 obj\n");
+    assert_eq!((receipt.len(), page.len()), (64, 48));
+    let scratch = tempfile::tempdir()?;
+    // Break only on an unencrypted PRE phase. The stored document must
+    // continue through both POSTDUMP calls and END on a full return.
+    let hook = scalar::pdf_hook(scalar::PdfProbe {
+        phase: 4,
+        flags: 0,
+        first_offset: None,
+        first_size: 0,
+        first_byte: b'%',
+        stop_pdf: true,
+    });
+    let hook = Program::compile(hook.as_bytes(), u64::from(barnacle::PINNED_FLEVEL))?.unwrap();
+    let hooks = PdfHooks {
+        programs: &[(None, hook)],
+        debug: false,
+        timeout: std::time::Duration::from_secs(1),
+    };
+    for (profile, enabled, target, files, bytes, proof) in [
+        ("return", true, NOTE, 3, 112, Some(Returned)),
+        ("return without hooks", false, NOTE, 3, 112, Some(Returned)),
+        ("attachment", true, receipt, 2, 64, Some(Stopped)),
+        ("page", true, page, 3, 112, Some(Stopped)),
+        ("attachment byte denied", true, receipt, 3, 63, None),
+        ("page byte denied", true, page, 3, 111, None),
+        ("page file denied", true, page, 2, 112, None),
+    ] {
+        let mut visited = Vec::new();
+        let result = scan_with_file_magic_result(
+            file,
+            &Options {
+                max_scan_size: file.len() as u64 + bytes,
+                max_files: files,
+                alert_exceeds_max: true,
+                ..Options::default()
+            },
+            scratch.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: enabled.then_some(hooks),
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |obj, _| {
+                if !obj.normalized && obj.parents.len() == 1 {
+                    visited.push(obj.bytes.to_vec());
+                }
+                Ok(if obj.bytes == target {
+                    Verdict::Found("Stored.Control".into())
+                } else {
+                    Verdict::Miss
+                })
+            },
+            || Ok(()),
+        )?;
+        assert!(result.stage_evidence.receipts_accounted(), "{profile}");
+        let count = |stage, outcome| {
+            result
+                .stage_evidence
+                .count(StageScope::Object("CL_TYPE_PDF"), stage, outcome)
+        };
+        assert_eq!(count(Stage::PdfSecurity, Returned), 1, "{profile}");
+        assert_eq!(count(Stage::PdfCrossReference, Returned), 1, "{profile}");
+        for stage in [Stage::PdfHookPre, Stage::PdfHookParsed] {
+            assert_eq!(count(stage, Returned), u64::from(enabled), "{profile}");
+        }
+        assert_eq!(result.limit_reached, proof.is_none(), "{profile}");
+        for outcome in [Returned, Stopped] {
+            assert_eq!(
+                count(Stage::PdfPrecedence, outcome),
+                u64::from(proof == Some(outcome)),
+                "{profile}"
+            );
+        }
+        let Some(proof) = proof else {
+            assert!(result.deferred_finding, "{profile}");
+            assert_eq!(
+                count(Stage::PdfStream, StageOutcome::Incomplete),
+                1,
+                "{profile}"
+            );
+            continue;
+        };
+        let returned = proof == Returned;
+        let maps = if target == receipt { 1 } else { 2 };
+        assert_eq!(visited, [receipt, page][..maps], "{profile}");
+        let completed = (maps - usize::from(!returned)) as u64;
+        assert_eq!(count(Stage::PdfStream, Returned), completed, "{profile}");
+        assert_eq!(
+            count(Stage::PdfStream, Stopped),
+            u64::from(!returned),
+            "{profile}"
+        );
+        assert_eq!(result.finished, returned, "{profile}");
+        assert_eq!(
+            result.verdict,
+            if returned {
+                Verdict::Miss
+            } else {
+                Verdict::Found("Stored.Control".into())
+            },
+            "{profile}"
+        );
+        assert_eq!(
+            count(Stage::PdfText, Unrecognized),
+            u64::from(returned),
+            "{profile}"
+        );
+        assert_eq!(
+            count(Stage::PdfHookPostDump, Returned),
+            u64::from(enabled) * completed,
+            "{profile}"
+        );
+        assert_eq!(
+            count(Stage::PdfHookEnd, Returned),
+            u64::from(enabled && returned),
+            "{profile}"
+        );
+    }
+    Ok(())
 }
 
 fn check_packed(

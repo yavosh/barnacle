@@ -319,6 +319,18 @@ fn encrypted_returns_require_open_security_and_a_completed_end_hook() {
         Call(AfterRawDispatch, Returned),
     ];
     requires_each_step(&calls, |steps| pdf(steps, Returned));
+    let mut stored = calls.to_vec();
+    stored.insert(13, Call(PdfText, Unrecognized));
+    assert!(pdf(&stored, Returned));
+    stored[13] = Call(PdfText, Incomplete);
+    assert!(!pdf(&stored, Returned));
+    stored[13] = Call(PdfText, Unrecognized);
+    stored.swap(12, 13);
+    assert!(!pdf(&stored, Returned));
+    stored.swap(12, 13);
+    stored.remove(6);
+    stored[14] = Call(PdfHookEnd, Unrecognized);
+    assert!(!pdf(&stored, Returned));
     calls[8] = Call(PdfCrossReference, Incomplete);
     assert!(!pdf(&calls, Returned));
     calls[8] = Call(PdfCrossReference, Returned);
@@ -464,4 +476,49 @@ fn workbook_stop_requires_successful_survey_before_stream_children() {
     calls.swap(2, 5);
     calls[1] = Call(OleVbaEligibility, Returned);
     assert!(!ole(&calls, Stopped));
+}
+
+#[test]
+fn workbook_drawing_requires_its_report_and_ordered_image_visits() {
+    let mut steps = vec![
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Unrecognized),
+        Call(OleWorkbookSurvey, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(0),
+        Call(OleWorkbookReport, Returned),
+        Child(1),
+        Call(OleWorkbookImage, Returned),
+        Call(OleWorkbookPass, Returned),
+        Call(OlePrecedence, Returned),
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ];
+    let returns = |calls: &[ReceiptStep]| drawing(calls, Returned, 0, |id| id == 1);
+    requires_each_step(&steps, returns);
+    assert!(!drawing(&steps, Returned, 1, |_| true));
+    assert!(!drawing(&steps, Returned, 0, |_| false));
+    assert!(!ole(&steps, Returned));
+    steps.truncate(7);
+    steps.extend([
+        Call(OleWorkbookImage, Stopped),
+        Call(OleWorkbookPass, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ]);
+    let stops = |calls: &[ReceiptStep]| drawing(calls, Stopped, 0, |id| (1..=2).contains(&id));
+    requires_each_step(&steps, stops);
+    steps.splice(6..6, [Child(1), Call(OleWorkbookImage, Returned)]);
+    assert!(!stops(&steps));
+    steps[8] = Child(2);
+    assert!(stops(&steps));
+    steps.swap(6, 8);
+    assert!(!stops(&steps));
+    steps.swap(6, 8);
+    steps[7] = Call(OleWorkbookImage, Incomplete);
+    assert!(!stops(&steps));
 }

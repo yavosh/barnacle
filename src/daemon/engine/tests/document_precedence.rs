@@ -8,6 +8,8 @@ mod pdf_streams;
 
 const EICAR: &[u8] = br"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 
+const BLUE: &[u8] = include_bytes!("../../../../tests/fixtures/images/blue.jpg");
+
 const PACKED: &[u8] = include_bytes!("../../../../tests/fixtures/pdf/qpdf-object-stream.pdf");
 
 fn compact_pdf() -> Vec<u8> {
@@ -167,6 +169,19 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
     let note = b"Quarterly statement from accounting.";
     let encrypted = include_bytes!("../../../../tests/fixtures/pdf/open/r6.pdf");
     let two = include_bytes!("../../../../tests/fixtures/pdf/open/two.pdf");
+    let stored_aes = include_bytes!("../../../../tests/fixtures/pdf/open/stored.pdf");
+    let restricted = include_bytes!("../../../../tests/fixtures/pdf/open/restricted.pdf");
+    let encrypted_packed = include_bytes!("../../../../tests/fixtures/pdf/open/r6-packed.pdf");
+    let streams: Vec<_> = memchr::memmem::find_iter(stored_aes, b"\nstream\n")
+        .map(|pos| {
+            let bytes = &stored_aes[pos + b"\nstream\n".len()..];
+            &bytes[..memchr::memmem::find(bytes, b"endstream").unwrap()]
+        })
+        .collect();
+    let [attachment, page] = streams.as_slice() else {
+        panic!("expected two stored streams");
+    };
+    assert_eq!([attachment.len(), page.len()], [64, 48]);
     let compact = compact_pdf();
     let spaced = pdf_streams::sample(false, true, "[]", [8, 6, 7])?;
     let resolved = pdf_streams::sample(true, true, "6 0 R", [8, 6, 7])?;
@@ -174,6 +189,8 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
     let single_space = pdf_streams::single_space_sample()?;
     let sheet = ole_package::ordinary_workbook();
     let book = ole_package::compound(&[("/Workbook", &sheet)])?;
+    let drawing = ole_package::workbook_with_picture(BLUE)?;
+    let pictures = rule(BLUE, "BluePicture") + &rule(&drawing, "DrawingEnvelope");
     let note_first = ole_package::compound(&[("/Note", note), ("/Workbook", &sheet)])?;
     let book_first = ole_package::compound(&[("/Workbook", &sheet), ("/Note", note)])?;
     let word = [0; 0x120];
@@ -185,6 +202,9 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
             "Dispatch",
         )
         + &rule(b"quarterly report", "PdfPageText")
+        + &rule(attachment, "StoredAttachment")
+        + &rule(page, "StoredPage")
+        + &pictures
         + &rule(&book, "WorkbookEnvelope")
         + &rule(&word_document, "WordDocumentEnvelope")
         + &rule(&word, "WordStream")
@@ -199,6 +219,9 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         (pdf, "PdfEnvelope.UNOFFICIAL"),
         (encrypted, "PdfNote.UNOFFICIAL"),
         (two, "Dispatch.UNOFFICIAL"),
+        (stored_aes, "StoredAttachment.UNOFFICIAL"),
+        (encrypted_packed, "PdfNote.UNOFFICIAL"),
+        (restricted, "PdfNote.UNOFFICIAL"),
         (PACKED, "PdfNote.UNOFFICIAL"),
         (&compact, "PdfPageText.UNOFFICIAL"),
         (&spaced.file, "PdfNote.UNOFFICIAL"),
@@ -206,6 +229,7 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         (&stored.file, "PdfPageText.UNOFFICIAL"),
         (&single_space.file, "PdfPageText.UNOFFICIAL"),
         (&book, "WorkbookStream.UNOFFICIAL"),
+        (&drawing, "BluePicture.UNOFFICIAL"),
         (&note_first, "PdfNote.UNOFFICIAL"),
         (&book_first, "WorkbookStream.UNOFFICIAL"),
         (&word_document, "WordStream.UNOFFICIAL"),
@@ -213,6 +237,8 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         (docx, "WordXml.UNOFFICIAL"),
         (xls, "Image.UNOFFICIAL"),
     ];
+    let report = b"-- BIFF content extracted and disassembled from CL_TYPE_MSXL .xls file because a XLM macro was found in the document\n";
+    let alternate = pictures + &rule(report, "Report") + &rule(page, "StoredPage");
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
@@ -242,6 +268,20 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
             assert!(observed);
             assert!(matches!(reply, ScanResult::Incomplete));
         }
+        drop(db);
+        // Add the earlier report match and remove the earlier attachment match.
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        f.write("document.hdb", &alternate);
+        compare_verified_controls(
+            &f,
+            version,
+            "DisableCache yes\n",
+            &[
+                (&drawing, Some("Report.UNOFFICIAL")),
+                (stored_aes, Some("StoredPage.UNOFFICIAL")),
+            ],
+        )?;
     }
     Ok(())
 }
@@ -399,11 +439,14 @@ fn signed_document_exact_budget_winners_stay_internal() -> io::Result<()> {
     let xls = include_bytes!("../../../../tests/fixtures/xls/dots.xls");
     let image = include_bytes!("../../../../tests/fixtures/xls/dots.png");
     let note = b"Quarterly statement from accounting.";
-    let children = rule(note, "PdfAttachment") + &rule(image, "InventoryImage");
+    let drawing = ole_package::workbook_with_picture(BLUE)?;
+    let children =
+        rule(note, "PdfAttachment") + &rule(image, "InventoryImage") + &rule(BLUE, "BluePicture");
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         for (file, size, winner) in [
             (pdf.as_slice(), note.len(), "PdfAttachment.UNOFFICIAL"),
             (xls.as_slice(), image.len(), "InventoryImage.UNOFFICIAL"),
+            (drawing.as_slice(), BLUE.len(), "BluePicture.UNOFFICIAL"),
         ] {
             let mut f = verified_fixture_with_daily(daily)?;
             let budget = (file.len() + size) as u64;
@@ -599,6 +642,18 @@ fn signed_document_siblings() -> io::Result<()> {
         ),
         ("page.pdf", "CL_TYPE_PDF", page, Some(1)),
         ("notes.ole", "CL_TYPE_MSOLE2", compound, Some(1)),
+        (
+            "drawing.xls",
+            "CL_TYPE_MSOLE2",
+            ole_package::workbook_with_picture(BLUE)?,
+            Some(1),
+        ),
+        (
+            "two-drawings.xls",
+            "CL_TYPE_MSOLE2",
+            ole_package::compound(&[("/Workbook", &ole_package::picture_workbook(&[BLUE, BLUE]))])?,
+            Some(1),
+        ),
         ("package.ole", "CL_TYPE_MSOLE2", package, Some(1)),
         (
             "ordinary.pdf",
@@ -612,7 +667,8 @@ fn signed_document_siblings() -> io::Result<()> {
         ("r5.pdf", Some(1)),
         ("r6.pdf", Some(1)),
         ("two.pdf", Some(1)),
-        ("stored.pdf", None),
+        ("stored.pdf", Some(1)),
+        ("restricted.pdf", Some(1)),
         ("locked.pdf", None),
         ("r6-packed.pdf", None),
     ] {

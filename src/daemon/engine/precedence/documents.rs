@@ -40,6 +40,8 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
     // A stopping child must be its parent's last child. Each ancestor must propagate
     // that same stop. Validate every earlier map independently, even repeated maps.
     let mut pending = None;
+    // A generic virtual map is admissible only as the report of its own workbook.
+    let mut workbook_report = None;
     for (index, frame) in order.iter().enumerate() {
         let pattern = &patterns[usize::from(frame.pattern_index)].pattern;
         let kind = pattern.initial_type;
@@ -71,24 +73,32 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                 };
                 match kind {
                     "CL_TYPE_MSOLE2" => {
-                        let raw_walk = calls.contains(&Call(OleTemporaryPass, Returned))
-                            || calls.contains(&Call(OleTemporaryPass, Stopped))
-                                && calls.contains(&Call(OleStream, Stopped));
-                        (terminal == Returned || stopping_child.is_some())
-                            && ole(calls, terminal)
-                            && (!raw_walk
-                                || calls.iter().all(|step| {
-                                    let Child(id) = step else { return true };
-                                    let Some(child) = order[..index].get(usize::from(*id)) else {
-                                        return false;
-                                    };
-                                    let child = &patterns[usize::from(child.pattern_index)].pattern;
-                                    child.kind == ReceiptKind::Classified
-                                        && matches!(
-                                            child.initial_type,
-                                            "CL_TYPE_BINARY_DATA" | "CL_TYPE_TEXT_ASCII"
+                        if terminal == Stopped && stopping_child.is_none() {
+                            return false;
+                        }
+                        let classified = |id: u16| {
+                            let frame = order[..index].get(usize::from(id))?;
+                            let child = &patterns[usize::from(frame.pattern_index)].pattern;
+                            (child.kind == ReceiptKind::Classified).then_some(child.initial_type)
+                        };
+                        if let Some(report) = workbook_report.take() {
+                            drawing(calls, terminal, report, |id| {
+                                classified(id) == Some("CL_TYPE_JPEG")
+                            })
+                        } else {
+                            let raw_walk = calls.contains(&Call(OleTemporaryPass, Returned))
+                                || calls.contains(&Call(OleTemporaryPass, Stopped))
+                                    && calls.contains(&Call(OleStream, Stopped));
+                            ole(calls, terminal)
+                                && (!raw_walk
+                                    || calls.iter().all(|step| {
+                                        let Child(id) = step else { return true };
+                                        matches!(
+                                            classified(*id),
+                                            Some("CL_TYPE_BINARY_DATA" | "CL_TYPE_TEXT_ASCII")
                                         )
-                                }))
+                                    }))
+                        }
                     }
                     "CL_TYPE_PDF" => {
                         (terminal == Returned || stopping_child.is_some()) && pdf(calls, terminal)
@@ -117,9 +127,13 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                 }
             }
             ReceiptKind::Virtual => {
-                kind == "CL_TYPE_TEXT_ASCII"
-                    && terminal == Returned
+                terminal == Returned
                     && matches!(steps, [Call(RawSignatureEvaluation, Returned)])
+                    && match kind {
+                        "CL_TYPE_TEXT_ASCII" => true,
+                        "CL_TYPE_ANY" => workbook_report.replace(index as u16).is_none(),
+                        _ => false,
+                    }
             }
             ReceiptKind::Embedded => match kind {
                 "CL_TYPE_ZIP" => {
@@ -142,7 +156,7 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
             return false;
         }
     }
-    pending.is_some()
+    pending.is_some() && workbook_report.is_none()
 }
 
 fn ordinary(kind: &str, steps: &[ReceiptStep], terminal: StageOutcome, child_stop: bool) -> bool {
@@ -365,6 +379,72 @@ fn zip(
             })
 }
 
+fn ole_return(steps: &[ReceiptStep]) -> bool {
+    matches!(
+        steps,
+        [
+            Call(OlePrecedence, Returned),
+            Call(BeforeRawDispatch, Returned),
+            Call(RawTypePrepare, Returned),
+            Call(RawSignatureEvaluation, Returned),
+            Call(RawTypeFinish, Returned),
+            Call(RawTypeDispatch, Unrecognized),
+            Call(AfterRawDispatch, Unrecognized),
+        ]
+    )
+}
+
+fn drawing(
+    steps: &[ReceiptStep],
+    terminal: StageOutcome,
+    report: u16,
+    is_jpeg: impl Fn(u16) -> bool,
+) -> bool {
+    let [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Unrecognized),
+        Call(OleWorkbookSurvey, Returned),
+        Call(OleOfficeKind, Returned),
+        Child(id),
+        Call(OleWorkbookReport, Returned),
+        rest @ ..,
+    ] = steps
+    else {
+        return false;
+    };
+    let mut rest = rest;
+    if *id != report || !ordered_children(steps) {
+        return false;
+    }
+    loop {
+        let [Child(image), Call(OleWorkbookImage, outcome), next @ ..] = rest else {
+            return false;
+        };
+        if !is_jpeg(*image) {
+            return false;
+        }
+        if let [Call(OleWorkbookPass, pass), tail @ ..] = next {
+            return *outcome == terminal
+                && *pass == terminal
+                && match terminal {
+                    Returned => ole_return(tail),
+                    Stopped => matches!(
+                        tail,
+                        [
+                            Call(OlePrecedence, Stopped),
+                            Call(BeforeRawDispatch, Stopped)
+                        ]
+                    ),
+                    _ => false,
+                };
+        }
+        if *outcome != Returned {
+            return false;
+        }
+        rest = next;
+    }
+}
+
 fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     if !ordered_children(steps) {
         return false;
@@ -424,20 +504,7 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
             };
             rest = next;
         }
-        return streams > 0
-            && streams == survey
-            && matches!(
-                rest,
-                [
-                    Call(OlePrecedence, Returned),
-                    Call(BeforeRawDispatch, Returned),
-                    Call(RawTypePrepare, Returned),
-                    Call(RawSignatureEvaluation, Returned),
-                    Call(RawTypeFinish, Returned),
-                    Call(RawTypeDispatch, Unrecognized),
-                    Call(AfterRawDispatch, Unrecognized),
-                ]
-            );
+        return streams > 0 && streams == survey && ole_return(rest);
     }
     let [rest @ .., Call(BeforeRawDispatch, Stopped)] = rest else {
         return false;
@@ -581,6 +648,11 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
             return false;
         }
         objects = match rest {
+            [
+                Call(PdfText, Unrecognized),
+                Call(PdfPhysicalObject, Returned),
+                next @ ..,
+            ] if encrypted => next,
             [Child(_), Call(PdfText, Stopped), tail @ ..] => return stopped(tail),
             [
                 Child(_),

@@ -318,8 +318,21 @@ fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -> bool {
         }
     }
     let Some(length) = length else { return false };
-    if pdf.security.is_some() && (!flate || obj.length_ref.is_some()) {
-        return false;
+    if pdf.security.is_some() {
+        if obj.length_ref.is_some() {
+            return false;
+        }
+        if !flate {
+            // Unfiltered AES needs a complete IV and whole ciphertext blocks.
+            // Require the declared length to reach the raw endstream marker.
+            return !subtype
+                && !sized
+                && (!typed || obj.embedded)
+                && obj.filters.is_empty()
+                && length >= 32
+                && length.is_multiple_of(16)
+                && length == encoded.len();
+        }
     }
     length > 0
         && matches!(encoded.get(length..), Some(b"" | b"\n" | b"\r\n"))
@@ -359,19 +372,27 @@ fn standard_aes(body: &[u8]) -> bool {
         })
     };
     let sizes = if modern { (96, 64) } else { (64, 0) };
-    hex(fields.next(), sizes.0)
-        && fields.next() == Some(b"/OE")
-        && hex(fields.next(), sizes.1)
-        && fields.next() == Some(b"/P")
-        && fields.next() == Some(b"-4")
-        && (!modern || fields.next() == Some(b"/Perms") && hex(fields.next(), 32))
-        && fields.next() == Some(b"/R")
-        && if modern {
-            matches!(fields.next(), Some(b"5" | b"6"))
-        } else {
-            fields.next() == Some(b"4")
-        }
-        && fields.next() == Some(b"/StmF")
+    if !hex(fields.next(), sizes.0)
+        || fields.next() != Some(b"/OE")
+        || !hex(fields.next(), sizes.1)
+        || fields.next() != Some(b"/P")
+    {
+        return false;
+    }
+    let permissions = fields.next();
+    if modern && (fields.next() != Some(b"/Perms") || !hex(fields.next(), 32)) {
+        return false;
+    }
+    if fields.next() != Some(b"/R") {
+        return false;
+    }
+    // R6 also permits opening the document with extraction restricted.
+    matches!(
+        (modern, fields.next(), permissions),
+        (true, Some(b"6"), Some(b"-4" | b"-20"))
+            | (true, Some(b"5"), Some(b"-4"))
+            | (false, Some(b"4"), Some(b"-4"))
+    ) && fields.next() == Some(b"/StmF")
         && fields.next() == Some(b"/StdCF")
         && fields.next() == Some(b"/StrF")
         && fields.next() == Some(b"/StdCF")

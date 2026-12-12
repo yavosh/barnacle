@@ -754,6 +754,151 @@ fn ole_sole_temporary_raw_stop_follows_office_processing() -> io::Result<()> {
     Ok(())
 }
 
+const JPEG: &[u8] = include_bytes!("fixtures/images/blue.jpg");
+const REPORT: &[u8] = b"-- BIFF content extracted and disassembled from CL_TYPE_MSXL .xls file because a XLM macro was found in the document\n";
+
+#[test]
+fn ole_workbook_picture_follows_the_complete_report() -> io::Result<()> {
+    use ReceiptStage::{
+        OleOfficeKind, OlePrecedence, OleWorkbookImage, OleWorkbookPass, OleWorkbookReport,
+    };
+    use StageOutcome::{Returned, Stopped};
+    use barnacle::objects::ReceiptStep::{Call, Child};
+
+    let document = ole_package::workbook_with_picture(JPEG)?;
+    let options = Options {
+        max_files: 2,
+        max_scan_size: (document.len() + JPEG.len()) as u64,
+        ..Options::default()
+    };
+    for outcome in [Returned, Stopped] {
+        let mut visits = Vec::new();
+        let result = scan_document(&document, &options, |object| {
+            if object.parents.len() == 1 && !object.normalized {
+                if object.bytes == REPORT {
+                    visits.push("report");
+                } else {
+                    assert_eq!(object.bytes, JPEG);
+                    visits.push("image");
+                    if outcome == Stopped {
+                        return Verdict::Found("picture".into());
+                    }
+                }
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(visits, ["report", "image"]);
+        assert_eq!(
+            result.verdict,
+            if outcome == Stopped {
+                Verdict::Found("picture".into())
+            } else {
+                Verdict::Miss
+            }
+        );
+        assert!(!result.limit_reached);
+        let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+        let steps = order.last().unwrap().steps.as_slice();
+        let ordered = steps.windows(7).any(|window| {
+            matches!(
+                window,
+                [
+                    Call(OleOfficeKind, Returned),
+                    Child(_),
+                    Call(OleWorkbookReport, Returned),
+                    Child(_),
+                    Call(OleWorkbookImage, image),
+                    Call(OleWorkbookPass, pass),
+                    Call(OlePrecedence, proof),
+                ] if *image == outcome && *pass == outcome && *proof == outcome
+            )
+        });
+        assert!(ordered, "{steps:?}");
+    }
+    let report = scan_document(&document, &options, |object| {
+        if object.bytes == REPORT {
+            return Verdict::Found("report".into());
+        }
+        assert_ne!(object.bytes, JPEG);
+        Verdict::Miss
+    })?;
+    assert_eq!(report.verdict, Verdict::Found("report".into()));
+    assert_precedence(&report, false, "report stop");
+    Ok(())
+}
+
+#[test]
+fn ole_workbook_picture_visits_require_a_complete_store_and_budget() -> io::Result<()> {
+    let workbook = ole_package::picture_workbook(&[JPEG, JPEG]);
+    let document = compound(&[("/Workbook", &workbook)])?;
+    for winner in [1, 2] {
+        let mut visits = 0;
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == JPEG {
+                visits += 1;
+                if visits == winner {
+                    return Verdict::Found("picture".into());
+                }
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(visits, winner);
+        assert_eq!(result.verdict, Verdict::Found("picture".into()));
+        assert_precedence(&result, true, "immediate image stop");
+    }
+    for (max_files, max_scan_size, count, limited) in [
+        (1, 0, 0, true),
+        (3, (document.len() + REPORT.len() - 1) as u64, 0, true),
+        (2, 0, 1, true),
+        (3, (document.len() + JPEG.len() * 2 - 1) as u64, 1, true),
+        (3, 0, 2, false),
+    ] {
+        let options = Options {
+            max_files,
+            max_scan_size,
+            ..Options::default()
+        };
+        let mut visits = 0;
+        let result = scan_document(&document, &options, |object| {
+            visits += usize::from(object.bytes == JPEG);
+            Verdict::Miss
+        })?;
+        assert_eq!(visits, count);
+        assert_eq!(result.limit_reached, limited);
+        assert_receipts(
+            &result,
+            Stage::OlePrecedence,
+            ReceiptStage::OlePrecedence,
+            (!limited).then_some((StageOutcome::Returned, 1)).as_slice(),
+            "image visits",
+        );
+    }
+    let mut unmatched = workbook.clone();
+    unmatched[24..28].fill(0);
+    let mut wrong_count = workbook.clone();
+    // The store declares one picture but contains two.
+    wrong_count[45] = 0x1f;
+    let mut padded = workbook.clone();
+    padded.extend([0; 1024]);
+    for (label, raw) in [
+        ("larger report", padded.as_slice()),
+        ("unmatched worksheet", unmatched.as_slice()),
+        ("store count", wrong_count.as_slice()),
+        ("missing EOF", &workbook[..workbook.len() - 4]),
+    ] {
+        let document = compound(&[("/Workbook", raw)])?;
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == JPEG {
+                return Verdict::Found("picture".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("picture".into()), "{label}");
+        assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
 #[test]
 fn ole_workbook_returns_require_complete_biff_records() -> io::Result<()> {
     let globals = ole_package::ordinary_workbook();

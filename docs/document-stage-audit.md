@@ -82,11 +82,18 @@ The proof bounds the input and each decoded stream to 64 KiB.
 Image and incremental paths remain unqualified. No cross-reference exception applies to a clean verdict.
 
 The [standard security handler](../src/objects/pdf/security.rs) supplies access evidence for openable, classic AES PDFs.
-The gate requires a direct Standard dictionary, an exact cross-reference table and one complete Flate stream per dump.
+The gate requires a direct Standard dictionary, an exact cross-reference table and complete evidence for each stream.
+The verified revision 6 controls include an openable file with extraction restricted.
+[Stock reads the permissions field during document opening](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3345-L3353).
 [Stock reads trailer metadata from the last 2,048 bytes](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3768-L3817).
 The file ID and encryption reference must both be unambiguous in that window.
-Both the AES padding and the compressed input length must agree with the decoded output.
+For Flate streams, both the AES padding and the compressed input length must agree with the decoded output.
 The filter must precede any supported nested attachment metadata.
+For stored streams, [stock scans the original stream bytes](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdfdecode.c#L161-L185).
+The [stored AES controls](../tests/object_pdf_security.rs) verify the declared length, complete blocks and exact physical visits.
+The stored page must produce no text in a single bounded read.
+The controls check both stream stops, both post-dump hooks on return, and file and byte limits.
+These checks establish scan order for the physical bytes. They do not establish plaintext coverage.
 A successful return also requires the encrypted document's end hook.
 An unsupported hook query fails the scan. Locked documents and encrypted object streams remain unqualified.
 
@@ -145,7 +152,13 @@ The [policy tests](../src/daemon/engine/precedence/documents/tests.rs) reject sk
 The [compound checks](../tests/coverage_gate_ole_payloads.rs) exclude storage trees, extended allocation tables and MSO decoding from this return proof.
 The [workbook survey](../src/objects/ole/office.rs) requires complete BIFF5 or BIFF8 records and matching worksheet offsets.
 The survey must finish before a raw workbook finding can win.
-Encryption, XLM sheets or a drawing pass prevent a verified workbook return.
+Encryption and XLM sheets prevent a verified workbook return.
+The [drawing pass](../src/objects/ole/drawing.rs) requires a sole BIFF8 Workbook with one drawing group and one complete inline JPEG store.
+[Stock checks the workbook report before the pictures](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/xlm_extract.c#L4943-L4973).
+The report must fit the short report layout. Its generic matcher must return before any JPEG visit.
+The policy links the virtual report to this workbook and checks each admitted image in store order.
+A return needs every image. An image stop needs all earlier images and the matching stop from the workbook pass.
+Report stops, delayed pictures and unresolved layouts remain unqualified.
 A Word stream needs a readable header with zero WordBasic length. A missing declared section leaves the scan incomplete.
 A Package requires both size fields to agree with the complete stream and attachment.
 The scanner checks the attachment before the raw temporary file.
@@ -378,6 +391,8 @@ The ledger also observes these native document calls.
 | `OleVbaEligibility` | The compound records an exclusion only after the supported inventory shows no stream name that enables stock VBA dispatch. A verified selector records `Returned`. An uncertain inventory records `Incomplete`. |
 | `OleVbaProject` | A sole, verified plain-text project records `Unrecognized`. A short header, binary data or an unresolved VBA directory records `Incomplete`. |
 | `OleWorkbookSurvey` | Each inspected Book or Workbook stream records whether its BIFF survey reached the exact declared stream boundary. This covers headers, sheet-type prefixes and the complete record bodies. The HWP path records incomplete coverage for workbook candidates it skips. |
+| `OleWorkbookReport` | The bounded BIFF report reaches its generic matcher. Only a returned report can precede a qualified image. |
+| `OleWorkbookImage` | Each matching inline image must enter one child scan. A missing admission or a limit invalidates the proof. |
 | `OleOfficeKind` | Stream classification returns or excludes a sole plain-text project. |
 | `OleStream`, `OleNativePayload` | The parent records whether all declared bytes reached an admitted child. A short Package copy records `Incomplete` even if an earlier retained block matches. |
 | `OleMso` | The parent records MSO decoding and child admission. Complete evidence requires decoder completion, exact compressed input consumption, and agreement with the declared output length. |

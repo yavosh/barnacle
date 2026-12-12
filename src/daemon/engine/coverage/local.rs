@@ -129,6 +129,8 @@ fn disposition(stage: ReceiptStage) -> StageDisposition {
         | OleVbaProject
         | OleTemporaryPass
         | OleWorkbookSurvey
+        | OleWorkbookReport
+        | OleWorkbookImage
         | OleWorkbookPass
         | OlePowerPoint => StageDisposition::Excluded {
             rationale: "A single ASCII map has no document, archive, or extracted object.",

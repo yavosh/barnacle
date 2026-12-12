@@ -469,7 +469,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             }
         }
     }
-    let mut pictures = false;
+    let mut pictures = None;
     for entry in &directory.streams {
         if temporary_pass && named(entry, &["_vba_project", "dir"]) {
             // A companion dir selects a separate VBA reader. Exclude only a sole root project.
@@ -507,14 +507,28 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
                     prefix = Prefix::Unknown;
                 }
             }
-            office::Kind::Pictures => pictures = true,
+            office::Kind::Pictures { verified } => pictures = Some(verified),
             office::Kind::Unsupported => return Ok(Handling::Incomplete),
         }
     }
     if !temporary_pass {
-        if pictures {
-            let result = temporary::workbooks(&mut doc, &directory, sink)?;
+        if let Some(verified) = pictures {
+            let mut proven = false;
+            let result = if verified
+                && prefix == Prefix::Workbook
+                && let [entry] = directory.streams.as_slice()
+                && named(entry, &["workbook"])
+                && directory.plain_root_streams(bytes)
+            {
+                let input = Input::open(&mut doc, &directory, entry)?;
+                drawing::scan(input, sink, Some(&mut proven))?.unwrap_or(Handling::Complete)
+            } else {
+                temporary::workbooks(&mut doc, &directory, sink)?
+            };
             sink.record_native_handling(Stage::OleWorkbookPass, result);
+            if proven && sink.recorded_limit().is_none() {
+                sink.record_native_handling(Stage::OlePrecedence, result);
+            }
             return Ok(result);
         }
         for (preceding, entry) in directory.streams.iter().enumerate() {
@@ -544,7 +558,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         }
         return Ok(Handling::Complete);
     }
-    if pictures {
+    if pictures.is_some() {
         prefix = Prefix::Unknown;
         let result = temporary::scan(&mut doc, &directory, true, &mut prefix, sink)?;
         sink.record_native_handling(Stage::OleTemporaryPass, result);

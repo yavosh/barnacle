@@ -1,6 +1,6 @@
 //! Passive pictures in BIFF8 drawing groups and inline OfficeArt file BLIP store entries.
 mod report;
-use super::{ChildSink, Handling, Input};
+use super::{ChildSink, Handling, Input, Stage, StageOutcome};
 use crate::objects::Snapshot;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
@@ -54,7 +54,11 @@ fn formula_bound(data: &[u8]) -> Option<usize> {
     Some(bound)
 }
 
-pub(super) fn scan(mut input: Input<'_>, sink: &mut dyn ChildSink) -> io::Result<Option<Handling>> {
+pub(super) fn scan(
+    mut input: Input<'_>,
+    sink: &mut dyn ChildSink,
+    proof: Option<&mut bool>,
+) -> io::Result<Option<Handling>> {
     let mut group = sink
         .child_limit()
         .is_none()
@@ -132,6 +136,7 @@ pub(super) fn scan(mut input: Input<'_>, sink: &mut dyn ChildSink) -> io::Result
         sink.can_enter_child();
         return Ok(Some(Handling::Complete));
     };
+    let mut report_returned = false;
     if large_report {
         let maximum = (REPORT_HEADER.len() as u64).saturating_add(report_bound / 4096 * 4096);
         let retain = maximum <= sink.remaining();
@@ -139,15 +144,27 @@ pub(super) fn scan(mut input: Input<'_>, sink: &mut dyn ChildSink) -> io::Result
         if result != Handling::Complete {
             return Ok(Some(result));
         }
-    } else if !sink.skip_declared_size(REPORT_HEADER.len() as u64)
-        && sink.match_generic_view(REPORT_HEADER)?
-    {
-        return Ok(Some(Handling::Stopped));
+    } else if !sink.skip_declared_size(REPORT_HEADER.len() as u64) {
+        let stopped = sink.match_generic_view(REPORT_HEADER)?;
+        if proof.is_some() && remaining == 0 && sink.recorded_limit().is_none() {
+            report_returned = !stopped;
+            sink.record_native_stage(
+                Stage::OleWorkbookReport,
+                if stopped {
+                    StageOutcome::Stopped
+                } else {
+                    StageOutcome::Returned
+                },
+            );
+        }
+        if stopped {
+            return Ok(Some(Handling::Stopped));
+        }
     }
     if group_len == 0 {
         return Ok(None);
     }
-    group.with_bytes(|data| pictures(data, sink))
+    group.with_bytes(|data| pictures(data, sink, proof.filter(|_| report_returned)))
 }
 
 // A bare OfficeArt delay stream after BIFF EOF makes stock abandon this pass before
@@ -209,7 +226,56 @@ fn record<'a>(data: &mut &'a [u8]) -> Option<Record<'a>> {
     Some(record)
 }
 
-fn pictures(mut data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Option<Handling>> {
+// Validate the full store before the first child can stop traversal. The survey
+// bounds this group to one BIFF8 record. Delayed and bare images stay unqualified.
+fn inline_images(mut data: &[u8]) -> Option<Vec<&[u8]>> {
+    let group = record(&mut data)?;
+    if (group.kind, group.version, group.instance) != (0xf000, 15, 0) || !data.is_empty() {
+        return None;
+    }
+    let mut children = group.body;
+    let store = record(&mut children)?;
+    if store.kind != 0xf001 || store.version != 15 || store.instance == 0 || !children.is_empty() {
+        return None;
+    }
+    let mut files = store.body;
+    let mut images = Vec::new();
+    for _ in 0..store.instance {
+        let entry = record(&mut files)?;
+        let (header, mut bytes) = entry.body.split_at_checked(36)?;
+        if (entry.kind, entry.version, entry.instance) != (0xf007, 2, 5)
+            || header[..2] != [5, 5]
+            || header[24..28] != 1u32.to_le_bytes()
+            || header[28..] != [0; 8]
+            || u32::from_le_bytes(header[20..24].try_into().ok()?) as usize != bytes.len()
+        {
+            return None;
+        }
+        let blip = record(&mut bytes)?;
+        if !bytes.is_empty()
+            || (blip.kind, blip.version, blip.instance) != (0xf01d, 0, 0x46a)
+            || blip.body.get(..16)? != &header[2..18]
+            || *blip.body.get(16)? != 255
+        {
+            return None;
+        }
+        let storage = blip.body;
+        let jpeg = image(blip, storage)?;
+        if jpeg.len() <= 5 || !jpeg.starts_with(&[0xff, 0xd8]) || !jpeg.ends_with(&[0xff, 0xd9]) {
+            return None;
+        }
+        images.push(jpeg);
+    }
+    files.is_empty().then_some(images)
+}
+
+fn pictures(
+    mut data: &[u8],
+    sink: &mut dyn ChildSink,
+    proof: Option<&mut bool>,
+) -> io::Result<Option<Handling>> {
+    let mut evidence = proof.and_then(|proof| Some((proof, inline_images(data)?.into_iter())));
+    let mut admitted = true;
     let Some(group) = record(&mut data) else {
         return Ok(Some(Handling::Incomplete));
     };
@@ -260,7 +326,26 @@ fn pictures(mut data: &[u8], sink: &mut dyn ChildSink) -> io::Result<Option<Hand
                 return Ok(Some(Handling::Complete));
             }
             scanned = true;
-            if sink.child_bytes(image, None)? {
+            let before = sink.files_scanned();
+            let stopped = sink.child_bytes(image, None)?;
+            if let Some((proof, expected)) = &mut evidence {
+                // Identical images still occupy distinct slices in the store.
+                admitted &= expected
+                    .next()
+                    .is_some_and(|bytes| std::ptr::eq(bytes, image))
+                    && sink.files_scanned().checked_sub(before) == Some(1)
+                    && sink.recorded_limit().is_none();
+                **proof = admitted && (stopped || expected.len() == 0);
+                let outcome = if !admitted {
+                    StageOutcome::Incomplete
+                } else if stopped {
+                    StageOutcome::Stopped
+                } else {
+                    StageOutcome::Returned
+                };
+                sink.record_native_stage(Stage::OleWorkbookImage, outcome);
+            }
+            if stopped {
                 return Ok(Some(Handling::Stopped));
             }
         }

@@ -7,7 +7,7 @@ pub(super) enum Kind {
     Ordinary,
     Unverified,
     ModernWord,
-    Pictures,
+    Pictures { verified: bool },
     Unsupported,
 }
 
@@ -139,6 +139,7 @@ fn survey_workbook(
     sink: &mut dyn ChildSink,
 ) -> io::Result<(Kind, bool)> {
     let mut pictures = false;
+    let mut passive = true;
     let mut complete = data.len() == declared_size;
     let mut ordinary = true;
     let mut globals = false;
@@ -158,7 +159,6 @@ fn survey_workbook(
         if opcode == 0x002f {
             return Ok((Kind::Unsupported, false)); // Encrypted workbook.
         }
-        pictures |= opcode == 0x00eb && len > 0;
         // Stock checks the BOUNDSHEET prefix even when the record body is short.
         let mut prefix = [0; 8];
         let first = u64::from(len).min(remaining).min(prefix.len() as u64) as usize;
@@ -166,6 +166,20 @@ fn survey_workbook(
         if opcode == 0x0085 && first >= 6 && prefix[5] == 1 {
             return Ok((Kind::Unsupported, false));
         }
+        // Qualify only BIFF8 globals with one drawing group and ordinary worksheets.
+        passive &= match opcode {
+            0x0809 => len == 16 && prefix[..2] == [0, 6],
+            0x0085 => {
+                prefix[4] <= 2
+                    && (1..=31).contains(&prefix[6])
+                    && prefix[7] == 0
+                    && len == 8 + u16::from(prefix[6])
+            }
+            0x00eb => active && !worksheet && !pictures && (1..=8224).contains(&len),
+            0x000a => true,
+            _ => false,
+        };
+        pictures |= opcode == 0x00eb && len > 0;
         if u64::from(len) > remaining {
             complete = false;
             break;
@@ -215,9 +229,12 @@ fn survey_workbook(
         }
     }
     complete &= remaining == 0;
+    let verified = complete && ordinary && globals && !active && sheets.is_empty();
     let kind = if pictures {
-        Kind::Pictures
-    } else if complete && ordinary && globals && !active && sheets.is_empty() {
+        Kind::Pictures {
+            verified: verified && passive && worksheet,
+        }
+    } else if verified {
         Kind::Ordinary
     } else {
         Kind::Unverified

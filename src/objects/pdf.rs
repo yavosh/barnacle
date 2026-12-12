@@ -1112,7 +1112,24 @@ pub(super) fn extract(
                 }
                 // A leading DCT stage stops stock's chain before the decrypted bytes are kept.
                 if name.is_none() && matches!(obj.filters.as_slice(), [] | [Filter::Jpeg]) {
-                    break 'object physical_stream(&bytes[..end], content, hooks.as_ref(), sink)?;
+                    // Without a successful explicit filter, stock dumps the original bytes.
+                    // In one read, process() only opens a text array at a line start.
+                    let raw = &bytes[..end];
+                    verified_stream = verified
+                        && cross_reference_verified
+                        && !stream.filters_visible
+                        && obj.filters.is_empty()
+                        && end == bytes.len()
+                        && end == stream.bytes.len()
+                        && sink.child_limit().is_none()
+                        && raw.len() as u64 <= sink.remaining()
+                        && precedence::bounded(raw, content)
+                        && (!content
+                            || !raw.starts_with(b"[")
+                                && memchr::memmem::find(raw, b"\n[").is_none());
+                    let (outcome, text) = physical_stream(raw, content, hooks.as_ref(), sink)?;
+                    text_complete &= !content || text == Some(Handling::Unrecognized);
+                    break 'object outcome;
                 }
                 if !obj.filters.iter().all(|f| {
                     matches!(
@@ -1139,7 +1156,7 @@ pub(super) fn extract(
                         Output::Decoded(file) => decoded = Some(file),
                         Output::StageLimit(0, required) => {
                             sink.skip_declared_size(required);
-                            let fallback =
+                            let (fallback, _) =
                                 physical_stream(&bytes[..end], content, hooks.as_ref(), sink)?;
                             break 'object after_denied_decode(fallback);
                         }
@@ -1196,7 +1213,7 @@ pub(super) fn extract(
                             Output::StageLimit(index, required) => {
                                 sink.skip_declared_size(required);
                                 if index == 0 {
-                                    let fallback = physical_stream(
+                                    let (fallback, _) = physical_stream(
                                         &bytes[..end],
                                         content,
                                         hooks.as_ref(),
@@ -1485,12 +1502,12 @@ fn physical_stream(
     content: bool,
     hooks: Option<&Hooks<'_>>,
     sink: &mut dyn ChildSink,
-) -> io::Result<Handling> {
+) -> io::Result<(Handling, Option<Handling>)> {
     if sink.skip_declared_size(data.len() as u64) {
         sink.record_native_stage(Stage::PdfStream, StageOutcome::Incomplete);
-        return Ok(Handling::Incomplete);
+        return Ok((Handling::Incomplete, None));
     }
-    visit_stream(data, content, hooks, sink)
+    visit_stream_stages(data, content, hooks, sink)
 }
 
 fn record_unretained_stream(size: u64, sink: &mut dyn ChildSink) -> Handling {
