@@ -322,6 +322,14 @@ Ignoring the PDF envelope rule selected the embedded note.
 Ignoring Office child rules or allowlisting those children selected the enclosing document.
 All internal names matched stock. The overlays kept all 28 public replies incomplete.
 
+The [mixed Office checks](../src/daemon/engine/tests/document_precedence/temporary.rs) combine six root layouts, two insertion orders and two note names.
+On each feed, 24 controls placed EICAR in the note. Another 24 placed it after the document in a ZIP file.
+Barnacle published all 48 stock findings per feed. The first run needed 16 replays per feed.
+A competing note and an incomplete workbook survey each kept one additional finding per feed incomplete.
+Separate local rules compared the workbook, Word, project and directory streams against the enclosing document and a report header.
+Both scanners selected the targeted stream or, without a stream rule, the document.
+All 20 internal names matched across both feeds. The local rules kept public replies incomplete.
+
 The [Debian checks](compatibility/test-corpora.md#debian-corpus-parity) separately compare the four previously withheld signatures on each feed.
 They require the exact internal and public name, including two nested OLE proofs for the PowerPoint case.
 Twelve direct controls per feed use the standard EICAR test string.

@@ -183,10 +183,17 @@ A Word stream needs a readable header with zero WordBasic length. A missing decl
 A Package return requires an exact outer length. A complete copy must account for the entire attachment.
 The [short copy check](#legacy-office) also accepts a verified single root Package with fewer bytes than declared.
 The scanner checks any retained attachment before the raw temporary file.
-A root `_VBA_PROJECT` stream can appear alone or with a single `dir` stream.
+
+A plain root `_VBA_PROJECT` stream can accompany Word, Book, Workbook, ordinary streams and one optional `dir` stream.
 The [project reader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L1381-L1425) requires a 34-byte header and a binary marker.
 Barnacle requires at least 34 bytes and checks the entire project stream for plain ASCII text.
-An actual VBA project or another companion stream still blocks a later finding.
+A binary project still blocks a later finding.
+
+Stock [surveys Book and Workbook streams](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1340-L1351) even when another stream selects temporary files.
+For a mixed document, Barnacle requires a complete ordinary BIFF survey before the temporary readers.
+In this path, the gate pairs each `OleWorkbookSurvey` with `OleTemporaryWorkbook` and the corresponding `OleOfficeKind`.
+The [project reader precedes WordBasic](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L1849-L1972), independent of stream insertion order.
+Mixed documents with storage folders, Package, PowerPoint, HWP, pictures, encryption or XLM remain outside this proof.
 
 For a root Word or project stream paired with `dir`, [stock checks the first reader before the directory reader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L2517-L2557).
 The [directory check](../src/objects/ole/office.rs) requires the full plain-text stream and a verified Word or project header.
@@ -197,7 +204,7 @@ Barnacle checks for a truncated first record header or a declared size larger th
 It uses only known leading literal bytes to establish a lower bound on that size.
 Stock [discards a rejected report before scanning it](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L1631-L1679).
 An actual read error propagates. An unresolved reader or a window boundary prevents qualification.
-The [tests](../tests/coverage_gate_ole_payloads.rs) check both insertion orders and require both temporary files to be scanned.
+The [tests](../tests/coverage_gate_ole_payloads.rs) check both insertion orders and require a raw visit for every temporary file.
 
 For [multiple temporary files](../src/objects/ole/temporary.rs), the gate requires distinct names and exactly one visit per stream.
 The candidate reserves space for the largest temporary view and one additional file slot.
@@ -217,6 +224,8 @@ A competing match leaves the first finding unqualified, even when both streams m
 
 The [paired checks](../src/daemon/engine/tests/document_precedence.rs) vary the note name and insertion order in standalone and nested documents.
 The [local checks](../tests/coverage_gate_ole_payloads.rs) cover Word and Package streams, competing matches, limits and interruption.
+The [mixed Office comparisons](../src/daemon/engine/tests/document_precedence/temporary.rs) exercise temporary findings and later ZIP siblings.
+Run both checks with `cargo test --release --locked --bin barnacle signed_mixed_office -- --ignored --nocapture`.
 The [stock encryption check](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L2567-L2575) runs independently of the stream names.
 Possible encrypted on-the-fly handling excludes both a stream stop and a completed return.
 
@@ -437,9 +446,10 @@ The ledger also observes these native document calls.
 | `OlePrecedence` | A verified stream or attachment stop, or a full pass over eligible ordinary root streams. |
 | `OleInventory` | The compound directory walk finishes, or records incomplete for a failed or partial inventory. |
 | `OleVbaEligibility` | The compound records an exclusion only after the supported inventory shows no stream name that enables stock VBA dispatch. A verified selector records `Returned`. An uncertain inventory records `Incomplete`. |
-| `OleVbaProject` | A verified plain-text project alone or paired with one root `dir` records `Unrecognized`. A short header, binary data or another companion records `Incomplete`. |
+| `OleVbaProject` | A verified plain-text project in an eligible root layout records `Unrecognized`. A short header, binary data or an unverified layout records `Incomplete`. |
 | `OleVbaDirectory` | For Word or a plain project paired with `dir`, verified rejection before report scanning records `Unrecognized`. An unresolved directory check records `Incomplete`. |
 | `OleWorkbookSurvey` | Each inspected Book or Workbook stream records whether its BIFF survey reached the exact declared stream boundary. This covers headers, sheet-type prefixes and the complete record bodies. The HWP path records incomplete coverage for workbook candidates it skips. |
+| `OleTemporaryWorkbook` | A complete ordinary workbook qualifies for the temporary raw pass. Each later reader and raw visit still needs its own evidence. |
 | `OleWorkbookReport` | The bounded BIFF report reaches its generic matcher. Only a returned report can precede a qualified image. |
 | `OleWorkbookImage` | Each matching inline image must enter one child scan. A missing admission or a limit invalidates the proof. |
 | `OleOfficeKind` | Stream classification records `Returned` or `Incomplete`. A verified project or directory exclusion records `Unrecognized`. |

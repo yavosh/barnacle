@@ -40,8 +40,7 @@ enum Prefix {
     Unknown,
     OnTheFly,
     Workbook,
-    Word,
-    PlainProject,
+    Office,
     Package,
     PackageEmpty,
     PackageReturned,
@@ -49,10 +48,24 @@ enum Prefix {
 }
 
 impl Prefix {
-    fn select(directory: &Inventory, verified: bool, temporary: bool) -> Self {
+    fn select(directory: &Inventory, bytes: &[u8], verified: bool, temporary: bool) -> Self {
         let streams = &directory.streams;
         if !verified || streams.iter().any(|e| named(e, &["fileheader"])) {
             return Self::Unknown;
+        }
+        // With Package and PowerPoint excluded, only Word or a project
+        // stream can have selected the temporary pass.
+        if temporary
+            && !streams
+                .iter()
+                .any(|e| native(&e.name) || named(e, &["powerpoint document"]))
+        {
+            return if directory.plain_root_streams(bytes) && !directory::possible_encryption(bytes)
+            {
+                Self::Office
+            } else {
+                Self::Unknown
+            };
         }
         if streams.iter().any(office::is_workbook) {
             return if temporary {
@@ -84,9 +97,6 @@ impl Prefix {
                 Self::Unknown
             };
         }
-        if package.is_none() && streams.iter().any(|e| named(e, &["worddocument"])) {
-            return Self::Word;
-        }
         // All folders must be ancestors of the Package. This excludes sibling traversal order.
         let folders = directory.members.len() - streams.len();
         if package.is_some_and(|e| e.depth == folders + 1) && streams.iter().all(|e| e.size > 5) {
@@ -99,7 +109,7 @@ impl Prefix {
     fn plain_temporary(self) -> bool {
         matches!(
             self,
-            Self::Word | Self::PlainProject | Self::PackageEmpty | Self::PackageReturned
+            Self::Office | Self::PackageEmpty | Self::PackageReturned
         )
     }
 
@@ -128,6 +138,18 @@ impl Prefix {
             sink.record_native_stage(Stage::OlePrecedence, StageOutcome::Stopped);
         }
     }
+}
+
+// handler_enum surveys BIFF before the temporary readers. The project
+// reader precedes WordBasic. The caller handles the directory reader last.
+fn office_entries(streams: &[Stream], ordered: bool) -> impl Iterator<Item = &Stream> {
+    let early = if ordered { streams } else { &[] };
+    let books = early.iter().filter(|e| office::is_workbook(e));
+    let projects = early.iter().filter(|e| named(e, &["_vba_project"]));
+    let remaining = streams
+        .iter()
+        .filter(move |e| !ordered || !office::is_workbook(e) && !named(e, &["_vba_project"]));
+    books.chain(projects).chain(remaining)
 }
 
 fn size(input: &mut dyn Read) -> io::Result<u32> {
@@ -509,7 +531,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             StageOutcome::Unrecognized
         },
     );
-    let mut prefix = Prefix::select(&directory, verified, temporary_pass);
+    let mut prefix = Prefix::select(&directory, bytes, verified, temporary_pass);
     if matches!(prefix, Prefix::OnTheFly | Prefix::Workbook)
         && directory::possible_encryption(bytes)
     {
@@ -546,8 +568,8 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         }
     }
     let mut pictures = None;
-    // Stock checks the project and WordBasic readers before the directory reader.
-    let vba_directory = if directory.streams.len() == 2
+    let plain_office = prefix == Prefix::Office;
+    let vba_directory = if (plain_office || directory.streams.len() == 2)
         && directory
             .streams
             .iter()
@@ -557,14 +579,12 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     } else {
         None
     };
-    for entry in &directory.streams {
+    for entry in office_entries(&directory.streams, plain_office) {
         if vba_directory.is_some() && named(entry, &["dir"]) {
             continue;
         }
         if temporary_pass && named(entry, &["_vba_project", "dir"]) {
-            let excluded = verified
-                && (directory.streams.len() == 1 || vba_directory.is_some())
-                && directory.plain_root_streams(bytes)
+            let excluded = prefix == Prefix::Office
                 && named(entry, &["_vba_project"])
                 && office::plain_project(&mut doc, &directory, entry, sink).inspect_err(|_| {
                     sink.record_native_stage(Stage::OleVbaProject, StageOutcome::Incomplete);
@@ -575,10 +595,16 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             }
             sink.record_native_stage(Stage::OleVbaProject, StageOutcome::Unrecognized);
             sink.record_native_stage(Stage::OleOfficeKind, StageOutcome::Unrecognized);
-            prefix = Prefix::PlainProject;
             continue;
         }
         let kind = office::kind(&mut doc, &directory, entry, sink)?;
+        if prefix == Prefix::Office && office::is_workbook(entry) {
+            if matches!(kind, office::Kind::Ordinary) {
+                sink.record_native_stage(Stage::OleTemporaryWorkbook, StageOutcome::Returned);
+            } else {
+                prefix = Prefix::Unknown;
+            }
+        }
         sink.record_native_stage(
             Stage::OleOfficeKind,
             if matches!(&kind, office::Kind::Unsupported) {
@@ -601,9 +627,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         }
     }
     if let Some(entry) = vba_directory {
-        let excluded = matches!(prefix, Prefix::Word | Prefix::PlainProject)
-            && directory.plain_root_streams(bytes)
-            && !directory::possible_encryption(bytes)
+        let excluded = prefix == Prefix::Office
             && office::directory_reader_excluded(&mut doc, &directory, entry, sink).inspect_err(
                 |_| {
                     sink.record_native_stage(Stage::OleVbaDirectory, StageOutcome::Incomplete);

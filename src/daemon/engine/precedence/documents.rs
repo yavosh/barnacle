@@ -520,44 +520,63 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     } else {
         false
     };
-    let mut survey = 0;
-    let mut vba_excluded = false;
+    // Stock surveys workbooks before the temporary project and Word readers.
+    // These workbooks must also qualify for the later raw directory walk.
+    let mut workbooks = 0;
+    let readers = temporary && !payload;
+    if readers {
+        while let [
+            Call(OleWorkbookSurvey, Returned),
+            Call(OleTemporaryWorkbook, Returned),
+            Call(OleOfficeKind, Returned),
+            next @ ..,
+        ] = rest
+        {
+            workbooks += 1;
+            rest = next;
+        }
+    }
+    let mut survey = workbooks;
+    let mut raw_only = workbooks > 0;
+    if readers
+        && let [
+            Call(OleVbaProject, Unrecognized),
+            Call(OleOfficeKind, Unrecognized),
+            next @ ..,
+        ] = rest
+    {
+        raw_only = true;
+        survey += 1;
+        rest = next;
+    }
     loop {
         rest = match rest {
-            // Stock surveys Word before attempting the directory reader.
-            [
-                Call(OleOfficeKind, Returned),
-                Call(OleVbaDirectory, Unrecognized),
-                Call(OleOfficeKind, Unrecognized),
-                next @ ..,
-            ] if temporary && !payload && survey == 0 => {
-                vba_excluded = true;
-                survey += 1;
-                next
-            }
-            // A plain project can have one directory. Its reader runs second.
-            [
-                Call(OleVbaProject, Unrecognized),
-                Call(OleOfficeKind, Unrecognized),
-                next @ ..,
-            ] if temporary && !payload && survey == 0 => {
-                vba_excluded = true;
-                next
-            }
-            [
-                Call(OleVbaDirectory, Unrecognized),
-                Call(OleOfficeKind, Unrecognized),
-                next @ ..,
-            ] if vba_excluded && survey == 1 => next,
             [
                 Call(OleWorkbookSurvey, Returned),
                 Call(OleOfficeKind, Returned),
                 next @ ..,
             ] if !temporary => next,
-            [Call(OleOfficeKind, Returned), next @ ..] if !vba_excluded => next,
+            [Call(OleOfficeKind, Returned), next @ ..] => next,
             _ => break,
         };
         survey += 1;
+    }
+    // A project or Word stream must select the temporary pass. The directory
+    // reader runs last, even if its stream precedes the selector in the file.
+    if workbooks > 0 && survey == workbooks {
+        return false;
+    }
+    if readers
+        && survey > 0
+        && let [
+            Call(OleVbaDirectory, Unrecognized),
+            Call(OleOfficeKind, Unrecognized),
+            next @ ..,
+        ] = rest
+    {
+        raw_only = true;
+        survey += 1;
+        rest = next;
     }
     let mut streams = 0;
     while let [Child(_), Call(OleStream, Returned), next @ ..] = rest {
@@ -591,7 +610,7 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     {
         return survey == streams + 1;
     }
-    if payload || vba_excluded {
+    if payload || raw_only {
         return false;
     }
     match eligibility {
