@@ -33,6 +33,7 @@ pub(super) struct InitialMatch {
 pub(in crate::objects) struct RawTypes {
     pub found: Option<&'static str>,
     pub offsets: Vec<RawType>,
+    pub zip_collection_capped: bool,
     cutoffs: Vec<(usize, usize)>,
     last_window: usize,
     stride: usize,
@@ -80,6 +81,7 @@ struct RawScanState<'a> {
     cutoffs: Vec<(usize, usize)>,
     winner: Option<Kind>,
     offsets: Vec<RawType>,
+    zip_collection_capped: bool,
     last_window: usize,
 }
 
@@ -151,6 +153,7 @@ impl Patterns {
                 cutoffs: Vec::new(),
                 winner: None,
                 offsets: Vec::new(),
+                zip_collection_capped: false,
                 last_window: 0,
             }),
         })
@@ -242,6 +245,7 @@ impl RawTypeScan<'_> {
         Ok(RawTypes {
             found: scan.winner.map(|kind| kind.destination.name),
             offsets: std::mem::take(&mut scan.offsets),
+            zip_collection_capped: scan.zip_collection_capped,
             cutoffs: std::mem::take(&mut scan.cutoffs),
             last_window: scan.last_window,
             stride: STOCK_WINDOW - self.overlap,
@@ -275,12 +279,17 @@ impl RawTypeScan<'_> {
                 scan.cutoffs.push((base, trigger));
             } else if kind.queues(self.required, multipart) {
                 let name = kind.destination.name;
-                for &offset in starts {
+                for (i, &offset) in starts.iter().enumerate() {
                     if !crate::objects::embedded::can_queue(
                         name,
                         scan.offsets.len(),
                         self.max_files,
                     ) {
+                        if name == "CL_TYPE_ZIPSFX" && !scan.zip_collection_capped {
+                            // Keep one witness for any number of discarded nonzero starts.
+                            scan.zip_collection_capped =
+                                starts[i..].iter().any(|&start| start != 0);
+                        }
                         break;
                     }
                     scan.offsets.try_reserve(1).map_err(io::Error::other)?;

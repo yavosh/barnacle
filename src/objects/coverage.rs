@@ -1,0 +1,544 @@
+use std::collections::BTreeMap;
+
+/// A common traversal call boundary, not an independent detector.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Stage {
+    Classification,
+    BeforeRawDispatch,
+    RawSignatureEvaluation,
+    RawTypeRecognition,
+    AfterRawDispatch,
+    EmbeddedHandler,
+    PdfInventory,
+    PdfCrossReference,
+    PdfPackedDirectory,
+    PdfPackedMembers,
+    PdfPhysicalObject,
+    PdfSecurity,
+    PdfStream,
+    PdfText,
+    PdfHookPre,
+    PdfHookParsed,
+    PdfHookPostDump,
+    PdfHookEnd,
+    ScriptNormalization,
+    ZipMembers,
+    ZipDirectory,
+    ZipMetadata,
+    ZipCandidate,
+    ZipEmbedded,
+    ZipLocalHeader,
+    ZipMember,
+    OleInventory,
+    OleStream,
+    OleMso,
+    OleNativePayload,
+    OleOfficeKind,
+    OleVbaEligibility,
+    OleTemporaryPass,
+    OleWorkbookSurvey,
+    OleWorkbookPass,
+    OlePowerPoint,
+    Finalization,
+}
+
+// Keep the gate's object-stage inventory in sync with the receipt variants.
+macro_rules! object_receipt_stages {
+    ($($stage:ident),+ $(,)?) => {
+        /// Receipt boundaries with separate stages for raw recognition.
+        #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+        pub enum ReceiptStage {
+            $($stage,)+
+            Finalization,
+        }
+
+        impl ReceiptStage {
+            pub const OBJECT_STAGES: &[Self] = &[$(Self::$stage),+];
+        }
+    };
+}
+
+object_receipt_stages! {
+    Classification,
+    BeforeRawDispatch,
+    RawSignatureEvaluation,
+    RawTypePrepare,
+    RawTypeFinish,
+    RawTypeDispatch,
+    AfterRawDispatch,
+    EmbeddedHandler,
+    PdfInventory,
+    PdfCrossReference,
+    PdfPackedDirectory,
+    PdfPackedMembers,
+    PdfPhysicalObject,
+    PdfSecurity,
+    PdfStream,
+    PdfText,
+    PdfHookPre,
+    PdfHookParsed,
+    PdfHookPostDump,
+    PdfHookEnd,
+    ScriptNormalization,
+    ZipMembers,
+    ZipDirectory,
+    ZipCentralMetadata,
+    ZipLocalMetadata,
+    ZipCandidate,
+    ZipEmbedded,
+    ZipLocalHeader,
+    ZipMember,
+    OleInventory,
+    OleStream,
+    OleMso,
+    OleNativePayload,
+    OleOfficeKind,
+    OleVbaEligibility,
+    OleTemporaryPass,
+    OleWorkbookSurvey,
+    OleWorkbookPass,
+    OlePowerPoint,
+}
+
+impl ReceiptStage {
+    fn aggregate(self) -> Stage {
+        match self {
+            Self::RawTypePrepare | Self::RawTypeFinish | Self::RawTypeDispatch => {
+                Stage::RawTypeRecognition
+            }
+            Self::Classification => Stage::Classification,
+            Self::BeforeRawDispatch => Stage::BeforeRawDispatch,
+            Self::RawSignatureEvaluation => Stage::RawSignatureEvaluation,
+            Self::AfterRawDispatch => Stage::AfterRawDispatch,
+            Self::EmbeddedHandler => Stage::EmbeddedHandler,
+            Self::PdfInventory => Stage::PdfInventory,
+            Self::PdfCrossReference => Stage::PdfCrossReference,
+            Self::PdfPackedDirectory => Stage::PdfPackedDirectory,
+            Self::PdfPackedMembers => Stage::PdfPackedMembers,
+            Self::PdfPhysicalObject => Stage::PdfPhysicalObject,
+            Self::PdfSecurity => Stage::PdfSecurity,
+            Self::PdfStream => Stage::PdfStream,
+            Self::PdfText => Stage::PdfText,
+            Self::PdfHookPre => Stage::PdfHookPre,
+            Self::PdfHookParsed => Stage::PdfHookParsed,
+            Self::PdfHookPostDump => Stage::PdfHookPostDump,
+            Self::PdfHookEnd => Stage::PdfHookEnd,
+            Self::ScriptNormalization => Stage::ScriptNormalization,
+            Self::ZipMembers => Stage::ZipMembers,
+            Self::ZipDirectory => Stage::ZipDirectory,
+            Self::ZipCentralMetadata | Self::ZipLocalMetadata => Stage::ZipMetadata,
+            Self::ZipCandidate => Stage::ZipCandidate,
+            Self::ZipEmbedded => Stage::ZipEmbedded,
+            Self::ZipLocalHeader => Stage::ZipLocalHeader,
+            Self::ZipMember => Stage::ZipMember,
+            Self::OleInventory => Stage::OleInventory,
+            Self::OleStream => Stage::OleStream,
+            Self::OleMso => Stage::OleMso,
+            Self::OleNativePayload => Stage::OleNativePayload,
+            Self::OleOfficeKind => Stage::OleOfficeKind,
+            Self::OleVbaEligibility => Stage::OleVbaEligibility,
+            Self::OleTemporaryPass => Stage::OleTemporaryPass,
+            Self::OleWorkbookSurvey => Stage::OleWorkbookSurvey,
+            Self::OleWorkbookPass => Stage::OleWorkbookPass,
+            Self::OlePowerPoint => Stage::OlePowerPoint,
+            Self::Finalization => Stage::Finalization,
+        }
+    }
+
+    fn native(stage: Stage) -> Option<Self> {
+        Some(match stage {
+            Stage::PdfInventory => Self::PdfInventory,
+            Stage::PdfCrossReference => Self::PdfCrossReference,
+            Stage::PdfPackedDirectory => Self::PdfPackedDirectory,
+            Stage::PdfPackedMembers => Self::PdfPackedMembers,
+            Stage::PdfPhysicalObject => Self::PdfPhysicalObject,
+            Stage::PdfSecurity => Self::PdfSecurity,
+            Stage::PdfStream => Self::PdfStream,
+            Stage::PdfText => Self::PdfText,
+            Stage::PdfHookPre => Self::PdfHookPre,
+            Stage::PdfHookParsed => Self::PdfHookParsed,
+            Stage::PdfHookPostDump => Self::PdfHookPostDump,
+            Stage::PdfHookEnd => Self::PdfHookEnd,
+            Stage::ScriptNormalization => Self::ScriptNormalization,
+            Stage::ZipMembers => Self::ZipMembers,
+            Stage::ZipDirectory => Self::ZipDirectory,
+            Stage::ZipCandidate => Self::ZipCandidate,
+            Stage::ZipEmbedded => Self::ZipEmbedded,
+            Stage::ZipLocalHeader => Self::ZipLocalHeader,
+            Stage::ZipMember => Self::ZipMember,
+            Stage::OleInventory => Self::OleInventory,
+            Stage::OleStream => Self::OleStream,
+            Stage::OleMso => Self::OleMso,
+            Stage::OleNativePayload => Self::OleNativePayload,
+            Stage::OleOfficeKind => Self::OleOfficeKind,
+            Stage::OleVbaEligibility => Self::OleVbaEligibility,
+            Stage::OleTemporaryPass => Self::OleTemporaryPass,
+            Stage::OleWorkbookSurvey => Self::OleWorkbookSurvey,
+            Stage::OleWorkbookPass => Self::OleWorkbookPass,
+            Stage::OlePowerPoint => Self::OlePowerPoint,
+            _ => return None,
+        })
+    }
+}
+
+/// Type names are static scanner classifications, never input names.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum StageScope {
+    Object(&'static str),
+    Scan,
+}
+
+/// Observed return from a common call. No entry means the call was not observed.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum StageOutcome {
+    /// The call returned normally, without proving complete coverage.
+    Returned,
+    /// A dispatcher returned unrecognized, or a stage produced no scan-eligible output.
+    Unrecognized,
+    /// The call indicated a stop or left a pending traversal stop.
+    Stopped,
+    /// The call indicated incomplete or left a pending incomplete verdict.
+    Incomplete,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StageCount {
+    pub scope: StageScope,
+    pub stage: Stage,
+    pub outcome: StageOutcome,
+    pub count: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiptKind {
+    Classified,
+    Virtual,
+    Embedded,
+}
+
+/// Observed termination or consumed stop of a map or view.
+/// Returned is not proof of complete coverage.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ReceiptTerminal {
+    Returned,
+    Skipped,
+    Stopped,
+    Incomplete,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReceiptObservation {
+    pub scope: StageScope,
+    pub stage: ReceiptStage,
+    pub outcome: StageOutcome,
+    pub count: u64,
+}
+
+/// Observations attributed to one object or view, not a full execution trace.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptPattern {
+    pub kind: ReceiptKind,
+    pub root: bool,
+    pub initial_type: &'static str,
+    pub encountered_types: Vec<&'static str>,
+    pub observations: Vec<ReceiptObservation>,
+    pub terminal: ReceiptTerminal,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct ReceiptCount {
+    pub pattern: ReceiptPattern,
+    pub count: u64,
+}
+
+type Observations = BTreeMap<(StageScope, ReceiptStage, StageOutcome), u64>;
+
+#[derive(Debug)]
+struct Frame {
+    id: u64,
+    kind: ReceiptKind,
+    root: bool,
+    initial_type: Option<&'static str>,
+    current_type: Option<&'static str>,
+    encountered_types: Vec<&'static str>,
+    observations: Observations,
+    terminal: ReceiptTerminal,
+}
+
+impl Frame {
+    fn encounter(&mut self, file_type: &'static str) {
+        self.current_type = Some(file_type);
+        if !self.encountered_types.contains(&file_type) {
+            self.encountered_types.push(file_type);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct FrameToken {
+    id: u64,
+    depth: usize,
+}
+
+const MAX_PATTERNS: usize = 256;
+const MAX_ACTIVE_FRAMES: usize = 128;
+
+/// Counts call returns and groups identical object receipts. No count proves parser coverage.
+/// Raw type preparation, finishing, and dispatch retain one aggregate stage.
+#[derive(Debug, Default)]
+pub struct StageEvidence {
+    counts: BTreeMap<(StageScope, Stage, StageOutcome), u64>,
+    frames: Vec<Frame>,
+    receipts: Vec<ReceiptCount>,
+    overflow_depth: usize,
+    next_id: u64,
+    invalid: bool,
+}
+
+fn increment(count: &mut u64, invalid: &mut bool) {
+    match count.checked_add(1) {
+        Some(next) => *count = next,
+        None => *invalid = true,
+    }
+}
+impl StageEvidence {
+    pub(super) fn open(
+        &mut self,
+        kind: ReceiptKind,
+        initial_type: Option<&'static str>,
+    ) -> FrameToken {
+        let id = self.next_id;
+        increment(&mut self.next_id, &mut self.invalid);
+        if self.overflow_depth > 0 || self.frames.len() == MAX_ACTIVE_FRAMES {
+            self.invalid = true;
+            self.overflow_depth = self.overflow_depth.saturating_add(1);
+        } else {
+            let mut frame = Frame {
+                id,
+                kind,
+                root: kind == ReceiptKind::Classified && self.frames.is_empty(),
+                initial_type,
+                current_type: None,
+                encountered_types: Vec::new(),
+                observations: BTreeMap::new(),
+                terminal: ReceiptTerminal::Returned,
+            };
+            if let Some(file_type) = initial_type {
+                frame.encounter(file_type);
+            }
+            self.frames.push(frame);
+        }
+        FrameToken {
+            id,
+            depth: self.frames.len().saturating_add(self.overflow_depth),
+        }
+    }
+
+    pub(super) fn identify(&mut self, file_type: &'static str) {
+        if self.overflow_depth > 0 {
+            return;
+        }
+        match self.frames.last_mut() {
+            Some(frame)
+                if frame.initial_type.is_none() && frame.kind == ReceiptKind::Classified =>
+            {
+                frame.initial_type = Some(file_type);
+                frame.encounter(file_type);
+            }
+            _ => self.invalid = true,
+        }
+    }
+
+    pub(super) fn encounter(&mut self, file_type: &'static str) {
+        if self.overflow_depth > 0 {
+            return;
+        }
+        match self.frames.last_mut() {
+            Some(frame) if frame.initial_type.is_some() => frame.encounter(file_type),
+            _ => self.invalid = true,
+        }
+    }
+
+    pub(super) fn mark_terminal(&mut self, terminal: ReceiptTerminal) {
+        if self.overflow_depth > 0 {
+            return;
+        }
+        match self.frames.last_mut() {
+            Some(frame) => frame.terminal = frame.terminal.max(terminal),
+            None => self.invalid = true,
+        }
+    }
+
+    pub(super) fn close(&mut self, token: FrameToken, terminal: ReceiptTerminal) {
+        let depth = self.frames.len().saturating_add(self.overflow_depth);
+        if depth == 0 || depth != token.depth {
+            self.invalid = true;
+            return;
+        }
+        if self.overflow_depth > 0 {
+            self.overflow_depth -= 1;
+            return;
+        }
+        if !self.frames.last().is_some_and(|frame| frame.id == token.id) {
+            self.invalid = true;
+            return;
+        }
+        let frame = self.frames.pop().expect("checked frame depth");
+        let Some(initial_type) = frame.initial_type else {
+            self.invalid = true;
+            return;
+        };
+        let pattern = ReceiptPattern {
+            kind: frame.kind,
+            root: frame.root,
+            initial_type,
+            encountered_types: frame.encountered_types,
+            observations: frame
+                .observations
+                .into_iter()
+                .map(|((scope, stage, outcome), count)| ReceiptObservation {
+                    scope,
+                    stage,
+                    outcome,
+                    count,
+                })
+                .collect(),
+            terminal: frame.terminal.max(terminal),
+        };
+        if let Some(existing) = self
+            .receipts
+            .iter_mut()
+            .find(|existing| existing.pattern == pattern)
+        {
+            increment(&mut existing.count, &mut self.invalid);
+        } else if self.receipts.len() == MAX_PATTERNS {
+            self.invalid = true;
+        } else {
+            self.receipts.push(ReceiptCount { pattern, count: 1 });
+        }
+    }
+
+    pub(super) fn record(&mut self, scope: StageScope, stage: ReceiptStage, outcome: StageOutcome) {
+        increment(
+            self.counts
+                .entry((scope, stage.aggregate(), outcome))
+                .or_default(),
+            &mut self.invalid,
+        );
+        match scope {
+            StageScope::Scan => {
+                if stage != ReceiptStage::Finalization
+                    || !self.frames.is_empty()
+                    || self.overflow_depth > 0
+                {
+                    self.invalid = true;
+                }
+            }
+            StageScope::Object(file_type) => {
+                if self.overflow_depth > 0 {
+                    return;
+                }
+                match self.frames.last_mut() {
+                    Some(frame)
+                        if stage != ReceiptStage::Finalization
+                            && frame.encountered_types.contains(&file_type) =>
+                    {
+                        increment(
+                            frame
+                                .observations
+                                .entry((scope, stage, outcome))
+                                .or_default(),
+                            &mut self.invalid,
+                        );
+                    }
+                    _ => self.invalid = true,
+                }
+            }
+        }
+    }
+
+    pub(super) fn record_native(
+        &mut self,
+        layer_type: Option<&'static str>,
+        stage: Stage,
+        outcome: StageOutcome,
+    ) {
+        self.record_native_receipt(layer_type, ReceiptStage::native(stage), outcome);
+    }
+
+    pub(super) fn record_native_receipt(
+        &mut self,
+        layer_type: Option<&'static str>,
+        stage: Option<ReceiptStage>,
+        outcome: StageOutcome,
+    ) {
+        let current = self.frames.last().and_then(|frame| frame.current_type);
+        if self.overflow_depth > 0 {
+            // The omitted frame has no reliable type identity.
+            return;
+        }
+        match (stage, current, layer_type) {
+            (Some(stage), Some(file_type), Some(layer_type)) if file_type == layer_type => {
+                self.record(StageScope::Object(file_type), stage, outcome)
+            }
+            _ => self.invalid = true,
+        }
+    }
+
+    pub fn count(&self, scope: StageScope, stage: Stage, outcome: StageOutcome) -> u64 {
+        self.counts
+            .get(&(scope, stage, outcome))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = StageCount> + '_ {
+        self.counts
+            .iter()
+            .map(|(&(scope, stage, outcome), &count)| StageCount {
+                scope,
+                stage,
+                outcome,
+                count,
+            })
+    }
+
+    pub fn receipts(&self) -> impl Iterator<Item = &ReceiptCount> {
+        self.receipts.iter()
+    }
+
+    /// Grouped receipt counts account for all observed object calls.
+    /// This does not prove all applicable calls occurred or all objects were admitted.
+    pub fn receipts_accounted(&self) -> bool {
+        if self.invalid || !self.frames.is_empty() || self.overflow_depth != 0 {
+            return false;
+        }
+        let mut attributed = BTreeMap::<_, u64>::new();
+        for receipt in &self.receipts {
+            for observation in &receipt.pattern.observations {
+                let Some(weighted) = receipt.count.checked_mul(observation.count) else {
+                    return false;
+                };
+                let entry = attributed
+                    .entry((
+                        observation.scope,
+                        observation.stage.aggregate(),
+                        observation.outcome,
+                    ))
+                    .or_default();
+                let Some(total) = entry.checked_add(weighted) else {
+                    return false;
+                };
+                *entry = total;
+            }
+        }
+        self.counts
+            .iter()
+            .filter(|((scope, _, _), _)| matches!(scope, StageScope::Object(_)))
+            .eq(attributed.iter())
+    }
+}
+
+#[cfg(test)]
+mod tests;

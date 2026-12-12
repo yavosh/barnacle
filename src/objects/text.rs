@@ -1,5 +1,5 @@
 //! Typed streams produced by the stock HTML, script, and mail parsers.
-use super::{ChildSink, Handling, ObjectBytes, Snapshot, classify::Parser};
+use super::{ChildSink, Handling, ObjectBytes, Snapshot, Stage, StageOutcome, classify::Parser};
 use crate::body::Target;
 use std::io::{self, Write};
 use std::path::Path;
@@ -258,13 +258,15 @@ pub(super) fn after_raw(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Ha
 }
 
 pub(super) fn script(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
-    Ok(
-        if bytes.len() as u64 <= sink.text_limits().2 && sink.script_view(bytes)? {
-            Handling::Stopped
-        } else {
-            Handling::Complete
-        },
-    )
+    if bytes.len() as u64 > sink.text_limits().2 {
+        sink.record_native_stage(Stage::ScriptNormalization, StageOutcome::Unrecognized);
+        return Ok(Handling::Complete);
+    }
+    Ok(if sink.script_view(bytes)? {
+        Handling::Stopped
+    } else {
+        Handling::Complete
+    })
 }
 
 #[cfg(test)]

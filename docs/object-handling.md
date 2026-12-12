@@ -143,11 +143,13 @@ Both also match an outer PE hash before processing a nested PE resource.
 [ELF comparisons](../tests/object_macho.rs) · [Embedded PE comparisons](../tests/object_embedded.rs)
 
 Barnacle unpacks qualified UPX 3.96, 4.2.4, and 5.3.1 PE32 files that use NRV2B, NRV2D, or NRV2E.
+It also unpacks the UPX 3.01 NRV2B layout from Debian's `clam-upx.exe` test fixture.
 Before decoding, stock rounds the UPX0 and UPX1 virtual sizes up to 0x1000 and adds them.
 It checks that sum against `MaxFileSize` and the remaining `MaxScanSize`. Barnacle applies the same check.
 Barnacle rebuilds only the layout that the tests verify. It scans the rebuilt image as a child object.
 In that layout, the file alignment is 0x200, and UPX1's raw pointer is a multiple of it.
-UPX0 starts at RVA 0x1000, and the stream starts 0x15 bytes into UPX1.
+UPX0 starts at RVA 0x1000. The UPX 3.01 stream starts at offset zero within UPX1.
+The newer releases use stream offset 0x15 within UPX1.
 The original sections are contiguous, so stock's sequential layout and the RVA layout agree.
 Other layouts return incomplete coverage.
 A whole-file hash of the packed file wins over the unpacked child. `ScanPE no` disables unpacking.

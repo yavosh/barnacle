@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -20,6 +21,8 @@ use std::time::Duration;
 
 const REVISION: &str = "1.4.3+dfsg-1";
 const STOCK: &str = "/usr/sbin/clamd";
+const EICAR_CASES: [&str; 2] = ["eicar", "eicar-gzip"];
+const EICAR_SIGNATURE: &str = "Eicar-Test-Signature";
 const ARCHIVES: [(&str, &str); 3] = [
     (
         "daily.cvd",
@@ -120,11 +123,11 @@ fn tcp_request(addr: SocketAddr, bytes: &[u8]) -> io::Result<String> {
     exchange(socket, bytes)
 }
 
-fn profile(executable: &Path, official: Option<&Path>) -> io::Result<Value> {
+fn profile(executable: &Path, official: Option<&Path>, include_eicar: bool) -> io::Result<Value> {
     let temporary = tempfile::tempdir_in("/tmp")?;
     let root = temporary.path();
     let hashes = prepare_database(&root.join("db"), official)?;
-    let corpus = fixtures::corpus()?;
+    let corpus = fixtures::corpus(official.is_some() && include_eicar)?;
     for (name, data) in &corpus {
         fs::write(root.join(name), data)?;
     }
@@ -176,7 +179,7 @@ fn verify_package(program: &str, args: &[&str], expected: &str) -> io::Result<()
     Ok(())
 }
 
-fn capture(executable: &Path, db: &Path) -> io::Result<Value> {
+fn capture(executable: &Path, db: &Path, include_eicar: bool) -> io::Result<Value> {
     verify_package("dpkg", &["--print-architecture"], "arm64")?;
     verify_package(
         "dpkg-query",
@@ -184,9 +187,9 @@ fn capture(executable: &Path, db: &Path) -> io::Result<Value> {
         REVISION,
     )?;
     Ok(json!({
-        "schema": 1, "architecture": "arm64", "reference_package": REVISION, "client_package": REVISION,
+        "schema": if include_eicar { 2 } else { 1 }, "architecture": "arm64", "reference_package": REVISION, "client_package": REVISION,
         "config_template": CONFIG,
-        "profiles": {"local": profile(executable, None)?, "official": profile(executable, Some(db))?}
+        "profiles": {"local": profile(executable, None, false)?, "official": profile(executable, Some(db), include_eicar)?}
     }))
 }
 
@@ -213,8 +216,20 @@ fn compare(expected: &Value, actual: &Value) -> io::Result<()> {
     mismatch("", expected, actual)
 }
 
+// Schema 1 uses the historical corpus. Schema 2 adds official EICAR controls.
+fn reference_includes_eicar(report: &Value) -> io::Result<bool> {
+    match report["schema"].as_u64() {
+        Some(1) => Ok(false),
+        Some(2) => Ok(true),
+        _ => Err(io::Error::other(
+            "unsupported compatibility reference schema",
+        )),
+    }
+}
+
 // A fresh reference must exercise both detections and failures before it is trusted.
 fn validate_reference(report: &Value) -> io::Result<()> {
+    let include_eicar = reference_includes_eicar(report)?;
     for profile in ["local", "official"] {
         let results = &report["profiles"][profile];
         for name in ["clean", "detected", "nested", "competing", "limit"] {
@@ -250,6 +265,29 @@ fn validate_reference(report: &Value) -> io::Result<()> {
                 return Err(io::Error::other(format!(
                     "reference {profile}/{mode}: expected exit {expected}, got {}",
                     clients[mode]
+                )));
+            }
+        }
+        for name in EICAR_CASES {
+            let mode = format!("stream-{name}");
+            if include_eicar && profile == "official" {
+                let expected = scan_result(format!("stream: {EICAR_SIGNATURE} FOUND\0"));
+                let result = &results["scans"][name]["instream"];
+                if result != &expected {
+                    return Err(io::Error::other(format!(
+                        "reference {profile}/{name}: expected {expected}, got {result}"
+                    )));
+                }
+                let expected = json!({"exit": 1, "stdout": format!("{{root}}/{name}: {EICAR_SIGNATURE} FOUND\n"), "stderr": ""});
+                if clients[&mode] != expected {
+                    return Err(io::Error::other(format!(
+                        "reference {profile}/{mode}: expected {expected}, got {}",
+                        clients[&mode]
+                    )));
+                }
+            } else if results["scans"].get(name).is_some() || clients.get(&mode).is_some() {
+                return Err(io::Error::other(format!(
+                    "unexpected EICAR control in {profile}"
                 )));
             }
         }
@@ -293,16 +331,28 @@ fn incomplete_client(name: &str, path_mode: bool) -> Value {
     json!({"exit": 2, "stdout": format!("{{root}}/{name}: {prefix}unsupported detection coverage. ERROR\n"), "stderr": ""})
 }
 
+fn record_includes_eicar(op: &OsStr) -> Option<bool> {
+    match op.to_str()? {
+        "record" => Some(false),
+        "record-stage1" => Some(true),
+        _ => None,
+    }
+}
+
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
-        [op, db] if op == "record" => {
+        [op, db] if record_includes_eicar(op).is_some() => {
             verify_package(
                 "dpkg-query",
                 &["-W", "-f=${Version}", "clamav-daemon"],
                 REVISION,
             )?;
-            let report = capture(Path::new(STOCK), Path::new(db))?;
+            let report = capture(
+                Path::new(STOCK),
+                Path::new(db),
+                record_includes_eicar(op).expect("recognized recording mode"),
+            )?;
             validate_reference(&report)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
@@ -312,7 +362,11 @@ fn main() -> io::Result<()> {
             if op == "check-partial" {
                 reference = partial_reference(reference)?;
             }
-            let report = capture(Path::new(exe), Path::new(db))?;
+            let report = capture(
+                Path::new(exe),
+                Path::new(db),
+                reference_includes_eicar(&reference)?,
+            )?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             compare(&reference, &report)
         }
@@ -325,7 +379,7 @@ fn main() -> io::Result<()> {
             Ok(())
         }
         _ => Err(io::Error::other(
-            "usage: compat_oracle record OFFICIAL_DB | check|check-partial OFFICIAL_DB DAEMON REFERENCE.json | compare REFERENCE.json OBSERVED.json | corpus OFFICIAL_DB BARNACLE_EXE CORPUS_DIR",
+            "usage: compat_oracle record|record-stage1 OFFICIAL_DB | check|check-partial OFFICIAL_DB DAEMON REFERENCE.json | compare REFERENCE.json OBSERVED.json | corpus OFFICIAL_DB BARNACLE_EXE CORPUS_DIR",
         )),
     }
 }
@@ -356,6 +410,97 @@ mod tests {
             *observed.pointer_mut(pointer).unwrap() = wrong;
             assert!(compare(&expected, &observed).is_err());
         }
+    }
+
+    #[test]
+    fn stage1_recording_requires_explicit_mode() {
+        assert_eq!(record_includes_eicar(OsStr::new("record")), Some(false));
+        assert_eq!(
+            record_includes_eicar(OsStr::new("record-stage1")),
+            Some(true)
+        );
+        assert_eq!(record_includes_eicar(OsStr::new("other")), None);
+    }
+
+    #[test]
+    fn historical_reference_keeps_the_original_fixture_set() -> io::Result<()> {
+        let mut stock: Value =
+            serde_json::from_str(include_str!("../docs/compat-reference.json")).unwrap();
+        stock["schema"] = json!(1);
+        for name in EICAR_CASES {
+            stock["profiles"]["official"]["scans"]
+                .as_object_mut()
+                .unwrap()
+                .remove(name);
+            stock["profiles"]["official"]["clamdscan"]
+                .as_object_mut()
+                .unwrap()
+                .remove(&format!("stream-{name}"));
+        }
+        assert!(!reference_includes_eicar(&stock)?);
+        let partial = partial_reference(stock)?;
+        assert!(!reference_includes_eicar(&partial)?);
+        assert_eq!(fixtures::corpus(false)?.len(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn stage1_reference_preserves_exact_official_eicar_findings() -> io::Result<()> {
+        let mut stock: Value =
+            serde_json::from_str(include_str!("../docs/compat-reference.json")).unwrap();
+        stock["schema"] = json!(2);
+        let corpus = fixtures::corpus(true)?;
+        let mut decompressed = Vec::new();
+        io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(corpus["eicar-gzip"].as_slice()),
+            &mut decompressed,
+        )?;
+        assert_eq!(decompressed, corpus["eicar"]);
+        for name in EICAR_CASES {
+            let bytes = &corpus[name];
+            stock["profiles"]["official"]["scans"][name] = json!({
+                "sha256": fixtures::hex(&Sha256::digest(bytes)),
+                "bytes": bytes.len(),
+                "instream": scan_result(format!("stream: {EICAR_SIGNATURE} FOUND\0")),
+            });
+            stock["profiles"]["official"]["clamdscan"][format!("stream-{name}")] = json!({
+                "exit": 1, "stdout": format!("{{root}}/{name}: {EICAR_SIGNATURE} FOUND\n"), "stderr": "",
+            });
+        }
+        let expected = partial_reference(stock.clone())?;
+        for name in EICAR_CASES {
+            assert_eq!(
+                expected["profiles"]["official"]["scans"][name],
+                stock["profiles"]["official"]["scans"][name]
+            );
+            let mode = format!("stream-{name}");
+            assert_eq!(
+                expected["profiles"]["official"]["clamdscan"][&mode],
+                stock["profiles"]["official"]["clamdscan"][&mode]
+            );
+            assert!(expected["profiles"]["local"]["scans"].get(name).is_none());
+        }
+        assert_eq!(
+            expected["profiles"]["official"]["scans"]["clean"]["instream"]["verdict"],
+            "error"
+        );
+        for (pointer, wrong) in [
+            (
+                "/profiles/official/scans/eicar/instream/signature",
+                json!("Other"),
+            ),
+            ("/profiles/official/scans/eicar-gzip/instream", json!(null)),
+            ("/profiles/official/clamdscan/stream-eicar/exit", json!(0)),
+            (
+                "/profiles/official/clamdscan/stream-eicar-gzip/exit",
+                json!(2),
+            ),
+        ] {
+            let mut invalid = stock.clone();
+            *invalid.pointer_mut(pointer).unwrap() = wrong;
+            assert!(partial_reference(invalid).is_err(), "{pointer}");
+        }
+        Ok(())
     }
 
     #[test]

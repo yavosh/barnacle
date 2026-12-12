@@ -79,7 +79,7 @@ fn loader_checks_eligible_records_after_name_token_ignores() -> io::Result<()> {
     };
     assert_eq!(
         table
-            .zip_rules()
+            .zip_rules("CL_TYPE_ZIP")
             .filter_map(|rule| rule.match_name(10, &member))
             .collect::<Vec<_>>(),
         ["Official", "Local.UNOFFICIAL"]
@@ -122,7 +122,7 @@ fn legacy_crc_matches_only_legacy_rules_and_preserves_load_order() -> io::Result
     };
     let matches = |member: &Member<'_>| {
         table
-            .zip_rules()
+            .zip_rules("CL_TYPE_ZIP")
             .filter_map(|rule| rule.match_name(10, member))
             .collect::<Vec<_>>()
     };

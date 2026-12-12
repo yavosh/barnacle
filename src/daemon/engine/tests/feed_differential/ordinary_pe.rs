@@ -41,12 +41,9 @@ fn compiler_corpus() -> io::Result<Vec<Vec<u8>>> {
 #[ignore = "requires pinned Debian clamd, verified archives, and BARNACLE_ORDINARY_PE_DIR"]
 fn signed_ordinary_pe_qualification() -> io::Result<()> {
     let cases = compiler_corpus()?;
-    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let later = later_daily_from_env()?;
     let mut total = Summary::default();
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
         for enabled in [true, false] {
@@ -63,27 +60,10 @@ fn signed_ordinary_pe_qualification() -> io::Result<()> {
                     .map(|bytes| stock_outcome(&socket, bytes))
                     .collect::<Vec<_>>()
             };
-            let mut db = Generation::load(&f.config)?;
+            let db = Generation::load(&f.config)?;
             assert_eq!(db.version(), version);
-            assert!(db.partial_only);
-            qualification::take();
+            assert!(db.has_archive);
             qualification::take_distinct();
-            let gated = cases
-                .iter()
-                .filter(|bytes| {
-                    reported(db.scan_checked(bytes.as_slice(), || Ok(()))) == Outcome::Incomplete
-                })
-                .count();
-            assert_eq!(gated, cases.len(), "ordinary PE production gate");
-            assert_eq!(qualification::take(), qualification::Counts::default());
-            assert_eq!(
-                qualification::take_distinct(),
-                qualification::DistinctCounts::default()
-            );
-
-            // Match the existing test-only qualification profile.
-            db.partial_only = false;
-            db.needs_hashes = db.has_hash_rules;
             let mut summary = Summary::default();
             let mut exercised = qualification::Counts::default();
             let mut boundary_disagreements = 0;
@@ -107,7 +87,7 @@ fn signed_ordinary_pe_qualification() -> io::Result<()> {
             }
             let distinct = qualification::take_distinct();
             println!(
-                "{version}\tBytecode={enabled}\tgated_incomplete={gated}\tsummary={summary:?}\tboundary_disagreements={boundary_disagreements}\tinvocations={exercised:?}\tdistinct={distinct:?}"
+                "{version}\tBytecode={enabled}\tsummary={summary:?}\tboundary_disagreements={boundary_disagreements}\tinvocations={exercised:?}\tdistinct={distinct:?}"
             );
             assert_eq!(
                 summary.complete_misses,

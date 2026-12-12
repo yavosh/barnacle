@@ -1,5 +1,5 @@
 //! Scan external-object records from the top level of a PowerPoint Document stream.
-use super::{ChildSink, Document, Handling, Input, Inventory, Stream};
+use super::{ChildSink, Document, Handling, Input, Inventory, Stage, StageOutcome, Stream};
 use crate::objects::Snapshot;
 use flate2::read::ZlibDecoder;
 use std::{
@@ -76,6 +76,20 @@ fn scan_at(
 }
 
 pub(super) fn scan(
+    doc: &mut Document,
+    dir: &Inventory,
+    entry: &Stream,
+    sink: &mut dyn ChildSink,
+) -> io::Result<Option<Handling>> {
+    let result = scan_document(doc, dir, entry, sink)?;
+    match result {
+        Some(handling) => sink.record_native_handling(Stage::OlePowerPoint, handling),
+        None => sink.record_native_stage(Stage::OlePowerPoint, StageOutcome::Unrecognized),
+    }
+    Ok(result)
+}
+
+fn scan_document(
     doc: &mut Document,
     dir: &Inventory,
     entry: &Stream,

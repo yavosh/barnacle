@@ -16,17 +16,30 @@ fn sample(label: &str) -> Vec<u8> {
     bytes
 }
 
-pub fn corpus() -> io::Result<BTreeMap<&'static str, Vec<u8>>> {
-    let detected = sample("barnacle-detected");
+fn gzip(bytes: &[u8]) -> io::Result<Vec<u8>> {
     let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
-    gzip.write_all(&detected)?;
-    Ok(BTreeMap::from([
+    gzip.write_all(bytes)?;
+    gzip.finish()
+}
+
+pub fn corpus(official_eicar: bool) -> io::Result<BTreeMap<&'static str, Vec<u8>>> {
+    let detected = sample("barnacle-detected");
+    let nested = gzip(&detected)?;
+    let mut cases = BTreeMap::from([
         ("clean", sample("barnacle-clean")),
         ("detected", detected),
-        ("nested", gzip.finish()?),
+        ("nested", nested),
         ("competing", sample("barnacle-competing")),
         ("limit", vec![b'a'; 1025]),
-    ]))
+    ]);
+    if official_eicar {
+        // The public, harmless antivirus test file; no malware signature synthesis.
+        const EICAR: &[u8; 68] =
+            br"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+        cases.insert("eicar", EICAR.to_vec());
+        cases.insert("eicar-gzip", gzip(EICAR)?);
+    }
+    Ok(cases)
 }
 
 pub fn write_rules(db: &Path) -> io::Result<()> {

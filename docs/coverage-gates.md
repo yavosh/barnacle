@@ -1,0 +1,353 @@
+# Coverage gate qualification
+
+Track the evidence required by [issue #102](https://github.com/yavosh/barnacle/issues/102).
+The Stage 1 candidate is experimental. Keep stock clamd authoritative for upload decisions.
+Do not activate the candidate before the acceptance criteria pass.
+
+## Stage 1 publication policy
+
+Report a finding only after the production scanner selects it.
+When the archive traversal records an omitted object or a limit, keep the incomplete-scan response.
+Defer publication of deferred findings until their type groups qualify.
+Ordinary misses remain incomplete. The root size and tiny-file policies remain separate.
+Scan-time expiry reports the enabled limit alert when no allowlist is active.
+With alerts disabled or an active allowlist, expiry returns the incomplete-scan error.
+
+The scanner records the traversal verdict, whether finalization selected a deferred finding, and whether a limit occurred.
+It also records tiny, ignored, and trusted objects omitted by common visit paths.
+The result records the first classified root type and each distinct encountered type.
+This includes reclassified objects and match-only views.
+Tracked native handler omissions have a separate flag.
+The flag covers an OLE pass skipped at the scan budget and encrypted ZIP members whose contents Barnacle skips.
+The `finished` flag means root traversal reached finalization without a pending or consumed stop verdict.
+A direct finding can stop traversal and still publish if no recorded omission or limit blocks publication.
+The daemon applies the archive publication policy to this evidence.
+Other native parser-level omissions that bypass the common visit paths remain untracked.
+These flags do not establish that every enabled stage or object type received complete coverage.
+[Traversal](../src/objects.rs) · [Daemon policy](../src/daemon/engine.rs) · [Policy tests](../src/daemon/engine/tests.rs)
+
+The [stage evidence](../src/objects/coverage.rs) counts observed common dispatch returns by type, stage, and outcome.
+A normal return does not establish complete parser coverage.
+An unrecognized dispatch does not establish a qualified policy exclusion.
+An unobserved stage has no count.
+The aggregate cannot establish that each individual object completed its required stages.
+Per-object receipts now record the observed call boundaries for each classified object, virtual view, and embedded map.
+They distinguish the root and retain reclassifications within the same receipt.
+Identical receipts share an occurrence count.
+The ledger limits active frames and distinct receipt patterns; overflow rejects qualification.
+The ledger checks attribution and aggregate counts against the grouped receipts.
+These checks do not prove a parser enumerated every applicable object or stage.
+
+## Clean-verdict gate
+
+The [daemon coverage policy](../src/daemon/engine/coverage.rs) binds approved scopes to verified archive provenance and the requested and effective scan profile.
+Only an archive-only generation with verified main, daily, and bytecode archives can have a qualification identity.
+Extra database entries and path exclusions keep the generation out of the approved scope.
+The identity includes the reference and candidate platform settings.
+It also binds the configured scratch directory, canonical path, device, and inode.
+The gate rechecks the binding at generation load and scan boundaries.
+Matching metadata does not prove directory ordering.
+The approved scope needs independent evidence of scratch stability and ordering.
+The actual source revision and build need independent attestation.
+The production build identity remains explicitly unverified.
+
+A clean verdict requires a matcher miss, an approved root type, and matching per-object receipt patterns and encountered types.
+Each approved pattern assigns a disposition to every receipt stage for each type in the pattern.
+An observed disposition specifies expected `Returned` and `Unrecognized` counts.
+The audit rationale explains the stage-specific meaning of those outcomes.
+An excluded disposition specifies an audit rationale and requires zero observations.
+The gate rejects missing entries and any disagreement between the approved dispositions and the receipt counts.
+The scan must reach finalization without unresolved stops, omitted objects, incomplete outcomes, or limits.
+Each classified object must have its classification observation.
+The gate rejects unaccounted receipts and incomplete or stopped stage observations.
+An unrecognized observation requires explicit approval of its applicability.
+
+The built-in scope registry is empty.
+The daemon has a distinct clean result, but no production document qualifies for it.
+Unverified build or scratch ordering evidence rejects clean even for a matching scope.
+The policy tests use fixed test-only modeled attestations and scopes.
+Do not populate the registry from observed call patterns alone.
+
+## Stage inventory
+
+Use the ClamAV 1.4.3 `scanners.c` dispatch as the reference, including the raw recognition and post-processing stages.
+The [document stage audit](document-stage-audit.md) maps the applicable phases for PDF and all six Office formats.
+The compatibility matrix records coverage by configuration, rule family, and object handler.
+This inventory identifies the evidence to consult. It does not prove complete stage qualification.
+
+| Stock stage | Barnacle code | Existing evidence |
+| --- | --- | --- |
+| Database activation and active rule selection | `src/daemon/engine.rs`, `src/feed.rs` | [Database coverage](compatibility-matrix.md#database-coverage), [generation tests](../tests/verified_archive_updates.rs) |
+| Root policy, file limits, and traversal order | `src/daemon/engine.rs`, `src/objects.rs` | [Daemon coverage](compatibility-matrix.md#daemon-and-client-coverage), [object comparisons](object-handling.md) |
+| File type recognition and handler selection | `src/objects/classify.rs`, `src/objects/file_magic.rs` | [Object handling coverage](compatibility-matrix.md#object-handling-coverage), [file magic tests](../tests/file_magic_profile.rs) |
+| Raw body and whole-file matches, logical evaluation, and bytecode | `src/daemon/engine.rs`, `src/body/`, `src/bytecode.rs` | [Body coverage](body-patterns.md), [logical tests](../tests/logical_signatures.rs), [bytecode coverage](bytecode.md) |
+| Nested archive and installer stages | `src/objects/archive.rs`, `src/objects/embedded.rs` | [Object comparisons](object-handling.md#reference-handlers), [archive tests](../tests/object_archives.rs) |
+| Script, mail, and document normalization | `src/objects/text.rs`, `src/objects/classify.rs` | [Object comparisons](object-handling.md#reference-handlers), [text tests](../tests/object_text.rs) |
+| Executable, media, and disk stages | `src/objects/classify.rs`, `src/objects.rs` | [Object handling coverage](compatibility-matrix.md#object-handling-coverage), [executable containers](object-handling.md#executable-containers) |
+| Metadata matches, section hashes, import hashes, certificate and file allowlists | `src/container_metadata.rs`, `src/objects.rs`, `src/authenticode.rs`, `src/feed.rs` | [Database coverage](compatibility-matrix.md#database-coverage), [import hash tests](../tests/import_profile.rs) |
+| Heuristics, PUA selection, ignores, and deferred alerts | `src/objects.rs`, `src/daemon/engine.rs`, `src/feed.rs` | [Bytecode and heuristic coverage](bytecode.md), [database coverage](compatibility-matrix.md#database-coverage) |
+
+[Reference scanner dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c)
+
+The stock dispatch includes these additional handler groups. Use the pinned source for the precise module and option checks.
+
+| Dispatch group | Reference type names | Barnacle evidence location |
+| --- | --- | --- |
+| Office and document | HWP3, HWPOLE2, XML_WORD, XML_XL, XML_HWP, XDP, OOXML_WORD, OOXML_PPT, OOXML_XL, OOXML_HWP, ONENOTE, MSOLE2, RTF, PDF | [Document handlers](object-handling.md#reference-handlers) |
+| Archives and compression | RAR, EGG, ALZ, LHA_LZH, ZIP, GZ, BZ, XZ, ARJ, MSSZDD, MSCAB, 7Z, POSIX_TAR, OLD_TAR, CPIO_OLD, CPIO_ODC, CPIO_NEWC, CPIO_CRC | [Archive handlers](object-handling.md#reference-handlers) |
+| Embedded objects and installers | RARSFX, EGGSFX, ZIPSFX, CABSFX, ARJSFX, 7ZSFX, NULSFT, AUTOIT, ISHIELD_MSI, MSCHM, XAR, SIS | [Object handlers](object-handling.md#reference-handlers) |
+| Text and messages | HTML, HTML_UTF16, SCRIPT, MAIL, MHTML, TNEF, UUENCODED, BINHEX, SCRENC, CRYPTFF, TEXT_ASCII, TEXT_UTF8, TEXT_UTF16LE, TEXT_UTF16BE | [Text handlers](compatibility-matrix.md#object-handling-coverage) |
+| Executables | MSEXE, ELF, MACHO, MACHO_UNIBIN, PYTHON_COMPILED | [Executable containers](object-handling.md#executable-containers) |
+| Media and storage | SWF, RIFF, GRAPHICS, GIF, PNG, JPEG, TIFF, DMG, ISO9660, UDF, MBR, GPT, APM, PART_HFSPLUS | [Media and disk coverage](compatibility-matrix.md#object-handling-coverage) |
+| Root and generic data | IGNORED, BINARY_DATA | [Daemon policy](daemon.md#scan-results) |
+
+Each name denotes a stock `CL_TYPE_*` value. Coverage remains conditional on the active scanner options and parser evidence.
+
+## Qualification environment
+
+Use Debian 13 arm64 and ClamAV `1.4.3+dfsg-1`.
+The stock `sigtool --info` command verified main v63, daily v28187 and v28197, and bytecode v339.
+Their digest pins match the [recorded archive hashes](whole-file-hashes.md#reproduce-the-pinned-generation) and the [idle reload inputs](benchmarks/idle-reload-memory.md#inputs-and-method).
+Run stock and candidate separately in offline containers with one CPU, 2 GiB RAM, and no swap.
+
+The December 5 public corpus archives were unavailable for this run.
+Rebuild the original 18 and additional 15 examples using the pinned source manifests and verified Apache POI release.
+All 41 source hashes passed. Seventeen generated files match their historical hashes.
+Sixteen regenerated Office documents have different bytes, as the original corpus documentation predicts.
+Keep the [rebuilt original manifest](benchmarks/stage1-public-examples-manifest.tsv) and [rebuilt additional manifest](benchmarks/stage1-additional-examples-manifest.tsv) separate from the historical ones.
+The local ignored directory `target/qualification-artifacts/102-2026-12-10/` contains both corpus archives and licenses.
+Do not delete the local artifacts or treat this directory as durable remote storage.
+
+| Local archive | SHA-256 |
+| --- | --- |
+| public-examples-rebuilt.tar.gz | `d0c1ba1064c3a6de98e746b80e55bfb181fa2d3755e0683ace9ae0f4197c8128` |
+| additional-examples-rebuilt.tar.gz | `7bef7df96a600582d0f9d6060d00e7af3f4d7de66d444ded7cd84ec57fa6de5c` |
+
+A durable artifact location still needs owner approval.
+
+The temporary v28197 CVD archive disappeared after the initial comparison.
+A later run must not silently replace its digest pin.
+The surviving same-version CLD is 86,212,608 bytes and has SHA-256 `616426628a8d10596e32fd3a392a1b70b8e5923fd3848636f221269664bb1084`.
+Stock `sigtool --info` verified v28197 and its November 30 build time.
+The ignored local artifact directory now also contains the pinned v28187 CVD files and the verified v28197 CLD.
+Treat the CLD as separate qualification input, not a byte-identical CVD replacement.
+Set exactly one of `BARNACLE_LATER_DAILY_CVD` or `BARNACLE_LATER_DAILY_CLD` for later-generation comparisons.
+The 12 ordinary PE compiler outputs all match their historical manifest.
+
+Qualification uses only ordinary fixtures, local test signatures, and the standard harmless EICAR control.
+It does not synthesize inputs from actual malware signatures.
+
+## Candidate results
+
+The initial Stage 1 candidate passed seven signed-feed comparison tests.
+These tests used ordinary fixtures, both verified daily generations, and bytecode or heuristic policy variations.
+These results predate the skipped-object and finished-status evidence described above.
+Rerun the comparisons for the new revision before claiming unchanged qualification.
+The public corpus comparisons used the regenerated manifests in a disposable test build.
+
+| Corpus | Observations | Exact published findings | Incomplete replies |
+| --- | ---: | ---: | ---: |
+| Signed-feed differential and PDF diagnostic | 54 | 4 | 50 |
+| Ordinary compiler PE | 48 | 0 | 48 |
+| Ordinary qpdf documents | 80 | 0 | 80 |
+| Original public examples | 72 | 0 | 72 |
+| Additional public examples | 60 | 0 | 60 |
+| Signed-bytecode-only controls | 84 | 3 | 81 |
+| Signed-feed policy matrix | 660 | 64 | 596 |
+| Total | 1,058 | 71 | 987 |
+
+No other public reply differences occurred in these observations.
+Formatting, Clippy, and the candidate build passed.
+The regression run passed 425 tests, with 187 ignored and the specialized overlap-trigger tests excluded.
+The separate root-limit test passed 112 stock/candidate pairs across both daily generations.
+It covers file-size limits, scan-size limits, stream quotas, tiny files, and both alert settings.
+The strict local-rule matrix passed 40 pairs across both generations.
+It covers the harmless EICAR test control, local allowlists and ignores, exact and wildcard receipt hashes, and wrong-size misses.
+Each test asserts the expected stock and candidate reply separately.
+The pre-existing full-daemon preflight still matches 22 of 38 observations and returns 16 incomplete replies.
+Its official profile contains no positive official signature control.
+The schema 2 oracle adds raw and gzip EICAR controls to the official profile.
+It preserves the original schema 1 reference for historical replay.
+The [new stock reference](compat-reference-stage1.json) and [candidate report](benchmarks/stage1-preflight-candidate.json) contain 42 observations.
+The candidate matches 26 stock outcomes and returns 16 expected incomplete responses.
+The expanded `check-partial` comparison passed.
+
+```sh
+cargo build --offline --locked --release --bin barnacle --example compat_oracle
+target/release/examples/compat_oracle record-stage1 "$snapshot_dir" > /tmp/stage1-stock.json
+target/release/examples/compat_oracle compare docs/compat-reference-stage1.json /tmp/stage1-stock.json
+target/release/examples/compat_oracle check-partial "$snapshot_dir" target/release/barnacle docs/compat-reference-stage1.json
+```
+
+These results do not establish all enabled stage coverage.
+
+## Omission evidence and alternate archive run
+
+The next candidate revision records common traversal omissions and consumed stop verdicts.
+The original CVD and independently pinned later CLD are the inputs for this run.
+The ordinary signed-feed, PE, document, public corpus, and configuration comparisons passed 974 observations.
+Sixty-eight published findings match stock. The remaining 906 public replies remain incomplete.
+The updated bytecode-only comparison passed 84 observations.
+Three published findings match stock and 81 public replies remain incomplete.
+Two benign XLSX observations record omitted objects rather than complete internal misses.
+The combined result is 1,058 observations, with 71 exact findings and 987 incomplete replies.
+
+The strict root-limit and local-rule comparisons passed all 152 pairs on the CVD and CLD.
+Three new limit matrices passed:
+
+| Matrix | Paired observations | Scope |
+| --- | ---: | --- |
+| Text and regex | 26 | HTML normalization, tag-free normalization, script normalization, PCRE file size, match and recursion limits |
+| Object types | 48 | Embedded PE size, partitions, icons, and HWP3 depth |
+| Time limits | 14 | Scan-time expiry and bounded local bytecode timeout controls |
+
+Both matrices use fixed harmless local test signatures and ordinary files.
+Each case checks stock applicability and the candidate's exact or explicitly incomplete response.
+All 240 strict root, local-rule, text, object, and time comparisons passed.
+The first time-limit run found two generic timeout replies; both now return explicit incomplete coverage.
+The expanded preflight remained byte-identical to the earlier candidate report.
+The final regression run passed 428 tests, with 190 ignored and the specialized overlap-trigger tests excluded.
+The ignored local artifact directory contains the 12 raw logs and preflight report under `revision-cld-evidence/`.
+Raw ZIP recognition inside other carrier types still needs Stage 1 qualification.
+Stock checks `MaxZipTypeRcg` only for `CL_TYPE_ZIP`. Its raw scanner excludes that type from file type recognition at every size.
+Barnacle accepts the pinned default and rejects nondefault values.
+[Stock option check](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L4923-L4937) · [Stock raw exclusions](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L3275-L3293)
+
+## Document clean-verdict qualification
+
+The target groups are PDF, modern Office (DOCX, XLSX, PPTX), and legacy Office (DOC, XLS, PPT).
+No group qualifies for a clean verdict yet.
+The observed types and finalization flags do not prove that all applicable stages ran.
+
+The [document qualification tests](../tests/coverage_gate_documents.rs) declare this fixed ordinary corpus before comparison.
+The two [legacy Office controls](../tests/fixtures/legacy-office/README.md) are locally generated inventory documents.
+The public documents use the separately pinned rebuild manifests.
+
+| Format | Tracked controls | Rebuilt public controls |
+| --- | ---: | ---: |
+| PDF | 3 | 0 |
+| DOCX | 1 | 6 |
+| XLSX | 1 | 6 |
+| PPTX | 1 | 4 |
+| DOC | 1 | 0 |
+| XLS | 4 | 5 |
+| PPT | 1 | 0 |
+| Total | 12 | 21 |
+
+Stock must return OK for the 33 ordinary documents, and Barnacle must return incomplete.
+A separate test adds one harmless local whole-file hash rule for an ordinary document of each format.
+Stock must report the expected local rule name.
+Barnacle must report the same name or explicitly return incomplete.
+These controls test the envelope matcher and publication policy, not all parser stages.
+
+The fixed corpus passed 66 stock and candidate pairs across both verified generations.
+Stock returned OK in every pair. Barnacle returned incomplete in every pair.
+The local hash controls produced 12 exact findings and two incomplete replies.
+The incomplete replies both concern the ordinary legacy DOC control.
+The test pins these measured publication outcomes.
+
+The updated traversal evidence preserves the seven signed-feed comparison results:
+1,058 observations, 71 exact published findings, and 987 incomplete replies.
+All 240 strict limit and local-rule comparisons also passed on the updated candidate.
+The expanded preflight report remains byte-identical to the earlier candidate report.
+The first preflight command lacked the reference JSON in its disposable build.
+The separate replay passed after copying the pinned reference.
+The regression suite passed 434 tests, with 193 ignored.
+The specialized overlap-trigger tests remained excluded.
+The ignored local artifact directory preserves the raw logs under `revision-stage2-evidence/`.
+
+Run the comparisons with the pinned Linux reference and rebuilt public artifact directories.
+Set the two archive inputs as described in the qualification environment.
+
+```sh
+BARNACLE_REBUILT_PUBLIC_EXAMPLES_DIR=/path/to/original/artifacts \
+BARNACLE_REBUILT_ADDITIONAL_EXAMPLES_DIR=/path/to/additional/artifacts \
+cargo test --release --locked --features qualification --test coverage_gate_documents \
+  -- --ignored --nocapture --test-threads=1
+```
+
+| Group | Remaining qualification gate |
+| --- | --- |
+| PDF | Complete accounting for applicable extraction, normalization, and signature evaluation stages. |
+| Modern Office | Complete package traversal and nested object coverage. |
+| Legacy Office | Complete applicable compound-document passes, embedded object coverage, macro coverage, and encryption handling. |
+| All groups | Bind the approved scope to verified databases, scan options, and every encountered object type. Establish complete stage coverage and finding precedence. |
+
+Retain incomplete verdicts for every unqualified miss.
+Keep stock clamd authoritative and leave the deployment gate closed.
+
+## Root preparation cost
+
+The [root capture benchmark](../examples/root_capture_bench.rs) isolates input preparation from signature matching.
+It compares reading to a sink with reading, hashing, and preparing a snapshot.
+It also compares upload snapshot preparation with and without hashing.
+Each mode uses three separate one-CPU Debian arm64 containers with a 2 GiB limit and no swap.
+The runtime image is `sha256:ec58da8b850d4a14a055dd07901d0e4921ec9758be95493cceee0878b2f5d0ac`.
+The build image is `sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7`.
+Use Rust and Cargo 1.99.1. The guest kernel is `7.2.12-orbstack-00394-gbecdd6130068`.
+Each run uses 100 iterations. Alternate mode order in the second repetition.
+Do not flush the host cache. The first observation is not a controlled cold-cache result.
+
+The table uses the median of three repetitions. Latency values are microseconds.
+Cgroup peaks include file-backed pages and the container's shell.
+
+| Bytes | Mode | First | Warm median | Warm p95 | Peak MiB |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1,024 | Read | 33.1 | 10.6 | 14.7 | 4.32 |
+| 1,024 | Capture | 34.9 | 13.1 | 19.4 | 4.03 |
+| 1,024 | Upload | 30.0 | 10.9 | 15.1 | 3.93 |
+| 1,024 | Upload and hash | 30.8 | 12.8 | 17.0 | 4.17 |
+| 65,536 | Read | 42.7 | 13.2 | 17.8 | 4.42 |
+| 65,536 | Capture | 161.8 | 123.7 | 145.8 | 3.99 |
+| 65,536 | Upload | 42.9 | 15.0 | 21.4 | 3.77 |
+| 65,536 | Upload and hash | 167.4 | 124.6 | 158.6 | 4.60 |
+| 1,048,576 | Read | 116.2 | 49.5 | 64.3 | 4.08 |
+| 1,048,576 | Capture | 2,161.4 | 1,842.5 | 1,966.5 | 4.26 |
+| 1,048,576 | Upload | 272.6 | 165.4 | 208.5 | 4.00 |
+| 1,048,576 | Upload and hash | 2,161.8 | 1,925.0 | 2,099.6 | 4.41 |
+
+The 1 MiB capture adds about 1.79 ms to the warm median input read.
+The upload hash adds about 1.76 ms to the warm median upload preparation.
+Memory peak measurements vary within a small range in this isolated benchmark.
+They do not establish full-daemon scan peaks or throughput.
+[Raw samples](benchmarks/root-capture-samples.tsv)
+
+Generate each input by repeating this UTF-8 line and truncating to the table's byte length:
+
+```text
+Quarterly inventory receipt: twelve blue folders and three cartons of paper.
+```
+
+Include a newline after each repetition. Check the resulting input hashes before measuring.
+
+| Bytes | SHA-256 |
+| ---: | --- |
+| 1,024 | `3f94a980c040ece8ada1b575d246d2ac23b68eebe92f4e455b9b2f2fd1dd580d` |
+| 65,536 | `d13ac162256e6027b875fe34a8a171de298efa54447dc77b2b44ebf869c2ad20` |
+| 1,048,576 | `adeb863aacd3ce0b79a01122c0196912d08d93c91aa653faa4578a7ae4c80a24` |
+
+Use `read`, `capture`, `upload`, or `upload-hash` for the mode.
+Run each mode and input in a fresh container. Read the peak from `/sys/fs/cgroup/memory.peak` after the benchmark exits.
+
+```sh
+cargo build --offline --locked --release --example root_capture_bench
+target/release/examples/root_capture_bench capture /path/to/ordinary-text.txt 100
+```
+
+## Remaining release gates
+
+Independent review approved the experimental evidence with nits.
+Global detection and winning-name qualification remains a release blocker.
+
+- Establish all enabled stage and signature-family coverage for the intended publication scope.
+- Confirm limits, suppression, and precedence with the production path and deployment options.
+- Verify the root preparation measurements in the complete daemon workload.
+- Qualify type groups and explicit traversal completeness before returning clean verdicts.
+- Rerun the full release preflight and record the new partial and full results.
+
+Stage 2 still requires an owner decision on the qualification corpus.
+Use ordinary public fixtures and fixed harmless local signature controls rather than generation of actual malware-signature inputs.
+The workload can use a predeclared mixture without collecting production Depot counts.
+No type group qualifies for clean verdicts in this candidate.
+
+Do not interpret a matching internal miss as a clean public verdict.

@@ -6,6 +6,7 @@ The local and official profiles use the [same daemon configuration](compatibilit
 Each run creates a private directory and binds an available loopback port. [Replay instructions](compatibility/replay.md)
 
 Stock clamd supplies the full-scan verdicts. The Barnacle daemon reports incomplete coverage as a scan error.
+The [Stage 1 candidate](coverage-gates.md) remains experimental. Historical comparisons describe their original gate behavior.
 Each profile tests the same fixtures against the stock daemon and Barnacle. [Daemon guide](daemon.md)
 
 ## Daemon and client coverage
@@ -101,7 +102,7 @@ An ordinary miss still reports incomplete coverage.
 Local SHA-1 and SHA-256 allowlist entries with size 2 match the Authenticode digest of a PE image.
 If `MaxScanTime` expires with `AlertExceedsMax` disabled, Barnacle returns the incomplete-scan error.
 With `AlertExceedsMax` enabled and no active allowlist, Barnacle reports `Heuristics.Limits.Exceeded.MaxScanTime`.
-With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error while allowlist precedence remains unverified for that path.
+With an active allowlist and `AlertExceedsMax`, scan-time expiry returns the incomplete-scan error because allowlist precedence remains unqualified.
 
 | Family and extensions | Archives containing these members | Coverage and next test |
 | --- | --- | --- |
@@ -124,7 +125,7 @@ With an active allowlist and `AlertExceedsMax`, a scan timeout returns an error 
 | URL rules, `.pdb .wdb .gdb` | daily has `.pdb .wdb`. `.gdb` is local. | The verified archive supplies 263 monitored hosts, 89 host-pair allow rules, and 96 regex allow rules. Paired mail fixtures also cover local SHA-256 URL hash rules. [Mail URL comparisons](../tests/phishing_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | File type magic, `.ftm` | daily | Barnacle loads 187 fixed file rules, 67 pattern rules, and two partition rules from the verified daily archive. Paired tests cover selected destinations and decoded children. [File type tests](../tests/file_magic_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Dynamic settings, `.cfg` | daily | The pinned archive keeps stock module defaults at functionality level 213. Barnacle supports overrides for ZIP and PDF parsing and PE import hashes. [Module settings](#dynamic-module-settings) · [#10](https://github.com/yavosh/barnacle/issues/10) |
-| Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. On synthesized inputs, Barnacle enters 76 of the 82 eligible modules and stock runs 79, with no disagreements. The same inputs show no disagreements with the complete signed feed on two daily generations. Official feed scans still report incomplete coverage before matching. [Bytecode requirements](bytecode.md) · [Trigger coverage](bytecode.md#synthesized-signed-trigger-coverage) · [#4](https://github.com/yavosh/barnacle/issues/4) |
+| Bytecode, `.cbc` | bytecode | The daemon loads all 82 eligible modules from the pinned signed archive when bytecode is enabled. Paired controls cover generated children, limits, x86 decoding, PDF phases, and PE hook order. On synthesized inputs, Barnacle enters 76 of the 82 eligible modules and stock runs 79, with no disagreements. The same inputs show no disagreements with the complete signed feed on two daily generations. The Stage 1 candidate runs official matching. The clean-verdict gate requires an approved scope. [Bytecode requirements](bytecode.md) · [Trigger coverage](bytecode.md#synthesized-signed-trigger-coverage) · [#4](https://github.com/yavosh/barnacle/issues/4) |
 | Local unsigned archives, `.cud` | none | Barnacle loads ordinary sigtool-generated local CUD archives containing HDB, HSB, and NDB members. Paired tests cover SHA-1 and SHA-256 exact and wildcard hashes, unofficial names, local rule competition, and generation replacement. [CUD tests](../tests/cud_profile.rs) · [#10](https://github.com/yavosh/barnacle/issues/10) |
 | Generation metadata, `.info` | main, daily, bytecode | Authenticate CVD and CLD archives before activation. Paired tests cover startup, rollback, and reload between signed bytecode versions 339 and 19 with bytecode disabled in the historical profile. Paired reloads also cover daily v28187 to v28197 as a CVD and a FreshClam-generated CLD. [Reload verification](benchmarks/database-reload.md) [Update tests](../tests/verified_archive_updates.rs) · [#11](https://github.com/yavosh/barnacle/issues/11) |
 
@@ -178,7 +179,7 @@ Equal-position raw and logical pattern hits can produce an unsupported scan when
 
 Barnacle loads section hashes from the pinned official archives into a separate index.
 It skips empty sections and sections larger than 1 GiB, following pinned ClamAV.
-Official-feed scans still return incomplete before matching.
+The experimental Stage 1 candidate runs official matching and keeps ordinary misses incomplete.
 The section index uses resident memory. Full-daemon memory and throughput qualification remain open.
 
 Import-table rules use hash-first records and allow wildcard sizes without a functionality-level field.
@@ -202,7 +203,7 @@ Conditional ignores hash the name token for legacy metadata, too.
 Unqualified numeric and CRC encodings fail to load with located errors.
 The same local legacy metadata and `.db` body controls match stock with daily v28187 and v28197 attached.
 They compare metadata priority over body patterns, standalone body detections, and no-finding controls.
-Barnacle keeps its production official-feed gate. The test-only matcher reports incomplete when stock returns OK.
+The historical comparison used a test-only matcher. The Stage 1 candidate tests use the normal production scan path.
 
 ```sh
 BARNACLE_CVD_DIR="$snapshot_dir" BARNACLE_LATER_DAILY_CVD="$later_daily" cargo test --release --locked --bin barnacle stock_legacy_metadata_across_generations -- --ignored

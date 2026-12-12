@@ -1,6 +1,11 @@
 //! Signed-feed differential for standard qpdf-generated document fixtures.
 use super::*;
 
+#[path = "../../../../../tests/common/pdf_artwork.rs"]
+mod pdf_artwork;
+#[path = "../../../../../tests/common/pdf_page.rs"]
+mod pdf_page;
+
 fn document_corpus() -> io::Result<Vec<Case>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdf/open");
     // Only unmodified qpdf controls documented in the fixture README.
@@ -37,15 +42,12 @@ fn document_corpus() -> io::Result<Vec<Case>> {
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd and verified archives in both CVD environment paths"]
+#[ignore = "requires pinned Debian clamd and verified archives in BARNACLE_CVD_DIR and one later daily environment path"]
 fn signed_qpdf_document_qualification() -> io::Result<()> {
     let cases = document_corpus()?;
-    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let later = later_daily_from_env()?;
     let mut total = Summary::default();
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
         for enabled in [true, false] {
@@ -62,26 +64,13 @@ fn signed_qpdf_document_qualification() -> io::Result<()> {
                     .map(|case| stock_outcome(&socket, &case.bytes))
                     .collect::<Vec<_>>()
             };
-            let mut db = Generation::load(&f.config)?;
+            let db = Generation::load(&f.config)?;
             assert_eq!(db.version(), version);
-            assert!(db.partial_only);
+            assert!(db.has_archive);
             qualification::take_distinct();
-            let gated = cases
-                .iter()
-                .map(|case| reported(db.scan_checked(case.bytes.as_slice(), || Ok(()))))
-                .collect::<Vec<_>>();
-            assert!(gated.iter().all(|outcome| *outcome == Outcome::Incomplete));
-            assert_eq!(
-                qualification::take_distinct(),
-                qualification::DistinctCounts::default()
-            );
-
-            // Qualify the actual signed matcher without changing production coverage.
-            db.partial_only = false;
-            db.needs_hashes = db.has_hash_rules;
             let mut summary = Summary::default();
             let mut exercised = qualification::Counts::default();
-            for ((case, stock), gated) in cases.iter().zip(stock_outcomes).zip(gated) {
+            for (case, stock) in cases.iter().zip(stock_outcomes) {
                 let (reported, internal, counts) = qualified_scan(&db, case.bytes.as_slice());
                 exercised.logical += counts.logical;
                 exercised.pdf_pre += counts.pdf_pre;
@@ -91,7 +80,7 @@ fn signed_qpdf_document_qualification() -> io::Result<()> {
                 exercised.pe_all += counts.pe_all;
                 exercised.pe_unpacker += counts.pe_unpacker;
                 println!(
-                    "{version}\tBytecode={enabled}\t{}\tstock={stock:?}\tgated={gated:?}\treported={reported:?}\tinternal={internal:?}\tinvocations={counts:?}",
+                    "{version}\tBytecode={enabled}\t{}\tstock={stock:?}\treported={reported:?}\tinternal={internal:?}\tinvocations={counts:?}",
                     case.name
                 );
                 summary.record(&stock, &internal);
@@ -149,5 +138,309 @@ fn signed_qpdf_document_qualification() -> io::Result<()> {
         0,
         "signed-feed standard document coverage is not qualified"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and verified archives in BARNACLE_CVD_DIR and one later daily environment path"]
+fn signed_pdf_native_stage_receipts_follow_profile() -> io::Result<()> {
+    use barnacle::objects::{ReceiptStage, Stage, StageOutcome, StageScope};
+
+    let cases: &[&[u8]] = &[
+        include_bytes!("../../../../../tests/fixtures/pdf/open/ordinary.pdf"),
+        include_bytes!("../../../../../tests/fixtures/pdf/open/r4.pdf"),
+    ];
+    let image = pdf_artwork::artwork_page(true)?;
+    let later = later_daily_from_env()?;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        for enabled in [true, false] {
+            f.config.bytecode = enabled;
+            let db = Generation::load(&f.config)?;
+            let scope = StageScope::Object("CL_TYPE_PDF");
+            for (index, bytes) in cases.iter().enumerate() {
+                let mut observed = false;
+                let result = db.scan_checked_observed(
+                    *bytes,
+                    || Ok(()),
+                    |result| {
+                        observed = true;
+                        let evidence = &result.stage_evidence;
+                        assert!(evidence.receipts_accounted());
+                        let root = evidence.receipts()
+                            .find(|receipt| receipt.pattern.root).expect("root receipt");
+                        assert_eq!(root.count, 1);
+                        assert_eq!(root.pattern.initial_type, "CL_TYPE_PDF");
+                        assert_eq!(evidence.count(scope, Stage::PdfInventory, StageOutcome::Returned), 1);
+                        assert_eq!(evidence.count(scope, Stage::PdfCrossReference, StageOutcome::Returned), 1);
+                        assert!(evidence.count(scope, Stage::PdfStream, StageOutcome::Returned) > 0);
+                        assert_eq!(evidence.count(scope, Stage::PdfSecurity, StageOutcome::Returned), index as u64);
+                        for (stage, receipt_stage, expected) in [
+                            (Stage::PdfHookPre, ReceiptStage::PdfHookPre, enabled),
+                            (Stage::PdfHookParsed, ReceiptStage::PdfHookParsed, enabled),
+                            (Stage::PdfHookPostDump, ReceiptStage::PdfHookPostDump, enabled),
+                            (Stage::PdfHookEnd, ReceiptStage::PdfHookEnd, enabled && index == 1),
+                        ] {
+                            let count = evidence.count(scope, stage, StageOutcome::Returned);
+                            assert_eq!(count > 0, expected);
+                            assert_eq!(root.pattern.observations.iter()
+                                .filter(|entry| entry.scope == scope && entry.stage == receipt_stage
+                                    && entry.outcome == StageOutcome::Returned)
+                                .map(|entry| entry.count).sum::<u64>(), count);
+                        }
+                        println!("{version}: Bytecode={enabled} PDF control {index}: end-phase returns={}",
+                            evidence.count(scope, Stage::PdfHookEnd, StageOutcome::Returned));
+                    },
+                )?;
+                assert!(observed);
+                assert!(matches!(result, ScanResult::Incomplete));
+            }
+            let mut observed = false;
+            let result = db.scan_checked_observed(
+                image.as_slice(),
+                || Ok(()),
+                |result| {
+                    observed = true;
+                    let evidence = &result.stage_evidence;
+                    assert!(evidence.receipts_accounted());
+                    assert_eq!(
+                        evidence.count(scope, Stage::PdfHookParsed, StageOutcome::Returned),
+                        u64::from(enabled)
+                    );
+                    for (outcome, count) in [
+                        (StageOutcome::Returned, 1),
+                        (StageOutcome::Unrecognized, if enabled { 0 } else { 5 }),
+                        (StageOutcome::Incomplete, if enabled { 5 } else { 0 }),
+                    ] {
+                        assert_eq!(
+                            evidence.count(scope, Stage::PdfPhysicalObject, outcome),
+                            count,
+                            "{version}: Bytecode={enabled} image {outcome:?}",
+                        );
+                    }
+                },
+            )?;
+            assert!(observed);
+            assert!(matches!(result, ScanResult::Incomplete));
+            let packed = include_bytes!("../../../../../tests/fixtures/pdf/qpdf-object-stream.pdf");
+            let mut observed = false;
+            let result = db.scan_checked_observed(
+                packed.as_slice(),
+                || Ok(()),
+                |result| {
+                    observed = true;
+                    let evidence = &result.stage_evidence;
+                    assert!(evidence.receipts_accounted());
+                    assert_eq!(
+                        evidence.count(scope, Stage::PdfCrossReference, StageOutcome::Returned),
+                        1,
+                        "{version}: Bytecode={enabled} qpdf cross-reference"
+                    );
+                    assert_eq!(
+                        evidence.count(scope, Stage::PdfPackedDirectory, StageOutcome::Incomplete),
+                        1,
+                        "{version}: Bytecode={enabled} qpdf packed directory"
+                    );
+                },
+            )?;
+            assert!(observed);
+            assert!(matches!(result, ScanResult::Incomplete));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires verified archives in BARNACLE_CVD_DIR and one later daily environment path"]
+fn signed_pdf_text_budget_receipts() -> io::Result<()> {
+    use barnacle::objects::{ReceiptKind, ReceiptStage, Stage, StageOutcome, StageScope};
+
+    const TEXT: &str = "CoverageGate.PdfPage.Text.UNOFFICIAL";
+    let page = pdf_page::flate_page(pdf_page::ORDINARY_PAGE_CONTENT)?;
+    let budget = (page.len()
+        + pdf_page::ORDINARY_PAGE_CONTENT.len()
+        + pdf_page::ORDINARY_PAGE_TEXT.len()) as u64;
+    let later = later_daily_from_env()?;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        f.config.objects.alert_exceeds_max = true;
+        f.write(
+            "page-text.hdb",
+            rule(pdf_page::ORDINARY_PAGE_TEXT, "CoverageGate.PdfPage.Text"),
+        );
+        let scope = StageScope::Object("CL_TYPE_PDF");
+        for (max_scan_size, scan_html, precedence, text_outcome) in [
+            (budget, true, false, Some(StageOutcome::Stopped)),
+            (budget - 1, true, false, Some(StageOutcome::Incomplete)),
+            (budget, false, false, Some(StageOutcome::Stopped)),
+            (budget, true, true, None),
+        ] {
+            f.config.objects.max_scan_size = max_scan_size;
+            f.config.objects.scan_html = scan_html;
+            f.config.objects.heuristic_scan_precedence = precedence;
+            let db = Generation::load(&f.config)?;
+            assert!(db.objects.map_normalized_script, "{version:?}");
+            let mut observed = false;
+            let result = db.scan_checked_observed(
+                page.as_slice(),
+                || Ok(()),
+                |result| {
+                    observed = true;
+                    assert!(result.stage_evidence.receipts_accounted());
+                    assert_eq!(
+                        result.limit_reached, scan_html,
+                        "{version:?} {max_scan_size}"
+                    );
+                    assert!(!result.skipped_object && !result.handler_omission);
+                    for outcome in [
+                        StageOutcome::Stopped,
+                        StageOutcome::Incomplete,
+                        StageOutcome::Returned,
+                        StageOutcome::Unrecognized,
+                    ] {
+                        assert_eq!(
+                            result.stage_evidence.count(scope, Stage::PdfText, outcome),
+                            u64::from(text_outcome == Some(outcome))
+                        );
+                    }
+                    let script_limits: u64 = result
+                        .stage_evidence
+                        .receipts()
+                        .filter(|receipt| {
+                            !receipt.pattern.root
+                                && receipt.pattern.kind == ReceiptKind::Classified
+                                && receipt.pattern.initial_type == "CL_TYPE_TEXT_ASCII"
+                        })
+                        .map(|receipt| {
+                            receipt.count
+                                * receipt
+                                    .pattern
+                                    .observations
+                                    .iter()
+                                    .filter(|entry| {
+                                        entry.scope == StageScope::Object("CL_TYPE_TEXT_ASCII")
+                                            && entry.stage == ReceiptStage::ScriptNormalization
+                                            && entry.outcome == StageOutcome::Incomplete
+                                    })
+                                    .map(|entry| entry.count)
+                                    .sum::<u64>()
+                        })
+                        .sum();
+                    assert_eq!(
+                        script_limits,
+                        u64::from(scan_html),
+                        "{version:?} {max_scan_size}"
+                    );
+                    let expected = if precedence {
+                        Verdict::Found(Limit::MaxScanSize.signature())
+                    } else if max_scan_size == budget {
+                        Verdict::Found(TEXT.to_owned())
+                    } else {
+                        Verdict::Incomplete
+                    };
+                    assert_eq!(result.verdict, expected);
+                },
+            )?;
+            assert!(observed);
+            let expected = if scan_html {
+                Outcome::Incomplete
+            } else {
+                Outcome::Found(TEXT.to_owned())
+            };
+            assert_eq!(reported(Ok(result)), expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires verified archives in BARNACLE_CVD_DIR and one later daily environment path"]
+fn signed_ooxml_zip_directory_receipts_follow_profile() -> io::Result<()> {
+    use barnacle::objects::{ReceiptStage, Stage, StageOutcome, StageScope};
+
+    let cases: &[(&str, &[u8])] = &[
+        (
+            "CL_TYPE_OOXML_WORD",
+            include_bytes!("../../../../../tests/fixtures/ooxml/report.docx"),
+        ),
+        (
+            "CL_TYPE_OOXML_PPT",
+            include_bytes!("../../../../../tests/fixtures/ooxml/report.pptx"),
+        ),
+        (
+            "CL_TYPE_OOXML_XL",
+            include_bytes!("../../../../../tests/fixtures/ooxml/report.xlsx"),
+        ),
+    ];
+    let later = later_daily_from_env()?;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        f.config.objects.alert_exceeds_max = true;
+        let default_max_files = f.config.objects.max_files;
+        for (scan_archive, max_files, zip_outcome) in [
+            (true, default_max_files, Some(StageOutcome::Returned)),
+            (true, 1, Some(StageOutcome::Incomplete)),
+            (false, default_max_files, None),
+        ] {
+            f.config.objects.scan_archive = scan_archive;
+            f.config.objects.max_files = max_files;
+            let db = Generation::load(&f.config)?;
+            assert_eq!(db.version(), version);
+            assert!(db.has_archive);
+            let capped = max_files == 1;
+            for &(file_type, bytes) in cases {
+                let context = format!(
+                    "{version:?} {file_type}, ScanArchive={scan_archive}, MaxFiles={max_files}"
+                );
+                let scope = StageScope::Object(file_type);
+                let mut observed = false;
+                let result = db.scan_checked_observed(
+                    bytes,
+                    || Ok(()),
+                    |result| {
+                        observed = true;
+                        let evidence = &result.stage_evidence;
+                        assert!(evidence.receipts_accounted(), "{context}");
+                        let mut roots = evidence.receipts().filter(|receipt| receipt.pattern.root);
+                        let root = roots.next().expect("root receipt");
+                        assert!(roots.next().is_none(), "{context}");
+                        assert_eq!(root.count, 1, "{context}");
+                        assert_eq!(root.pattern.initial_type, file_type, "{context}");
+                        for (stage, receipt_stage) in [
+                            (Stage::ZipDirectory, ReceiptStage::ZipDirectory),
+                            (Stage::ZipMembers, ReceiptStage::ZipMembers),
+                        ] {
+                            let observations: Vec<_> = root
+                                .pattern
+                                .observations
+                                .iter()
+                                .filter(|entry| entry.stage == receipt_stage)
+                                .map(|entry| (entry.scope, entry.outcome, entry.count))
+                                .collect();
+                            let expected = zip_outcome.map(|outcome| (scope, outcome, 1));
+                            assert_eq!(observations, expected.as_slice(), "{context} {stage:?}");
+                            if let Some(outcome) = zip_outcome {
+                                assert_eq!(evidence.count(scope, stage, outcome), 1, "{context}");
+                            }
+                        }
+                        let verdict = if capped {
+                            Verdict::Found(Limit::MaxFiles.signature())
+                        } else {
+                            Verdict::Miss
+                        };
+                        assert_eq!(result.verdict, verdict, "{context}");
+                        assert_eq!(result.limit_reached, capped, "{context}");
+                        assert_eq!(result.deferred_finding, capped, "{context}");
+                    },
+                )?;
+                assert!(observed, "{context}");
+                assert_eq!(reported(Ok(result)), Outcome::Incomplete, "{context}");
+                println!("{context}, ZIP directory and members outcomes={zip_outcome:?}");
+            }
+        }
+    }
     Ok(())
 }

@@ -4,6 +4,10 @@ The reference is Debian 13 ClamAV 1.4.3+dfsg-1 at functionality level 213.
 The [effective configuration](compatibility/clamd-options.txt) enables bytecode in Auto mode.
 It uses `TrustSigned`, disables unsigned bytecode, and sets a 10,000 ms timeout.
 
+The following historical comparisons describe the original generation gate.
+The [experimental Stage 1 candidate](coverage-gates.md) runs official matching through the production path.
+Do not infer complete official-feed coverage or clean verdict qualification from these results.
+
 ## Signed archive
 
 `sigtool --info` verified `bytecode.cvd` version 339.
@@ -317,6 +321,8 @@ Do not infer complete official-feed coverage or change the production gate from 
 
 ### Synthesized signed trigger coverage
 
+Main records these results with its loader contract. The Stage 1 candidate uses the harmless paired controls for qualification.
+
 The [trigger test](../src/daemon/engine/tests/feed_differential/matrix/module_triggers.rs) reads each logical trigger from the authenticated `bytecode.cvd` v339.
 It skips members outside the pinned engine level, as both engines do.
 For each remaining trigger, it builds a small input that satisfies the trigger.
@@ -327,6 +333,8 @@ Both engines use the signed-bytecode-only profile. Barnacle uses the test-only m
 
 The builder supports fixed, entry-point, section, and end-of-file offsets.
 It also supports wildcards, ranges, alternatives, and `=` and `>` count conditions.
+
+This invocation applies to the main branch.
 
 ```sh
 BARNACLE_CVD_DIR=/path/to/28187-snapshot \

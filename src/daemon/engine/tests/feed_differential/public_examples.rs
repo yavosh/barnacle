@@ -50,12 +50,9 @@ fn manifest_corpus(root: &Path, manifest: &str, expected: usize) -> io::Result<V
 #[ignore = "requires pinned Debian clamd, verified archives, and BARNACLE_PUBLIC_EXAMPLES_DIR"]
 fn signed_public_examples_qualification() -> io::Result<()> {
     let cases = public_corpus()?;
-    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
+    let later = later_daily_from_env()?;
     let mut total = Summary::default();
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
         for enabled in [true, false] {
@@ -72,27 +69,10 @@ fn signed_public_examples_qualification() -> io::Result<()> {
                     .map(|bytes| stock_outcome(&socket, bytes))
                     .collect::<Vec<_>>()
             };
-            let mut db = Generation::load(&f.config)?;
+            let db = Generation::load(&f.config)?;
             assert_eq!(db.version(), version);
-            assert!(db.partial_only);
-            qualification::take();
+            assert!(db.has_archive);
             qualification::take_distinct();
-            let gated = cases
-                .iter()
-                .filter(|bytes| {
-                    reported(db.scan_checked(bytes.as_slice(), || Ok(()))) == Outcome::Incomplete
-                })
-                .count();
-            assert_eq!(gated, cases.len(), "public examples production gate");
-            assert_eq!(qualification::take(), qualification::Counts::default());
-            assert_eq!(
-                qualification::take_distinct(),
-                qualification::DistinctCounts::default()
-            );
-
-            // Match the existing test-only qualification profile.
-            db.partial_only = false;
-            db.needs_hashes = db.has_hash_rules;
             let mut summary = Summary::default();
             let mut exercised = qualification::Counts::default();
             let mut boundary_disagreements = 0;
@@ -116,7 +96,7 @@ fn signed_public_examples_qualification() -> io::Result<()> {
             }
             let distinct = qualification::take_distinct();
             println!(
-                "{version}\tBytecode={enabled}\tgated_incomplete={gated}\tsummary={summary:?}\tboundary_disagreements={boundary_disagreements}\tinvocations={exercised:?}\tdistinct={distinct:?}"
+                "{version}\tBytecode={enabled}\tsummary={summary:?}\tboundary_disagreements={boundary_disagreements}\tinvocations={exercised:?}\tdistinct={distinct:?}"
             );
             assert_eq!(
                 summary.complete_misses,
@@ -161,13 +141,9 @@ fn signed_additional_public_examples_qualification() -> io::Result<()> {
             .ok_or_else(|| io::Error::other("set BARNACLE_ADDITIONAL_EXAMPLES_DIR"))?,
     );
     let cases = manifest_corpus(&root, ADDITIONAL_MANIFEST, 15)?;
-    let later = PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap());
-    let mut total_gated = 0;
+    let later = later_daily_from_env()?;
     let mut total_misses = 0;
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
         for enabled in [true, false] {
@@ -184,27 +160,10 @@ fn signed_additional_public_examples_qualification() -> io::Result<()> {
                     .map(|bytes| stock_outcome(&socket, bytes))
                     .collect::<Vec<_>>()
             };
-            let mut db = Generation::load(&f.config)?;
+            let db = Generation::load(&f.config)?;
             assert_eq!(db.version(), version);
-            assert!(db.partial_only);
-            qualification::take();
+            assert!(db.has_archive);
             qualification::take_distinct();
-            let gated = cases
-                .iter()
-                .filter(|bytes| {
-                    reported(db.scan_checked(bytes.as_slice(), || Ok(()))) == Outcome::Incomplete
-                })
-                .count();
-            assert_eq!(gated, cases.len(), "additional examples production gate");
-            assert!(
-                qualification::take() == qualification::Counts::default()
-                    && qualification::take_distinct() == qualification::DistinctCounts::default(),
-                "additional examples production gate entered a module"
-            );
-
-            // Use the existing test-only profile, not a production verdict.
-            db.partial_only = false;
-            db.needs_hashes = db.has_hash_rules;
             let mut matching_misses = 0;
             let mut errors = 0;
             let mut disagreements = 0;
@@ -220,20 +179,17 @@ fn signed_additional_public_examples_qualification() -> io::Result<()> {
             }
             qualification::take_distinct();
             println!(
-                "{version}\tBytecode={enabled}\tgated_incomplete={gated}\tmatching_misses={matching_misses}\terrors={errors}\tdisagreements={disagreements}"
+                "{version}\tBytecode={enabled}\tmatching_misses={matching_misses}\terrors={errors}\tdisagreements={disagreements}"
             );
             assert_eq!(
                 (matching_misses, errors, disagreements),
                 (cases.len(), 0, 0),
                 "additional examples false-positive qualification"
             );
-            total_gated += gated;
             total_misses += matching_misses;
         }
     }
-    assert_eq!((total_gated, total_misses), (60, 60));
-    println!(
-        "additional examples total: gated_incomplete={total_gated} matching_misses={total_misses} errors=0 disagreements=0"
-    );
+    assert_eq!(total_misses, 60);
+    println!("additional examples total: matching_misses={total_misses} errors=0 disagreements=0");
     Ok(())
 }

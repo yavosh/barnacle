@@ -5,7 +5,15 @@ pub(crate) mod pattern;
 use crate::IgnoreSet;
 use crate::feed::{decimal, read_database};
 use regex::bytes::Regex;
-use std::{io, path::Path};
+use std::{collections::BTreeMap, io, path::Path};
+
+const CONTAINER_TYPES: &[&str] = &[
+    "CL_TYPE_ZIP",
+    "CL_TYPE_OOXML_WORD",
+    "CL_TYPE_OOXML_XL",
+    "CL_TYPE_OOXML_PPT",
+    "CL_TYPE_RAR",
+];
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -13,7 +21,7 @@ fn invalid(message: &str) -> io::Error {
 
 #[derive(Default)]
 pub struct ContainerMetadata {
-    zip: Vec<Rule>,
+    zip: BTreeMap<&'static str, Vec<Rule>>,
     rar_count: usize,
 }
 
@@ -140,12 +148,16 @@ impl ContainerMetadata {
         let Some(name) = signature_name(fields[0], official, ignores)? else {
             return Ok(());
         };
-        if !matches!(fields[1], "CL_TYPE_ZIP" | "CL_TYPE_RAR") {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("unsupported metadata container type {}", fields[1]),
-            ));
-        }
+        let container_type = CONTAINER_TYPES
+            .iter()
+            .copied()
+            .find(|&container_type| container_type == fields[1])
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("unsupported metadata container type {}", fields[1]),
+                )
+            })?;
         let rule = Rule {
             name,
             filename: if fields[3] == "*" {
@@ -165,7 +177,7 @@ impl ContainerMetadata {
             position: Bounds::parse(fields[7])?,
             crc: None,
         };
-        self.push_rule(rule, fields[1] == "CL_TYPE_ZIP");
+        self.push_rule(rule, container_type);
         Ok(())
     }
 
@@ -238,29 +250,29 @@ impl ContainerMetadata {
             encrypted,
             crc,
         };
-        self.push_rule(rule, zip);
+        self.push_rule(rule, if zip { "CL_TYPE_ZIP" } else { "CL_TYPE_RAR" });
         Ok(())
     }
 
-    fn push_rule(&mut self, rule: Rule, zip: bool) {
-        if zip {
-            self.zip.push(rule);
-        } else {
+    fn push_rule(&mut self, rule: Rule, container_type: &'static str) {
+        if container_type == "CL_TYPE_RAR" {
             // The pinned Debian package has no UnRAR reader.
             self.rar_count += 1;
+        } else {
+            self.zip.entry(container_type).or_default().push(rule);
         }
     }
 
     pub fn rule_count(&self) -> usize {
-        self.zip.len() + self.rar_count
+        self.zip.values().map(Vec::len).sum::<usize>() + self.rar_count
     }
 
-    pub(crate) fn has_zip(&self) -> bool {
-        !self.zip.is_empty()
+    pub(crate) fn has_zip(&self, container_type: &str) -> bool {
+        self.zip.contains_key(container_type)
     }
 
-    pub(crate) fn zip_rules(&self) -> impl Iterator<Item = &Rule> {
-        self.zip.iter().rev()
+    pub(crate) fn zip_rules(&self, container_type: &str) -> impl Iterator<Item = &Rule> {
+        self.zip.get(container_type).into_iter().flatten().rev()
     }
 }
 

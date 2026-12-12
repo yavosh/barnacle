@@ -1,5 +1,5 @@
 //! Extract ordinary compound-file streams and native Package attachments.
-use super::{ChildSink, Handling};
+use super::{ChildSink, Handling, Limit, Stage, StageOutcome};
 use cfb::CompoundFile;
 use directory::{Inventory, Stream};
 use input::Input;
@@ -10,6 +10,7 @@ mod directory;
 mod drawing;
 mod hwp;
 mod input;
+mod mso;
 mod office;
 mod powerpoint;
 mod temporary;
@@ -45,10 +46,32 @@ fn skip_name(input: &mut dyn BufRead, sink: &mut dyn ChildSink) -> io::Result<bo
     }
 }
 
+fn visit_child(
+    mut input: io::Take<impl Read>,
+    declared_size: u64,
+    filename: Option<&[u8]>,
+    stage: Stage,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
+    let remaining = input.limit();
+    let files_scanned = sink.files_scanned();
+    let stopped = sink.child(&mut input, None, filename)?;
+    let outcome = if stopped {
+        StageOutcome::Stopped
+    } else if remaining - input.limit() == declared_size && sink.files_scanned() > files_scanned {
+        StageOutcome::Returned
+    } else {
+        StageOutcome::Incomplete
+    };
+    sink.record_native_stage(stage, outcome);
+    Ok(stopped)
+}
+
 fn payload(stream: Input, sink: &mut dyn ChildSink) -> io::Result<bool> {
     let total = stream.len();
     let mut input = BufReader::new(stream);
     if total < 4 {
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
         return Ok(false);
     }
     let mut n = size(&mut input)?;
@@ -56,19 +79,34 @@ fn payload(stream: Input, sink: &mut dyn ChildSink) -> io::Result<bool> {
         let mut scratch = [0; 8];
         input.read_exact(&mut scratch[..2]).map_err(input::mark)?;
         if !skip_name(&mut input, sink)? || !skip_name(&mut input, sink)? {
+            sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
             return Ok(false);
         }
         input.read_exact(&mut scratch).map_err(input::mark)?;
         if !skip_name(&mut input, sink)? {
+            sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
             return Ok(false);
         }
         n = size(&mut input)?;
     }
-    let bytes = u64::from(n).min(total - input.stream_position()?);
+    let declared_size = u64::from(n);
+    let bytes = declared_size.min(total - input.stream_position()?);
     if bytes <= 5 || sink.skip_declared_size(bytes) {
+        let outcome = if bytes <= 5 && bytes == declared_size {
+            StageOutcome::Unrecognized
+        } else {
+            StageOutcome::Incomplete
+        };
+        sink.record_native_stage(Stage::OleNativePayload, outcome);
         return Ok(false);
     }
-    sink.child(&mut input.take(bytes), None, None)
+    visit_child(
+        input.take(bytes),
+        declared_size,
+        None,
+        Stage::OleNativePayload,
+        sink,
+    )
 }
 
 fn raw(
@@ -79,16 +117,64 @@ fn raw(
     sink: &mut dyn ChildSink,
 ) -> io::Result<Option<Handling>> {
     if entry.size <= 5 {
+        sink.record_native_stage(Stage::OleStream, StageOutcome::Unrecognized);
         return Ok(None);
     }
-    if sink.skip_declared_size(entry.size) {
+    let raw_limit = sink.size_limit(entry.size);
+    // Stock can inspect an MSO wrapper when it fits either of the source size limits.
+    let probe_mso = filename.is_none()
+        && (raw_limit != Some(Limit::MaxScanSize) || entry.size <= sink.max_file_size());
+    let skip_raw = |sink: &mut dyn ChildSink| {
         // A rejected temporary file ends this directory pass. The parent can still match.
-        return Ok(filename.map(|_| Handling::Complete));
+        sink.skip_declared_size(entry.size);
+        sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
+        Ok(filename.map(|_| Handling::Complete))
+    };
+    if raw_limit.is_some() && !probe_mso {
+        return skip_raw(sink);
     }
-    let mut stream = Input::open(doc, directory, entry)?;
-    Ok(sink
-        .child(&mut stream, None, filename)?
-        .then_some(Handling::Stopped))
+    let input = Input::open(doc, directory, entry).and_then(|mut stream| {
+        let declared_size = if probe_mso {
+            mso::probe(&mut stream)?
+        } else {
+            None
+        };
+        Ok((stream, declared_size))
+    });
+    if raw_limit.is_some() && input.as_ref().is_err_and(input::malformed) {
+        return skip_raw(sink);
+    }
+    let (stream, declared_size) = input.inspect_err(|error| {
+        if input::malformed(error) {
+            sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
+        }
+    })?;
+    if let Some(declared_size) = declared_size {
+        return mso::scan(stream, entry.size, declared_size, sink)
+            .inspect_err(|error| {
+                if input::malformed(error) {
+                    sink.record_native_stage(Stage::OleMso, StageOutcome::Incomplete);
+                }
+            })
+            .map(|stopped| stopped.then_some(Handling::Stopped));
+    }
+    if raw_limit.is_some() {
+        return skip_raw(sink);
+    }
+    // Measure consumption without changing read sizes for the CFB reader.
+    let stopped = visit_child(
+        stream.take(u64::MAX),
+        entry.size,
+        filename,
+        Stage::OleStream,
+        sink,
+    )
+    .inspect_err(|error| {
+        if input::malformed(error) {
+            sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
+        }
+    })?;
+    Ok(stopped.then_some(Handling::Stopped))
 }
 
 // Stock scans the temporary stream files under their hashed names on the Package path.
@@ -119,8 +205,20 @@ fn native_payload(
     entry: &Stream,
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
-    match payload(Input::open(doc, directory, entry)?, sink) {
-        Err(e) if input::malformed(&e) && e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+    let stream = Input::open(doc, directory, entry).inspect_err(|error| {
+        if input::malformed(error) {
+            sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
+        }
+    })?;
+    match payload(stream, sink) {
+        Err(error) if input::malformed(&error) => {
+            sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                Ok(false)
+            } else {
+                Err(error)
+            }
+        }
         result => result,
     }
 }
@@ -128,31 +226,80 @@ fn native_payload(
 fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     // A container that consumed the last scan byte does not enter the OLE passes.
     if sink.remaining() == 0 {
+        sink.record_handler_omission();
+        sink.record_native_stage(Stage::OleInventory, StageOutcome::Incomplete);
+        sink.record_native_stage(Stage::OleVbaEligibility, StageOutcome::Incomplete);
         return Ok(Handling::Complete);
     }
-    let Some(directory) = Inventory::read(bytes, sink)? else {
+    let inventory = Inventory::read(bytes, sink).inspect_err(|_| {
+        sink.record_native_stage(Stage::OleVbaEligibility, StageOutcome::Incomplete);
+    })?;
+    sink.record_native_stage(
+        Stage::OleInventory,
+        if inventory
+            .as_ref()
+            .is_some_and(|directory| directory.complete)
+        {
+            StageOutcome::Returned
+        } else {
+            StageOutcome::Incomplete
+        },
+    );
+    let Some(directory) = inventory else {
+        sink.record_native_stage(Stage::OleVbaEligibility, StageOutcome::Incomplete);
         return Ok(Handling::Incomplete);
     };
-    sink.check()?;
-    let mut doc = cfb::OpenOptions::new()
-        .strict()
-        .max_buffer_size(8192)
-        .open_with(Cursor::new(bytes))
-        .map_err(input::mark)?;
-    sink.check()?;
+    let open: io::Result<_> = (|| {
+        sink.check()?;
+        let doc = cfb::OpenOptions::new()
+            .strict()
+            .max_buffer_size(8192)
+            .open_with(Cursor::new(bytes))
+            .map_err(input::mark)?;
+        sink.check()?;
+        Ok(doc)
+    })();
+    let mut doc = open.inspect_err(|_| {
+        sink.record_native_stage(Stage::OleVbaEligibility, StageOutcome::Incomplete);
+    })?;
     if directory
         .streams
         .iter()
         .any(|e| named(e, &["encryptioninfo", "encryptedpackage"]))
     {
+        sink.record_native_stage(Stage::OleVbaEligibility, StageOutcome::Incomplete);
         return Ok(Handling::Incomplete);
     }
     let temporary_pass = directory.streams.iter().any(|e| {
         native(&e.name) || named(e, &["_vba_project", "worddocument", "powerpoint document"])
     });
+    // Stock compares each stream's normalized property name during its first directory pass.
+    let vba_excluded = !temporary_pass
+        && directory.complete
+        && directory.streams.iter().all(|entry| {
+            entry
+                .name
+                .bytes()
+                .all(|byte| matches!(byte, 1..=9 | 32..=126))
+        });
+    sink.record_native_stage(
+        Stage::OleVbaEligibility,
+        if vba_excluded {
+            StageOutcome::Unrecognized
+        } else {
+            StageOutcome::Incomplete
+        },
+    );
     if let Some(flags) = hwp::header(&mut doc, &directory, sink)? {
         if temporary_pass {
             return Ok(Handling::Incomplete);
+        }
+        for _ in directory
+            .streams
+            .iter()
+            .filter(|entry| office::is_workbook(entry))
+        {
+            sink.record_native_stage(Stage::OleWorkbookSurvey, StageOutcome::Incomplete);
         }
         return hwp::scan(&mut doc, &directory, flags, sink);
     }
@@ -174,7 +321,16 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         if temporary_pass && named(entry, &["_vba_project", "dir"]) {
             return Ok(Handling::Incomplete);
         }
-        match office::kind(&mut doc, &directory, entry, sink)? {
+        let kind = office::kind(&mut doc, &directory, entry, sink)?;
+        sink.record_native_stage(
+            Stage::OleOfficeKind,
+            if matches!(&kind, office::Kind::Unsupported) {
+                StageOutcome::Incomplete
+            } else {
+                StageOutcome::Returned
+            },
+        );
+        match kind {
             office::Kind::Ordinary => {}
             office::Kind::Pictures => pictures = true,
             office::Kind::Unsupported => return Ok(Handling::Incomplete),
@@ -182,11 +338,14 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
     }
     if !temporary_pass {
         if pictures {
-            return temporary::workbooks(&mut doc, &directory, sink);
+            let result = temporary::workbooks(&mut doc, &directory, sink)?;
+            sink.record_native_handling(Stage::OleWorkbookPass, result);
+            return Ok(result);
         }
         for (preceding, entry) in directory.streams.iter().enumerate() {
             sink.check()?;
             if sink.ole_directory_limit(entry.depth, preceding) {
+                sink.record_native_stage(Stage::OleStream, StageOutcome::Incomplete);
                 break;
             }
             if let Some(result) = raw(&mut doc, &directory, entry, None, sink)? {
@@ -196,7 +355,9 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         return Ok(Handling::Complete);
     }
     if pictures {
-        return temporary::scan(&mut doc, &directory, true, sink);
+        let result = temporary::scan(&mut doc, &directory, true, sink)?;
+        sink.record_native_handling(Stage::OleTemporaryPass, result);
+        return Ok(result);
     }
     let mut candidates = directory
         .streams
@@ -207,7 +368,9 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         return Ok(Handling::Complete);
     };
     if candidates.next().is_some() {
-        return temporary::scan(&mut doc, &directory, false, sink);
+        let result = temporary::scan(&mut doc, &directory, false, sink)?;
+        sink.record_native_handling(Stage::OleTemporaryPass, result);
+        return Ok(result);
     }
     let Some(normalized) = normalized_name(&entry.name) else {
         return Ok(Handling::Incomplete);

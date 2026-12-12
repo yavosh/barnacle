@@ -5,6 +5,8 @@ use sha2::Sha256;
 
 #[path = "../../../tests/common/cud.rs"]
 mod cud_fixture;
+#[path = "../../../tests/common/ole_mso.rs"]
+mod ole_mso;
 #[path = "../../../tests/common/pe.rs"]
 mod pe;
 #[path = "../../../tests/common/pe_import.rs"]
@@ -69,10 +71,8 @@ fn scan_time_expiry_does_not_return_skipped() {
                     visit(bytes)
                 },
             );
-            if !alert_exceeds_max {
+            if !alert_exceeds_max || allowlist {
                 assert!(matches!(result, Ok(ScanResult::Incomplete)));
-            } else if allowlist {
-                assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::TimedOut));
             } else {
                 assert!(matches!(
                     result,
@@ -81,6 +81,343 @@ fn scan_time_expiry_does_not_return_skipped() {
             }
         }
     }
+}
+
+#[test]
+fn scan_time_policy_preserves_cancellation_errors() {
+    let bytes = b"warehouse receipt";
+    let mut f = Fixture::new();
+    f.config.max_scan_time = Duration::from_millis(1);
+    f.config.objects.alert_exceeds_max = true;
+    f.write("receipt.ndb", "Receipt:0:*:72656365697074\n");
+    f.write("local.fp", rule(b"unrelated note", "Unrelated"));
+    let generation = Generation::load(&f.config).unwrap();
+    for kind in [io::ErrorKind::TimedOut, io::ErrorKind::Interrupted] {
+        let mut checks = 0;
+        let result = generation.scan_prepared(
+            bytes.len() as u64,
+            None,
+            || {
+                checks += 1;
+                if checks == 1 {
+                    Ok(())
+                } else {
+                    Err(kind.into())
+                }
+            },
+            |_| {},
+            |visit| {
+                // Cancellation must propagate even if the scan deadline has expired.
+                std::thread::sleep(Duration::from_millis(2));
+                visit(bytes)
+            },
+        );
+        assert!(matches!(result, Err(error) if error.kind() == kind));
+        assert!(checks > 1);
+    }
+}
+
+// Keep exact matcher qualification separate from archive-generation publication policy.
+fn qualified_finding(db: &Generation, payload: &[u8]) -> io::Result<Option<String>> {
+    let mut observed = None;
+    let public = db.scan_checked_observed(
+        payload,
+        || Ok(()),
+        |result| {
+            let internal = match &result.verdict {
+                Verdict::Found(name) => Ok(Some(name.clone())),
+                Verdict::Miss if result.limit_reached => {
+                    Err("traversal limit prevented a complete miss")
+                }
+                Verdict::Miss if result.skipped_object => {
+                    Err("skipped object prevented a complete miss")
+                }
+                Verdict::Miss if result.handler_omission => {
+                    Err("handler omission prevented a complete miss")
+                }
+                Verdict::Miss if !result.finished => Err("traversal stopped before finalization"),
+                Verdict::Miss => Ok(None),
+                Verdict::Incomplete => Err("incomplete traversal"),
+                Verdict::Handlers { .. } => Err("unresolved handler rules"),
+                Verdict::Skipped => Err("skipped traversal"),
+            };
+            observed = Some((
+                internal,
+                result.deferred_finding
+                    || result.limit_reached
+                    || result.skipped_object
+                    || result.handler_omission,
+            ));
+        },
+    )?;
+    let (internal, unqualified) =
+        observed.ok_or_else(|| io::Error::other("verified control did not reach traversal"))?;
+    let public = match public {
+        ScanResult::Found(hit) => Some(hit.name),
+        ScanResult::Incomplete => None,
+        ScanResult::Clean => panic!("verified control unexpectedly qualified"),
+        ScanResult::Skipped => panic!("verified control skipped"),
+    };
+    let expected_public = if unqualified {
+        None
+    } else {
+        internal.as_ref().ok().and_then(|name| name.as_deref())
+    };
+    assert_eq!(public.as_deref(), expected_public);
+    internal.map_err(|reason| io::Error::other(format!("unqualified verified control: {reason}")))
+}
+
+#[test]
+fn archive_coverage_policy_preserves_confirmed_findings_and_fails_closed() -> io::Result<()> {
+    let mut f = Fixture::new();
+    f.config.detect_pua = true;
+    f.config.objects.heuristic_scan_precedence = false;
+    f.config.objects.alert_exceeds_max = true;
+    f.config.objects.max_files = 1;
+    let receipt = b"warehouse receipt";
+    let review = b"ordinary review note";
+    let ignored = b"OggS harmless notes";
+    f.write("receipt.hdb", rule(receipt, "Receipt"));
+    f.write(
+        "review.ndb",
+        "PUA.Local.Review:0:*:6f7264696e61727920726576696577206e6f7465\n",
+    );
+    let mut db = Generation::load(&f.config)?;
+    let archive = zip::zip(&[("note.txt", b"harmless note")], false, false, false)?;
+    assert!(
+        matches!(db.scan_checked(review.as_slice(), || Ok(()))?, ScanResult::Found(hit) if hit.name == "PUA.Local.Review.UNOFFICIAL")
+    );
+    assert!(matches!(
+        db.scan_checked(ignored.as_slice(), || Ok(()))?,
+        ScanResult::Skipped
+    ));
+    assert!(
+        matches!(db.scan_checked(archive.as_slice(), || Ok(()))?, ScanResult::Found(hit) if hit.name == Limit::MaxFiles.signature())
+    );
+
+    // Simulate the stricter archive publication policy without using an official fixture.
+    db.has_archive = true;
+    for bytes in [
+        review.as_slice(),
+        ignored.as_slice(),
+        archive.as_slice(),
+        b"unmatched text",
+    ] {
+        assert!(matches!(
+            db.scan_checked(bytes, || Ok(()))?,
+            ScanResult::Incomplete
+        ));
+    }
+    assert!(
+        matches!(db.scan_checked(receipt.as_slice(), || Ok(()))?, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL")
+    );
+    assert!(matches!(
+        db.scan_checked(b"tiny".as_slice(), || Ok(()))?,
+        ScanResult::Skipped
+    ));
+    assert_eq!(
+        qualified_finding(&db, receipt)?.as_deref(),
+        Some("Receipt.UNOFFICIAL")
+    );
+    assert_eq!(qualified_finding(&db, b"unmatched text")?, None);
+    assert!(qualified_finding(&db, ignored).is_err());
+    assert!(qualified_finding(&db, b"tiny").is_err());
+
+    f.config.objects.alert_exceeds_max = false;
+    let mut db = Generation::load(&f.config)?;
+    db.has_archive = true;
+    assert!(qualified_finding(&db, archive.as_slice()).is_err());
+    Ok(())
+}
+
+#[test]
+fn archive_traversal_evidence_records_earlier_skips_and_stops() -> io::Result<()> {
+    let f = Fixture::new();
+    let note = b"ordinary expense note";
+    let receipt = b"office stationery receipt";
+    let tiny = b"notes";
+    f.write("receipt.hdb", rule(receipt, "Receipt"));
+    let mut db = Generation::load(&f.config)?;
+    let plain = zip::zip(&[("note.txt", note)], true, false, false)?;
+    let skipped_miss = zip::zip(
+        &[("tiny.txt", tiny), ("note.txt", note)],
+        true,
+        false,
+        false,
+    )?;
+    let found = zip::zip(
+        &[("note.txt", note), ("receipt.txt", receipt)],
+        true,
+        false,
+        false,
+    )?;
+    let skipped_found = zip::zip(
+        &[("tiny.txt", tiny), ("receipt.txt", receipt)],
+        true,
+        false,
+        false,
+    )?;
+    let early_found = zip::zip(
+        &[("receipt.txt", receipt), ("tiny.txt", tiny)],
+        true,
+        false,
+        false,
+    )?;
+    for official in [false, true] {
+        // Simulate archive publication policy using only harmless local rules.
+        db.has_archive = official;
+        for (bytes, expected_skip, expected_finished) in [
+            (plain.as_slice(), false, true),
+            (skipped_miss.as_slice(), true, true),
+            (found.as_slice(), false, false),
+            (skipped_found.as_slice(), true, false),
+            (early_found.as_slice(), false, false),
+        ] {
+            let result = db.scan_checked_observed(
+                bytes,
+                || Ok(()),
+                |result| {
+                    assert_eq!(result.skipped_object, expected_skip);
+                    assert_eq!(result.finished, expected_finished);
+                    assert!(!result.limit_reached);
+                    assert!(!result.deferred_finding);
+                    if expected_finished {
+                        assert_eq!(result.verdict, Verdict::Miss);
+                    } else {
+                        assert_eq!(result.verdict, Verdict::Found("Receipt.UNOFFICIAL".into()));
+                    }
+                },
+            )?;
+            if expected_finished || (official && expected_skip) {
+                assert!(matches!(result, ScanResult::Incomplete));
+            } else {
+                assert!(
+                    matches!(result, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL")
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinary_document_traversal_does_not_qualify_clean_verdicts() -> io::Result<()> {
+    let f = Fixture::new();
+    f.write("receipt.hdb", rule(b"warehouse receipt", "Receipt"));
+    let mut db = Generation::load(&f.config)?;
+    db.has_archive = true;
+    let documents: &[(&[u8], &str)] = &[
+        (
+            include_bytes!("../../../tests/fixtures/pdf/open/ordinary.pdf"),
+            "CL_TYPE_PDF",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/ooxml/report.docx"),
+            "CL_TYPE_OOXML_WORD",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/ooxml/report.xlsx"),
+            "CL_TYPE_OOXML_XL",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/ooxml/report.pptx"),
+            "CL_TYPE_OOXML_PPT",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/xls/arithmetic.xls"),
+            "CL_TYPE_MSOLE2",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/legacy-office/inventory.doc"),
+            "CL_TYPE_MSOLE2",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/legacy-office/inventory.ppt"),
+            "CL_TYPE_MSOLE2",
+        ),
+    ];
+    for (bytes, expected_type) in documents {
+        let mut observed = false;
+        let result = db.scan_checked_observed(
+            *bytes,
+            || Ok(()),
+            |result| {
+                observed = true;
+                assert_eq!(result.root_type, Some(*expected_type));
+                assert!(result.encountered_types.contains(expected_type));
+                assert!(!matches!(result.verdict, Verdict::Found(_)));
+            },
+        )?;
+        assert!(observed);
+        assert!(matches!(result, ScanResult::Incomplete));
+    }
+    Ok(())
+}
+
+#[test]
+fn archive_publication_requires_no_recorded_handler_omission() -> io::Result<()> {
+    let bytes = include_bytes!("../../../tests/fixtures/xls/ledger-summary.xls");
+    let mut f = Fixture::new();
+    f.config.objects.max_scan_size = bytes.len() as u64;
+    f.write("receipt.hdb", rule(bytes, "Receipt"));
+    let mut db = Generation::load(&f.config)?;
+    for official in [false, true] {
+        db.has_archive = official;
+        let mut observed = false;
+        let result = db.scan_checked_observed(
+            bytes.as_slice(),
+            || Ok(()),
+            |result| {
+                observed = true;
+                assert!(result.handler_omission);
+                assert_eq!(result.verdict, Verdict::Found("Receipt.UNOFFICIAL".into()));
+            },
+        )?;
+        assert!(observed);
+        if official {
+            assert!(matches!(result, ScanResult::Incomplete));
+        } else {
+            assert!(matches!(result, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn archive_publication_requires_complete_mso_wrapper_evidence() -> io::Result<()> {
+    let note = b"The stationery order includes blue folders.";
+    let document = ole_mso::compound(&ole_mso::mso(note)?)?;
+    let uncertain = ole_mso::compound(&ole_mso::mso_with_size(note, note.len() as u32 + 1)?)?;
+    let fixture = Fixture::new();
+    let envelopes = rule(&document, "Envelope") + &rule(&uncertain, "Envelope");
+
+    for (rules, winner) in [
+        (envelopes.clone() + &rule(note, "Child"), "Child.UNOFFICIAL"),
+        (envelopes, "Envelope.UNOFFICIAL"),
+    ] {
+        fixture.write("receipt.hdb", rules);
+        let mut generation = Generation::load(&fixture.config)?;
+        for official in [false, true] {
+            generation.has_archive = official;
+            for (input, omitted) in [(document.as_slice(), false), (uncertain.as_slice(), true)] {
+                let result = generation.scan_checked_observed(
+                    input,
+                    || Ok(()),
+                    |result| {
+                        assert_eq!(result.handler_omission, omitted);
+                        assert!(!result.limit_reached);
+                        assert_eq!(result.verdict, Verdict::Found(winner.into()));
+                    },
+                )?;
+                if official && omitted {
+                    assert!(matches!(result, ScanResult::Incomplete));
+                } else {
+                    assert!(matches!(result, ScanResult::Found(hit) if hit.name == winner));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -559,7 +896,7 @@ fn verified_archives_coexist_with_local_sources() {
     let bytes = MIXED_BYTES;
     let mut unlisted = oversized.clone();
     unlisted[0] = b'W';
-    let mut db = Generation::load(&f.config).unwrap();
+    let db = Generation::load(&f.config).unwrap();
     assert!(matches!(
         db.scan_checked(oversized.as_slice(), || Ok(())).unwrap(),
         ScanResult::Skipped
@@ -624,21 +961,14 @@ fn verified_archives_coexist_with_local_sources() {
             .unwrap(),
         Some("MixedLogical.UNOFFICIAL")
     );
-    assert!(matches!(
-        db.scan_checked(logical_control, || Ok(())).unwrap(),
-        ScanResult::Incomplete
-    ));
-    assert!(db.scan(bytes).unwrap().is_none());
-    // Qualify traversal with this attached generation without changing the production CVD gate.
-    // This override is confined to the ignored test; misses still remain incomplete.
-    db.partial_only = false;
-    db.needs_hashes = db.has_hash_rules;
+    assert!(db.has_archive);
+    assert!(db.needs_hashes);
+    assert_eq!(
+        qualified_finding(&db, logical_control).unwrap().as_deref(),
+        Some("MixedLogical.UNOFFICIAL")
+    );
     for (case, (payload, expected)) in mixed_logical_cases().into_iter().enumerate() {
-        let actual = match db.scan_checked(payload.as_slice(), || Ok(())).unwrap() {
-            ScanResult::Found(hit) => Some(hit.name),
-            ScanResult::Incomplete => None,
-            ScanResult::Skipped => panic!("logical fixture {case} was skipped"),
-        };
+        let actual = qualified_finding(&db, payload.as_slice()).unwrap();
         assert_eq!(actual.as_deref(), expected, "logical fixture {case}");
     }
     let mail = concat!(
@@ -646,10 +976,10 @@ fn verified_archives_coexist_with_local_sources() {
         "MIME-Version: 1.0\nContent-Type: text/html; charset=us-ascii\n\n",
         "<html><a href=\"https://receipt.example.net/\">https://accounts.example.com/</a></html>\n"
     );
-    assert!(matches!(
-        db.scan_checked(mail.as_bytes(), || Ok(())).unwrap(),
-        ScanResult::Found(hit) if hit.name == "Heuristics.Phishing.Email.SpoofedDomain"
-    ));
+    assert_eq!(
+        qualified_finding(&db, mail.as_bytes()).unwrap().as_deref(),
+        Some("Heuristics.Phishing.Email.SpoofedDomain")
+    );
     let mut cryptff = b"\xb6\xb9\xac\xae\xfe\xff\xff\xff\0\0\0\0\0\0\0\0".to_vec();
     cryptff.extend(bytes.iter().map(|byte| !byte));
     assert!(matches!(
@@ -658,14 +988,10 @@ fn verified_archives_coexist_with_local_sources() {
     ));
     for escaped in [false, true] {
         let pdf = catalog_pdf(escaped);
-        let result = db.scan_checked(pdf.as_bytes(), || Ok(())).unwrap();
-        if escaped {
-            assert!(
-                matches!(result, ScanResult::Found(hit) if hit.name == "Heuristics.PDF.ObfuscatedNameObject")
-            );
-        } else {
-            assert!(matches!(result, ScanResult::Incomplete));
-        }
+        assert_eq!(
+            qualified_finding(&db, pdf.as_bytes()).unwrap().as_deref(),
+            escaped.then_some("Heuristics.PDF.ObfuscatedNameObject")
+        );
     }
     drop(db);
     f.config.bytecode = false;
@@ -811,20 +1137,10 @@ fn stock_verified_archive_heuristic_precedence() -> io::Result<()> {
         f.config.bytecode = bytecode;
         f.config.objects.heuristic_alerts = alerts;
         f.config.objects.heuristic_scan_precedence = immediate;
-        let mut db = Generation::load(&f.config)?;
-        assert!(matches!(
-            db.scan_checked(escaped.as_bytes(), || Ok(()))?,
-            ScanResult::Incomplete
-        ));
-        // Qualify the matcher pipeline without enabling production scans of the official feed.
-        db.partial_only = false;
-        db.needs_hashes = db.has_hash_rules;
+        let db = Generation::load(&f.config)?;
+        assert!(db.has_archive);
         for (label, payload, expected) in cases {
-            let actual = match db.scan_checked(payload, || Ok(()))? {
-                ScanResult::Found(hit) => Some(hit.name),
-                ScanResult::Incomplete => None,
-                ScanResult::Skipped => panic!("heuristic control {label} skipped"),
-            };
+            let actual = qualified_finding(&db, payload)?;
             assert_eq!(actual.as_deref(), expected, "Barnacle {label}: {options}");
         }
     }
@@ -833,19 +1149,93 @@ fn stock_verified_archive_heuristic_precedence() -> io::Result<()> {
 
 const LATER_VERSION: &str = "ClamAV 1.4.3/28197/Mon Nov 30 06:27:54 2026";
 
-fn verified_fixture_with_daily(later: Option<&Path>) -> io::Result<Fixture> {
+enum LaterDaily {
+    Cvd(PathBuf),
+    Cld(PathBuf),
+}
+
+fn select_later_daily(cvd: Option<PathBuf>, cld: Option<PathBuf>) -> io::Result<LaterDaily> {
+    let (path, cld) = match (cvd, cld) {
+        (Some(path), None) => (path, false),
+        (None, Some(path)) => (path, true),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "set exactly one of BARNACLE_LATER_DAILY_CVD or BARNACLE_LATER_DAILY_CLD",
+            ));
+        }
+    };
+    let path = path.canonicalize()?;
+    if !path.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "later daily archive is not a file",
+        ));
+    }
+    Ok(if cld {
+        LaterDaily::Cld(path)
+    } else {
+        LaterDaily::Cvd(path)
+    })
+}
+
+fn later_daily_from_env() -> io::Result<LaterDaily> {
+    select_later_daily(
+        std::env::var_os("BARNACLE_LATER_DAILY_CVD").map(PathBuf::from),
+        std::env::var_os("BARNACLE_LATER_DAILY_CLD").map(PathBuf::from),
+    )
+}
+
+fn verified_fixture_with_daily(later: Option<&LaterDaily>) -> io::Result<Fixture> {
     let f = verified_fixture();
     if let Some(later) = later {
         fs::remove_file(f.config.database_directory.join("daily.cvd"))?;
-        link_verified_archive(
-            &f,
-            later,
-            "daily.cvd",
-            23_445_922,
-            "10cace362f256252e103cf9f32ad2733fb6bdd8aaaa5ea3ae8d9a341c8a771a8",
-        );
+        // These are independently pinned representations of the later daily generation.
+        let (path, name, length, digest) = match later {
+            LaterDaily::Cvd(path) => (
+                path,
+                "daily.cvd",
+                23_445_922,
+                "10cace362f256252e103cf9f32ad2733fb6bdd8aaaa5ea3ae8d9a341c8a771a8",
+            ),
+            LaterDaily::Cld(path) => (
+                path,
+                "daily.cld",
+                86_212_608,
+                "616426628a8d10596e32fd3a392a1b70b8e5923fd3848636f221269664bb1084",
+            ),
+        };
+        link_verified_archive(&f, path, name, length, digest);
+        println!("later daily archive: {name}, {length} bytes, SHA-256 {digest}");
     }
     Ok(f)
+}
+
+#[test]
+fn later_daily_requires_one_existing_representation() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let choice = root.path().join("choice");
+    fs::write(&choice, b"ordinary path selection control")?;
+    let canonical = choice.canonicalize()?;
+    assert!(
+        matches!(select_later_daily(Some(choice.clone()), None)?, LaterDaily::Cvd(path) if path == canonical)
+    );
+    assert!(
+        matches!(select_later_daily(None, Some(choice.clone()))?, LaterDaily::Cld(path) if path == canonical)
+    );
+    for (cvd, cld) in [
+        (None, None),
+        (Some(choice.clone()), Some(choice.clone())),
+        (Some(root.path().to_owned()), None),
+    ] {
+        assert!(
+            matches!(select_later_daily(cvd, cld), Err(error) if error.kind() == io::ErrorKind::InvalidInput)
+        );
+    }
+    assert!(
+        matches!(select_later_daily(None, Some(root.path().join("missing"))), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    );
+    Ok(())
 }
 
 fn compare_verified_controls(
@@ -868,33 +1258,22 @@ fn compare_verified_controls(
             );
         }
     }
-    let mut db = Generation::load(&f.config)?;
+    let db = Generation::load(&f.config)?;
     assert_eq!(db.version(), version);
-    assert!(matches!(
-        db.scan_checked(cases[0].0, || Ok(()))?,
-        ScanResult::Incomplete
-    ));
-    // Qualify the loaded matcher without enabling production scans of the official feed.
-    db.partial_only = false;
-    db.needs_hashes = db.has_hash_rules;
+    assert!(db.has_archive);
     for (payload, expected) in cases {
-        let actual = match db.scan_checked(*payload, || Ok(()))? {
-            ScanResult::Found(hit) => Some(hit.name),
-            ScanResult::Incomplete => None,
-            ScanResult::Skipped => panic!("verified control skipped"),
-        };
+        let actual = qualified_finding(&db, payload)?;
         assert_eq!(actual.as_deref(), *expected, "Barnacle {version}");
     }
     Ok(())
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD or BARNACLE_LATER_DAILY_CLD"]
 fn stock_url_hashes_across_generations() -> io::Result<()> {
     const HASH: &str = "Heuristics.Phishing.URL.Blocked";
     const BODY: &str = "Profile.Receipt.UNOFFICIAL";
-    let later =
-        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let later = later_daily_from_env()?;
     let digest = |value: &[u8]| -> String {
         Sha256::digest(value)
             .iter()
@@ -912,10 +1291,7 @@ fn stock_url_hashes_across_generations() -> io::Result<()> {
     let negative = mail("calendar", "");
     let invoice_hash = digest(b"example.net/invoice");
     let help_hash = digest(b"example.net/help");
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.write(
             "receipt.pdb",
@@ -940,12 +1316,11 @@ fn stock_url_hashes_across_generations() -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD or BARNACLE_LATER_DAILY_CLD"]
 fn stock_legacy_metadata_across_generations() -> io::Result<()> {
     const METADATA: &str = "Profile.LegacyMetadata.UNOFFICIAL";
     const BODY: &str = "Profile.LegacyBody.UNOFFICIAL";
-    let later =
-        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let later = later_daily_from_env()?;
     let receipt = b"ordinary warehouse stationery receipt";
     let other = b"ordinary library stationery receipt";
     let archive = zip::zip(&[("receipt.txt", receipt)], false, false, false)?;
@@ -961,10 +1336,7 @@ fn stock_legacy_metadata_across_generations() -> io::Result<()> {
         (&other_name, Some(BODY)),
         (&other_content, None),
     ];
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.write(
             "receipt.zmd",
@@ -983,20 +1355,16 @@ fn stock_legacy_metadata_across_generations() -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD or BARNACLE_LATER_DAILY_CLD"]
 fn stock_self_protection_across_generations() -> io::Result<()> {
     const RAW: &str = "Profile.SdbRaw.UNOFFICIAL";
     const METADATA: &str = "Profile.SdbMetadata.UNOFFICIAL";
-    let later =
-        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let later = later_daily_from_env()?;
     let receipt = b"ordinary self protection stationery receipt";
     let archive = zip::zip(&[("receipt.txt", receipt)], false, false, false)?;
     let child = zip::zip(&[("notes.txt", receipt)], true, false, false)?;
     let marker: String = receipt.iter().map(|b| format!("{b:02x}")).collect();
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         for early in [false, true] {
             let mut f = verified_fixture_with_daily(daily)?;
             let level = if early { 213 } else { 214 };
@@ -1027,21 +1395,17 @@ fn stock_self_protection_across_generations() -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD or BARNACLE_LATER_DAILY_CLD"]
 fn stock_import_hashes_across_generations() -> io::Result<()> {
     const IMPORT: &str = "Profile.Import.UNOFFICIAL";
     const WHOLE: &str = "Profile.ImportWhole.UNOFFICIAL";
-    let later =
-        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let later = later_daily_from_env()?;
     let receipt = pe_import::imported_pe(&[("KERNEL32.dll", &["GetACP"])], false);
     let other = pe_import::imported_pe(&[("KERNEL32.dll", &["GetOEMCP"])], false);
     let mut whole = receipt.clone();
     whole[64..72].copy_from_slice(b"NoteHash");
     let archive = zip::zip(&[("receipt.exe", &receipt)], true, false, false)?;
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.write("receipt.imp", rule(b"kernel32.getacp", "Profile.Import"));
         f.write("receipt.hdb", rule(&whole, "Profile.ImportWhole"));
@@ -1063,11 +1427,10 @@ fn stock_import_hashes_across_generations() -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD or BARNACLE_LATER_DAILY_CLD"]
 fn stock_openioc_hashes_across_generations() -> io::Result<()> {
     const WHOLE: &str = "Profile.IocWhole.UNOFFICIAL";
-    let later =
-        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let later = later_daily_from_env()?;
     let receipt = b"Ordinary warehouse stationery purchase receipt";
     let exact = b"Ordinary library stationery purchase receipt";
     let other = b"Ordinary stationery order form";
@@ -1090,10 +1453,7 @@ fn stock_openioc_hashes_across_generations() -> io::Result<()> {
         item(exact)
     );
     let archive = zip::zip(&[("receipt.txt", receipt)], true, false, false)?;
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.write("receipt.ioc", &ioc);
         f.write("receipt.hdb", rule(exact, "Profile.IocWhole"));
@@ -1115,14 +1475,13 @@ fn stock_openioc_hashes_across_generations() -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+#[ignore = "requires pinned Debian clamd, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD or BARNACLE_LATER_DAILY_CLD"]
 fn stock_yara_literals_across_generations() -> io::Result<()> {
     const YARA: &str = "YARA.ProfileStationery.UNOFFICIAL";
     const FOLDED: &str = "YARA.ProfileReceiptCase.UNOFFICIAL";
     const BINARY: &str = "YARA.ProfileReceiptBinary.UNOFFICIAL";
     const WHOLE: &str = "Profile.YaraWhole.UNOFFICIAL";
-    let later =
-        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let later = later_daily_from_env()?;
     let receipt = b"Warehouse stationery receipt: paper clips";
     let exact = b"Library stationery receipt: paper clips";
     let other = b"Warehouse stationery receipt: pencils";
@@ -1150,10 +1509,7 @@ fn stock_yara_literals_across_generations() -> io::Result<()> {
         condition:
             $label
     }"#;
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.write("receipt.yara", yara);
         f.write("receipt.hdb", rule(exact, "Profile.YaraWhole"));
@@ -1178,13 +1534,12 @@ fn stock_yara_literals_across_generations() -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires pinned Debian clamd and sigtool, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD"]
+#[ignore = "requires pinned Debian clamd and sigtool, BARNACLE_CVD_DIR and BARNACLE_LATER_DAILY_CVD or BARNACLE_LATER_DAILY_CLD"]
 fn stock_local_cud_across_generations() -> io::Result<()> {
     const HASH: &str = "Profile.CudHash.UNOFFICIAL";
     const BODY: &str = "Profile.CudBody.UNOFFICIAL";
     const SHA: &str = "Profile.CudSHA256.UNOFFICIAL";
-    let later =
-        PathBuf::from(std::env::var_os("BARNACLE_LATER_DAILY_CVD").unwrap()).canonicalize()?;
+    let later = later_daily_from_env()?;
     let receipt = b"Ordinary warehouse stationery purchase receipt";
     let body = b"Ordinary library stationery purchase receipt";
     let sha = b"Ordinary office stationery purchase receipt";
@@ -1195,10 +1550,7 @@ fn stock_local_cud_across_generations() -> io::Result<()> {
         .map(|b| format!("{b:02x}"))
         .collect();
     let archive = zip::zip(&[("receipt.txt", receipt)], true, false, false)?;
-    for (daily, version) in [
-        (None, PINNED_VERSION),
-        (Some(later.as_path()), LATER_VERSION),
-    ] {
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         let cud = cud_fixture::build_cud(
             &f.root.path().join("local-cud"),

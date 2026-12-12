@@ -1,4 +1,4 @@
-use super::Packed;
+use super::{Method, Packed};
 use crate::objects::{Options, Verdict, scan};
 use sha2::{Digest, Sha256};
 use std::{fs, io, path::PathBuf};
@@ -69,6 +69,47 @@ const FIXTURES: &[(&str, &str)] = &[
         "a94b3c4321f3ce4c81237d4b51a3cdafbf8e54da0544f97345cd1a15ef8f8909",
     ),
 ];
+
+#[test]
+#[ignore = "requires the verified Debian clam-upx.exe fixture"]
+fn legacy_upx_child_matches_stock() -> io::Result<()> {
+    let path = std::env::var_os("BARNACLE_LEGACY_UPX_FIXTURE")
+        .expect("set BARNACLE_LEGACY_UPX_FIXTURE to clam-upx.exe");
+    let bytes = fs::read(path)?;
+    let mut digest = [0; 32];
+    crate::feed::decode_hex(
+        "d1973ca87229f403ef214905c4a9c2f2a4cca73e1b5b0217eb3f7595e706e16f",
+        &mut digest,
+    )?;
+    assert_eq!(Sha256::digest(&bytes).as_slice(), digest);
+
+    let mut packed = Packed::recognize(&bytes).expect("recognize UPX 3.01 NRV2B");
+    assert_eq!(packed.method, Method::Nrv2b);
+    assert_eq!(packed.stream.as_ptr(), bytes[0x400..].as_ptr());
+    assert_eq!(packed.buffer, 24576);
+    let child = packed
+        .unpack(24576, &mut || Ok(()))?
+        .expect("rebuild the stock child");
+    assert_eq!(child.len(), 20480);
+    crate::feed::decode_hex(
+        "4aae507af67d69f46276f0066b4674372b7c6d5657bb3ea0a3ce3786f09db6f0",
+        &mut digest,
+    )?;
+    assert_eq!(Sha256::digest(&child).as_slice(), digest);
+
+    packed.stream = &packed.stream[..packed.stream.len() - 1];
+    assert!(packed.unpack(24576, &mut || Ok(()))?.is_none());
+
+    let mut modern = bytes.clone();
+    modern[0x3db..0x3e0].copy_from_slice(b"3.96\0");
+    let packed = Packed::recognize(&modern).expect("recognize the newer label");
+    assert!(packed.unpack(24576, &mut || Ok(()))?.is_none());
+
+    let mut other_method = bytes;
+    other_method[0x3e6] = 5; // NRV2D
+    assert!(Packed::recognize(&other_method).is_none());
+    Ok(())
+}
 
 #[test]
 #[ignore = "requires private ordinary release fixtures and stock children"]
