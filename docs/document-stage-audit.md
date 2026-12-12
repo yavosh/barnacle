@@ -75,9 +75,12 @@ The pinned bytecode programs use [read-only PDF APIs](../src/bytecode/program/pd
 A verified physical stop can therefore precede an unresolved later object.
 A stale classic table still records an incomplete cross-reference check. The gate permits this diagnostic only with independent physical evidence.
 The [table validator](../src/objects/pdf/xref.rs) must independently confirm the trailer, active objects, generations and free list.
-The declared table position must fall within the table header or the first subsection header.
-Each shifted row must still identify its object header or the whitespace immediately before it.
-Missing table pointers, unresolved references and unrelated offsets block the stop proof.
+Stock [checks the table marker](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L127-L149) and discovers objects independently of active row offsets.
+For an unencrypted classic PDF, the gate requires `PdfPhysicalOrder` after the parsed hook when strict validation fails.
+An unrelated active offset requires the exact table start, a complete physical inventory and zero flags through the stop.
+Otherwise, each offset must identify its object header or the whitespace immediately before it.
+In that case, the declared table position must still fall within the table header or first subsection header.
+Missing table pointers and unresolved references block the proof.
 The proof bounds the input and each decoded stream to 64 KiB.
 Image and incremental paths remain unqualified. No cross-reference exception applies to a clean verdict.
 
@@ -156,8 +159,8 @@ A returned document can establish precedence for a later finding. It cannot auth
 
 Stock [runs the PDF end hook only for nonzero flags after successful extraction](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3870-L3894).
 The [PDF checks](../tests/coverage_gate_pdf_text.rs) require an exact table start for a classic return.
-A stale row needs the same object header, a verified physical traversal and a known zero flag word.
-An out-of-range row, pending inline content or denied page text blocks the return.
+A stale row requires independent physical order, matching active IDs and generations, and verified zero flags.
+A generation mismatch, pending inline content or denied page text blocks the return.
 The ordinary font resource names have no [stock action](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1911-L1970).
 The gate still requires the preceding hooks and all post-dump calls.
 
@@ -217,7 +220,7 @@ Each pass applies the same byte and file limits independently.
 Both passes must stop on the same document, stream index and signature.
 Barnacle checks the document's position in the traversal and compares SHA-256 digests for nested documents.
 The scanner checks the profile before hashing a nested document for replay.
-A stale PDF row still requires independent physical evidence. An invalid row blocks a later finding regardless of temporary file order.
+A stale PDF row still requires independent physical evidence. A generation mismatch blocks a later finding regardless of temporary file order.
 Only a complete sequence of [verified child visits](../src/daemon/engine/precedence/documents.rs) permits publication.
 A competing match leaves the first finding unqualified, even when both streams match the same signature.
 
@@ -229,6 +232,7 @@ Possible encrypted on-the-fly handling excludes both a stream stop and a complet
 Run the paired tests with both verified feeds and the pinned daemon.
 
 ```sh
+cargo test --release --locked --bin barnacle signed_classic_pdf_physical_order -- --ignored --nocapture
 cargo test --release --locked --bin barnacle signed_document_siblings -- --ignored --nocapture
 cargo test --release --locked --bin barnacle signed_packed_aes_winners -- --ignored --nocapture
 cargo test --release --locked --bin barnacle signed_compact_aes_receipt_policy -- --ignored --nocapture
@@ -423,6 +427,7 @@ The ledger also observes these native document calls.
 | `PdfPrecedence` | A verified physical stop or a completed traversal with independent object, cross-reference and hook evidence. |
 | `PdfInventory` | The PDF parser returns its inventory or reports incomplete processing. |
 | `PdfCrossReference` | The classic table or bounded stream layout reconciles with the discovered physical object IDs and positions. Unverified layouts record `Incomplete`. |
+| `PdfPhysicalOrder` | An independent inventory confirms physical order for an unencrypted classic PDF with an incomplete cross-reference check. The gate still requires `PdfPrecedence`. |
 | `PdfSecurity` | The document security handler returns an access outcome. |
 | `PdfStream` | The recovered stream enters child scanning, produces a stop, is too short to scan, or is denied admission. |
 | `PdfEncryptedDirectory` | The AES layout check records `Returned` when the physical objects, decoded carrier and cross-reference rows agree. A failed check records `Incomplete`. |
@@ -516,7 +521,8 @@ cargo test --release --locked --bin barnacle signed_pdf_stream_overlay_precedenc
 Stock checks the trailer's cross-reference target before running the pre hook.
 Its physical object discovery then walks the file independently. [Stock trailer and object discovery](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3524-L3591)
 Barnacle models the trailer flags and checks bounded cross-reference layouts for ordinary PDF hook metadata. [Trailer flags](../src/objects/pdf/hooks.rs), [bounded layout check](../src/objects/pdf/hooks/ordinary.rs)
-For a single classic table, Barnacle checks the structure and reconciles every active row with the discovered ID, generation, and byte offset.
+Strict validation checks each classic table row against the discovered object ID, generation and byte offset.
+Independent physical order can qualify a finding while the strict check remains incomplete.
 The table must cover `/Size` in adjacent subsections, use 20-byte rows, and link its free entries back to object zero. [PDF Reference, section 3.4](https://stuff.mit.edu/afs/sipb/contrib/doc/specs/software/adobe/pdf/PDFReference.pdf#page=85)
 The bounded stream proof checks the declared cross-reference entries and their packed directory. Barnacle also compares its physical object inventory with that proof, with bytecode enabled or disabled.
 Linked revisions and hybrid tables still need qualification. The new receipts keep them incomplete while normal matching proceeds.

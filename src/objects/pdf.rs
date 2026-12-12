@@ -935,7 +935,7 @@ pub(super) fn extract(
         && pdf.qualified_physical_ids
         && pdf.undumped_objects.is_some()
         && if pdf.packed_carriers == 0 {
-            xref::verify_classic(data, &pdf.object_ids, None, sink)?
+            xref::verify_classic(data, &pdf.object_ids, xref::Table::Declared, sink)?
         } else if pdf.security.is_some() {
             encrypted_layout = hooks::verify_encrypted(data, &pdf, sink)?;
             let verified = encrypted_layout.is_some();
@@ -1010,20 +1010,35 @@ pub(super) fn extract(
         encrypted_layout,
         Some(hooks::EncryptedLayout::Compact { .. })
     );
+    let mut require_zero_flags = ordinary_packed;
     let (passive, exact_startxref) = if encrypted_packed {
         (pdf.undumped_objects, true)
     } else if ordinary_packed {
         (Some(0), true)
     } else if start == 0
+        && (cross_reference_verified || pdf.security.is_none())
         && hooks.as_ref().is_none_or(Hooks::continued)
         && let Some((table, count)) = precedence::inventory(data, &pdf)
-        && xref::verify_classic(data, &pdf.object_ids, Some(table), sink)?
     {
-        (Some(count), xref::declared_at(data, table))
+        let exact = xref::declared_at(data, table);
+        require_zero_flags = !cross_reference_verified
+            && exact
+            && pdf.undumped_objects == Some(count)
+            && hooks.as_ref().is_some_and(Hooks::end_excluded);
+        let table = if require_zero_flags {
+            xref::Table::PhysicalOrder(table)
+        } else {
+            xref::Table::SameHeader(table)
+        };
+        let valid = xref::verify_classic(data, &pdf.object_ids, table, sink)?;
+        (valid.then_some(count), exact)
     } else {
         (None, false)
     };
     let mut verified = passive.is_some();
+    if verified && !cross_reference_verified {
+        sink.record_native_stage(Stage::PdfPhysicalOrder, StageOutcome::Returned);
+    }
     let mut text_complete = true;
     let no_dump = if hooks.is_some() && !verified {
         // Stock PDF bytecode can override the native dump policy.
@@ -1456,7 +1471,7 @@ pub(super) fn extract(
         verified = verified_stream
             && sink.recorded_limit().is_none()
             && hooks.as_ref().is_none_or(|hooks| {
-                if ordinary_packed {
+                if require_zero_flags {
                     hooks.end_excluded()
                 } else {
                     hooks.continued()
@@ -1504,9 +1519,8 @@ pub(super) fn extract(
     {
         return Ok(Handling::Stopped);
     }
-    // Stock's xrefCheck checks the table marker. pdf_findobj and read-only
-    // hook queries use physical positions. A stale row still needs a verified
-    // header, an exact table start and the complete zero-flag hook sequence.
+    // Stock checks the table marker, then discovers objects in physical order.
+    // A stale row still needs an exact table start and complete zero-flag hooks.
     if verified
         && exact_startxref
         && (cross_reference_verified || hooks.is_some())

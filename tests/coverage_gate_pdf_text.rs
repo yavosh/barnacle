@@ -243,28 +243,242 @@ fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
             u64::from(!xref),
             "{profile}"
         );
+        assert_eq!(
+            count(Stage::PdfPhysicalOrder, StageOutcome::Returned),
+            u64::from(!xref && proved),
+            "{profile}"
+        );
+    }
+    Ok(())
+}
+
+fn scan_pdf(
+    file: &[u8],
+    target: Option<&[u8]>,
+    hook: Option<String>,
+    max_files: usize,
+) -> io::Result<(barnacle::objects::TraversalResult, Vec<Vec<u8>>)> {
+    use barnacle::bytecode::Program;
+    use barnacle::objects::{Options, PdfHooks, ScanRules, Verdict, scan_with_file_magic_result};
+    let scratch = tempfile::tempdir()?;
+    let programs;
+    let pdf_hooks = if let Some(hook) = hook {
+        let hook = Program::compile(hook.as_bytes(), u64::from(barnacle::PINNED_FLEVEL))?.unwrap();
+        programs = [(None, hook)];
+        Some(PdfHooks {
+            programs: &programs,
+            debug: false,
+            timeout: std::time::Duration::from_secs(1),
+        })
+    } else {
+        None
+    };
+    let mut visits = Vec::new();
+    let result = scan_with_file_magic_result(
+        file,
+        &Options {
+            scan_html: false,
+            max_files,
+            ..Options::default()
+        },
+        scratch.path(),
+        ScanRules {
+            early_raw: false,
+            pdf_hooks,
+            pe_hooks: None,
+            section_hashes: None,
+            import_hashes: None,
+            certificates: None,
+            metadata: None,
+            phishing: None,
+            allowlist: None,
+            root_hashes: None,
+        },
+        None,
+        |obj, _| {
+            if !obj.normalized && obj.parents.len() == 1 {
+                visits.push(obj.bytes.to_vec());
+            }
+            Ok(if Some(obj.bytes) == target {
+                Verdict::Found("Local".into())
+            } else {
+                Verdict::Miss
+            })
+        },
+        || Ok(()),
+    )?;
+    Ok((result, visits))
+}
+
+#[test]
+fn stale_page_offsets_require_independent_physical_order() -> io::Result<()> {
+    use barnacle::objects::{
+        ReceiptStage::*, ReceiptStep::Call, Stage, StageOutcome::*, StageScope, Verdict,
+    };
+    let mut stale = flate_page(ORDINARY_PAGE_CONTENT)?;
+    let table = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap();
+    let free = table + b"xref\n0 6\n".len();
+    let row_len = b"0000000000 65535 f \n".len();
+    let stream = free + 4 * row_len;
+    let mut zero = stale.clone();
+    stale[free + row_len + 9] += 1;
+    zero[stream..stream + 10].copy_from_slice(b"0000000000");
+    let mut unrelated = zero.clone();
+    unrelated.copy_within(free + row_len..free + row_len + 10, stream);
+    let marker = zero.windows(9).position(|w| w == b"startxref").unwrap();
+    let mut shifted = zero[..marker].to_vec();
+    shifted.extend_from_slice(format!("startxref\n{}\n%%EOF\n", table + 1).as_bytes());
+    let mut generation = zero.clone();
+    generation[stream + 15] = b'1';
+    let mut broken_free = zero.clone();
+    broken_free[free + 9] = b'4';
+    let mut missing = broken_free.clone();
+    missing[stream + 17] = b'f';
+    let mut dangling = zero.clone();
+    let parent = zero.windows(8).position(|w| w == b"/Parent ").unwrap();
+    dangling[parent + 8] = b'9';
+    let mut trailer = zero.clone();
+    let root = zero.windows(6).position(|w| w == b"/Root ").unwrap();
+    trailer[root + 6] = b'9';
+
+    let maps = [ORDINARY_PAGE_CONTENT, ORDINARY_PAGE_TEXT];
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    for (profile, file, hooks, proved) in [
+        ("same header", &stale, true, true),
+        ("zero offset", &zero, true, true),
+        ("another header", &unrelated, true, true),
+        ("no hooks", &zero, false, false),
+        ("shifted start", &shifted, true, false),
+        ("wrong generation", &generation, true, false),
+        ("invalid free list", &broken_free, true, false),
+        ("missing active row", &missing, true, false),
+        ("missing parent", &dangling, true, false),
+        ("missing root", &trailer, true, false),
+    ] {
+        for stop in 0..=maps.len() {
+            let target = maps.get(stop).copied();
+            let (result, visits) = scan_pdf(file, target, hooks.then(scalar::pdf_phase_mask), 0)?;
+            assert_eq!(visits, &maps[..(stop + 1).min(maps.len())], "{profile}");
+            let expected = if target.is_some() {
+                Verdict::Found("Local".into())
+            } else {
+                Verdict::Miss
+            };
+            assert_eq!(result.verdict, expected, "{profile}");
+            assert!(result.stage_evidence.receipts_accounted(), "{profile}");
+            let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+            assert_eq!(count(Stage::PdfCrossReference, Incomplete), 1, "{profile}");
+            assert_eq!(
+                count(Stage::PdfPhysicalOrder, Returned),
+                u64::from(proved),
+                "{profile}"
+            );
+            assert_eq!(
+                count(Stage::PdfPrecedence, Stopped),
+                u64::from(proved && target.is_some()),
+                "{profile}"
+            );
+            assert_eq!(
+                count(Stage::PdfPrecedence, Returned),
+                u64::from(proved && target.is_none()),
+                "{profile}"
+            );
+            if proved {
+                let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+                let steps = &order.last().unwrap().steps;
+                let first = steps
+                    .iter()
+                    .position(|s| matches!(s, Call(PdfPhysicalObject, _)))
+                    .unwrap();
+                assert_eq!(
+                    &steps[first - 2..first],
+                    &[
+                        Call(PdfHookParsed, Returned),
+                        Call(PdfPhysicalOrder, Returned),
+                    ]
+                );
+            }
+        }
+    }
+
+    let (result, visits) = scan_pdf(
+        &zero,
+        Some(ORDINARY_PAGE_TEXT),
+        Some(scalar::pdf_phase_mask()),
+        2,
+    )?;
+    assert!(result.limit_reached);
+    assert_eq!(visits, [ORDINARY_PAGE_CONTENT]);
+    let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+    assert_eq!(count(Stage::PdfCrossReference, Incomplete), 1);
+    assert_eq!(count(Stage::PdfPrecedence, Stopped), 0);
+    assert_eq!(count(Stage::PdfPrecedence, Returned), 0);
+    Ok(())
+}
+
+#[test]
+fn unrelated_offset_requires_known_flags_even_when_the_hook_continues() -> io::Result<()> {
+    use barnacle::objects::{Stage, StageOutcome::*, StageScope, Verdict};
+    // The stream stops before END, so this hook never queries the flag word.
+    let hook = scalar::pdf_hook(scalar::PdfProbe {
+        phase: barnacle::bytecode::PdfPhase::End as u64,
+        flags: 0,
+        first_offset: None,
+        first_size: 0,
+        first_byte: b'%',
+        stop_pdf: true,
+    });
+    let mut page = flate_page(ORDINARY_PAGE_CONTENT)?;
+    let row = page.windows(10).position(|w| w == b"0000000015").unwrap();
+    page[row..row + 10].fill(b'0');
+    let mut unknown = page.clone();
+    // Courier leaves the flags unknown without moving any physical object.
+    let font = unknown
+        .windows(10)
+        .position(|w| w == b"/Helvetica")
+        .unwrap();
+    unknown[font..font + 10].copy_from_slice(b"/Courier  ");
+    let target = Some(ORDINARY_PAGE_CONTENT);
+    let Err(error) = scan_pdf(&unknown, target, Some(scalar::pdf_phase_mask()), 0) else {
+        panic!("expected an unsupported PDF flags query")
+    };
+    assert!(
+        error.to_string().contains("PDF flags for this phase"),
+        "{error}"
+    );
+    let mut same_header = unknown.clone();
+    same_header[row..row + 10].copy_from_slice(b"0000000016");
+    for (profile, file, proved) in [
+        ("known flags", &page, true),
+        ("unknown flags, same header", &same_header, true),
+        ("unknown flags, zero offset", &unknown, false),
+    ] {
+        let (result, visits) = scan_pdf(file, target, Some(hook.clone()), 0)?;
+        assert!(result.stage_evidence.receipts_accounted(), "{profile}");
+        assert_eq!(visits, [ORDINARY_PAGE_CONTENT], "{profile}");
+        assert_eq!(result.verdict, Verdict::Found("Local".into()), "{profile}");
+        let scope = StageScope::Object("CL_TYPE_PDF");
+        let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+        assert_eq!(count(Stage::PdfCrossReference, Incomplete), 1, "{profile}");
+        assert_eq!(count(Stage::PdfHookParsed, Returned), 1, "{profile}");
+        assert_eq!(count(Stage::PdfStream, Stopped), 1, "{profile}");
+        assert_eq!(
+            count(Stage::PdfPhysicalOrder, Returned),
+            u64::from(proved),
+            "{profile}"
+        );
+        assert_eq!(
+            count(Stage::PdfPrecedence, Stopped),
+            u64::from(proved),
+            "{profile}"
+        );
     }
     Ok(())
 }
 
 #[test]
 fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Result<()> {
-    use barnacle::bytecode::Program;
-    use barnacle::objects::{
-        Options, PdfHooks, ScanRules, Stage, StageOutcome, StageScope, Verdict,
-        scan_with_file_magic_result,
-    };
-    let scratch = tempfile::tempdir()?;
-    let hook = Program::compile(
-        scalar::pdf_phase_mask().as_bytes(),
-        u64::from(barnacle::PINNED_FLEVEL),
-    )?
-    .unwrap();
-    let hooks = PdfHooks {
-        programs: &[(None, hook)],
-        debug: false,
-        timeout: std::time::Duration::from_secs(1),
-    };
+    use barnacle::objects::{Stage, StageOutcome, StageScope, Verdict};
     let stream = b"<< /Length 9\n>>\nstream\nwarehouse\nendstream";
     let simple = document(&[
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -277,6 +491,12 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
     let mut stale = simple.clone();
     let row = stale.windows(10).position(|w| w == b"0000000015").unwrap();
     stale[row + 9] += 1;
+    let mut encrypted = include_bytes!("fixtures/pdf/open/r6.pdf").to_vec();
+    let first = encrypted
+        .windows(10)
+        .position(|w| w == b"0000000015")
+        .unwrap();
+    encrypted[first + 9] += 1;
     let mut wrong_generation = stale.clone();
     wrong_generation[row + 15] = b'1';
     let mut outside_header = stale.clone();
@@ -297,6 +517,7 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
         ("stream and text", ordinary, true, 0, true),
         ("page font", &page, true, 0, true),
         ("stale row", &stale, true, 0, true),
+        ("encrypted stale row", &encrypted, false, 0, false),
         (
             "encrypted R4",
             include_bytes!("fixtures/pdf/open/r4.pdf"),
@@ -353,36 +574,13 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
         ("encrypted packed flags", packed, true, 0, false),
         ("stale row without hooks", &stale, false, 0, false),
         ("wrong generation", &wrong_generation, true, 0, false),
-        ("outside header", &outside_header, true, 0, false),
+        ("outside header", &outside_header, true, 0, true),
         ("shifted table", &shifted, true, 0, false),
         ("unvisited inline contents", &pending, false, 0, false),
         ("tiny text", &tiny_text, false, 0, false),
         ("last text denied", ordinary, true, 3, false),
     ] {
-        let result = scan_with_file_magic_result(
-            file,
-            &Options {
-                scan_html: false,
-                max_files,
-                ..Options::default()
-            },
-            scratch.path(),
-            ScanRules {
-                early_raw: false,
-                pdf_hooks: enabled.then_some(hooks),
-                pe_hooks: None,
-                section_hashes: None,
-                import_hashes: None,
-                certificates: None,
-                metadata: None,
-                phishing: None,
-                allowlist: None,
-                root_hashes: None,
-            },
-            None,
-            |_, _| Ok(Verdict::Miss),
-            || Ok(()),
-        );
+        let result = scan_pdf(file, None, enabled.then(scalar::pdf_phase_mask), max_files);
         if file == packed && enabled {
             // The object layout does not establish the encrypted PARSED flag word.
             let Err(error) = result else {
@@ -394,7 +592,7 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
             );
             continue;
         }
-        let result = result?;
+        let (result, _) = result?;
         let scope = StageScope::Object("CL_TYPE_PDF");
         let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
         assert!(result.stage_evidence.receipts_accounted(), "{profile}");
@@ -405,12 +603,20 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
             "{profile}"
         );
         let opened = count(Stage::PdfSecurity, StageOutcome::Returned) == 1;
+        if file == encrypted {
+            assert!(opened);
+            assert_eq!(count(Stage::PdfCrossReference, StageOutcome::Incomplete), 1);
+            assert_eq!(count(Stage::PdfPhysicalOrder, StageOutcome::Returned), 0);
+            assert_eq!(count(Stage::PdfStream, StageOutcome::Returned), 2);
+            assert_eq!(result.verdict, Verdict::Miss);
+        }
         assert_eq!(
             count(Stage::PdfHookEnd, StageOutcome::Unrecognized),
             u64::from(proved && enabled && !opened),
             "{profile}"
         );
-        if file == stale {
+        if file == stale || file == outside_header {
+            assert_eq!(count(Stage::PdfPhysicalOrder, StageOutcome::Returned), 1);
             assert_eq!(count(Stage::PdfCrossReference, StageOutcome::Incomplete), 1);
             assert_eq!(
                 count(Stage::PdfHookPostDump, StageOutcome::Returned),

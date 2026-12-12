@@ -692,15 +692,15 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     else {
         return false;
     };
-    let mut objects = match (terminal, encrypted, xref, body) {
-        (
-            Returned,
-            false,
-            Returned | Incomplete,
-            [objects @ .., Call(PdfHookEnd, Unrecognized)],
-        ) => objects,
-        (Returned, true, Returned, [objects @ .., Call(PdfHookEnd, Returned)]) => objects,
-        (Stopped, _, Returned, objects) | (Stopped, false, Incomplete, objects) => objects,
+    let body = match (xref, body) {
+        (Returned, body) => body,
+        (Incomplete, [Call(PdfPhysicalOrder, Returned), rest @ ..]) if !encrypted => rest,
+        _ => return false,
+    };
+    let mut objects = match (terminal, encrypted, body) {
+        (Returned, false, [objects @ .., Call(PdfHookEnd, Unrecognized)]) => objects,
+        (Returned, true, [objects @ .., Call(PdfHookEnd, Returned)]) => objects,
+        (Stopped, _, objects) => objects,
         _ => return false,
     };
     if packed_aes {

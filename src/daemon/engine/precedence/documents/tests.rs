@@ -35,11 +35,20 @@ fn pdf_requires_the_native_proof_and_each_applicable_hook() {
         Call(AfterRawDispatch, Stopped),
     ];
     let pdf = |calls: &[ReceiptStep]| super::pdf(calls, Stopped);
+    assert!(!pdf(&steps));
+    let mut stale = steps.to_vec();
+    stale.insert(9, Call(PdfPhysicalOrder, Returned));
+    requires_each_step(&stale, pdf);
+    stale.swap(8, 9);
+    assert!(!pdf(&stale));
+    stale.swap(8, 9);
+    stale[9] = Call(PdfPhysicalOrder, Incomplete);
+    assert!(!pdf(&stale));
+    steps[7] = Call(PdfCrossReference, Returned);
     requires_each_step(&steps, pdf);
     steps.swap(5, 8);
     assert!(!pdf(&steps));
     steps.swap(5, 8);
-    steps[7] = Call(PdfCrossReference, Returned);
     steps[16] = Call(PdfPrecedence, Incomplete);
     assert!(!pdf(&steps));
 }
@@ -119,10 +128,13 @@ fn returned_pdf_requires_verified_traversal_text_and_end_decision() {
     steps[9] = Child(0);
     assert!(!pdf(&steps, Returned));
     steps[12] = Child(1);
-    steps[7] = Call(PdfCrossReference, Incomplete);
-    requires_each_step(&steps, |calls| pdf(calls, Returned));
-    steps[16] = Call(PdfPrecedence, Incomplete);
-    assert!(!pdf(&steps, Returned));
+    let mut stale = steps.to_vec();
+    stale.insert(9, Call(PdfPhysicalOrder, Returned));
+    assert!(!pdf(&stale, Returned));
+    stale[7] = Call(PdfCrossReference, Incomplete);
+    requires_each_step(&stale, |calls| pdf(calls, Returned));
+    stale[17] = Call(PdfPrecedence, Incomplete);
+    assert!(!pdf(&stale, Returned));
 }
 
 #[test]
@@ -393,6 +405,9 @@ fn encrypted_returns_require_open_security_and_a_completed_end_hook() {
     assert!(!pdf(&stored, Returned));
     calls[8] = Call(PdfCrossReference, Incomplete);
     assert!(!pdf(&calls, Returned));
+    let mut stale = calls.to_vec();
+    stale.insert(10, Call(PdfPhysicalOrder, Returned));
+    assert!(!pdf(&stale, Returned));
     calls[8] = Call(PdfCrossReference, Returned);
     calls[14] = Call(PdfHookEnd, Unrecognized);
     assert!(!pdf(&calls, Returned));
