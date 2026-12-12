@@ -15,6 +15,12 @@ pub(super) fn is_workbook(entry: &Stream) -> bool {
     entry.name.eq_ignore_ascii_case("book") || entry.name.eq_ignore_ascii_case("workbook")
 }
 
+fn plain_text(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .all(|b| matches!(b, b' '..=b'~' | b'\r' | b'\n' | b'\t'))
+}
+
 // cli_vba_readdir first reads the entire 34-byte header. Its project marker
 // starts with a non-ASCII byte. Limit this exclusion to complete plain text.
 pub(super) fn plain_project(
@@ -34,15 +40,62 @@ pub(super) fn plain_project(
         sink.check()?;
         let n = remaining.min(block.len() as u64) as usize;
         input.read_exact(&mut block[..n])?;
-        if !block[..n]
-            .iter()
-            .all(|b| matches!(b, b' '..=b'~' | b'\r' | b'\n' | b'\t'))
-        {
+        if !plain_text(&block[..n]) {
             return Ok(false);
         }
         remaining -= n as u64;
     }
     Ok(true)
+}
+
+// ClamAV 1.4.3 vba_extract.c:390 and scanners.c:1631 discard a rejected
+// candidate before creating a report. A plain name or ASCII content alone
+// cannot establish rejection. Check the complete stream before counting reads.
+pub(super) fn directory_reader_excluded(
+    doc: &mut Document,
+    directory: &Inventory,
+    entry: &Stream,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
+    const WINDOW: usize = 4096;
+    let mut input = Input::open(doc, directory, entry)?;
+    if input.len() != entry.size || !(6..WINDOW as u64).contains(&input.len()) {
+        return Ok(false);
+    }
+    sink.check()?;
+    let mut block = [0; WINDOW];
+    let bytes = &mut block[..input.len() as usize];
+    input.read_exact(bytes)?;
+    if !plain_text(bytes) {
+        return Ok(false);
+    }
+
+    // cli_vba_inflate (vba_extract.c:1625–1673) skips three bytes. Track
+    // lengths only within its first window. Later windows add boundary reads.
+    let mut position = 0usize;
+    let mut data = &bytes[3..];
+    while let Some((&flags, rest)) = data.split_first() {
+        data = rest;
+        for bit in 0..8 {
+            if flags & (1 << bit) != 0 {
+                let Some((token, rest)) = data.split_first_chunk::<2>() else {
+                    // Only a missing mandatory word guarantees rejection.
+                    return Ok(true);
+                };
+                data = rest;
+                // Stock reserves four distance bits, then one more above each power of two.
+                let width = position.next_power_of_two().trailing_zeros().max(4);
+                position += usize::from(u16::from_le_bytes(*token) & (u16::MAX >> width)) + 3;
+            } else if let Some((_, rest)) = data.split_first() {
+                data = rest;
+                position += 1;
+            }
+            if position >= WINDOW {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn word_kind(mut data: Input<'_>) -> io::Result<Kind> {

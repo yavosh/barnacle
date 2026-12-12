@@ -202,7 +202,7 @@ fn plain_dictionary(body: &[u8]) -> bool {
     false
 }
 
-fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -> bool {
+pub(super) fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -> bool {
     if obj.unsupported
         || obj.raw_destination
         || obj.extra_stream_lf
@@ -344,7 +344,7 @@ fn stream(body: &[u8], pos: usize, obj: &Object<'_>, pdf: &Pdf<'_>) -> bool {
 
 // Match the direct Standard dictionary used by qpdf. Stock scans raw names,
 // so duplicate, escaped, or reordered selectors cannot use this proof.
-fn standard_aes(body: &[u8]) -> bool {
+pub(super) fn standard_aes(body: &[u8]) -> bool {
     let Some(rest) = body
         .trim_ascii()
         .strip_prefix(b"<< /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV")

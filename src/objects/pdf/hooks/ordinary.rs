@@ -1,8 +1,9 @@
-//! Bounded proof of ordinary PDF 1.5 stream layouts used by the PDF hook metadata.
+//! Bounded proof of ordinary packed PDF stream layouts.
 use super::{Id, Tokens};
 use flate2::{Decompress, FlushDecompress, Status};
 use std::{borrow::Cow, collections::HashMap, io, ops::Range};
 
+pub(super) mod encrypted;
 mod raw;
 
 const MAX_BYTES: usize = 64 * 1024;
@@ -108,7 +109,7 @@ fn object_header(header: &[u8]) -> Option<Carrier> {
     })
 }
 
-fn xref_header(mut header: &[u8]) -> Option<(usize, usize, usize, usize)> {
+fn xref_header(mut header: &[u8], security: Option<Id>) -> Option<(usize, usize, usize, usize)> {
     let length = number(&mut header, b"<< /Type /XRef /Length ")?;
     let info = number(
         &mut header,
@@ -116,7 +117,12 @@ fn xref_header(mut header: &[u8]) -> Option<(usize, usize, usize, usize)> {
     )?;
     let root = number(&mut header, b" 0 R /Root ")?;
     let size = number(&mut header, b" 0 R /Size ")?;
-    let ids = header.strip_prefix(b" /ID [<")?.strip_suffix(b">] >>")?;
+    let ids = header.strip_prefix(b" /ID [<")?;
+    let ids = if let Some((id, 0)) = security {
+        ids.strip_suffix(format!(">] /Encrypt {id} 0 R >>").as_bytes())?
+    } else {
+        ids.strip_suffix(b">] >>")?
+    };
     let (a, b) = ids.split_at_checked(32)?;
     let b = b.strip_prefix(b"><")?;
     (b.len() == 32
@@ -299,6 +305,7 @@ fn packed_directory(
     carrier: &Carrier,
     stream: usize,
     entries: &[Entry],
+    encrypted: bool,
 ) -> Option<()> {
     let [directory @ .., b'\n' | b' '] = bytes.get(..carrier.first)? else {
         return None;
@@ -334,8 +341,8 @@ fn packed_directory(
         if !dictionary.starts_with(b"<<") || !dictionary.ends_with(b">>") {
             return None;
         }
-        if carrier.compact {
-            passive_member(dictionary, stream, entries)?;
+        if carrier.compact || encrypted {
+            passive_member(dictionary, stream, entries, encrypted)?;
         }
     }
     Some(())
@@ -343,7 +350,7 @@ fn packed_directory(
 
 // pdf_find_and_parse_objs_in_objstm appends compact members in directory
 // order. Permit only non-dumps and direct references to physical page streams.
-fn passive_member(data: &[u8], carrier: usize, entries: &[Entry]) -> Option<()> {
+fn passive_member(data: &[u8], carrier: usize, entries: &[Entry], encrypted: bool) -> Option<()> {
     if memchr::memchr3(b'%', b'#', 0, data).is_some() {
         return None;
     }
@@ -381,12 +388,26 @@ fn passive_member(data: &[u8], carrier: usize, entries: &[Entry]) -> Option<()> 
                 contents = true;
             }
             b"/EmbeddedFile" | b"stream" | b"endstream" | b"endobj" => return None,
+            // A Unicode filename in a spaced carrier is data, never a new dump.
+            b"/UF" if encrypted => (),
             _ if super::passive_token(token) => (),
             _ => return None,
         }
         prior = [prior[1], decimal(token)];
     }
     closing.is_empty().then_some(())
+}
+
+fn xref_stream(data: &[u8]) -> Option<(usize, usize, usize, Stream<'_>)> {
+    let trailer = memchr::memmem::rfind(data, b"\nstartxref\n")? + 1;
+    let tail = data
+        .get(trailer..)?
+        .strip_prefix(b"startxref\n")?
+        .strip_suffix(b"\n%%EOF\n")?;
+    let offset = decimal(tail)?;
+    let rest = data.get(offset..)?;
+    let id = decimal(&rest[..rest.iter().position(|&b| b == b' ')?])?;
+    Some((trailer, offset, id, Stream::at(data, offset, id)?))
 }
 
 /// Prove the complete ordinary layout before granting any metadata exception.
@@ -413,20 +434,12 @@ pub(super) fn verify(
     {
         return Ok(None);
     }
-    let trailer = require!(memchr::memmem::rfind(data, b"\nstartxref\n")) + 1;
-    let tail = require!(data.get(trailer..))
-        .strip_prefix(b"startxref\n")
-        .and_then(|tail| tail.strip_suffix(b"\n%%EOF\n"));
-    let xref_offset = require!(tail.and_then(decimal));
-    let rest = require!(data.get(xref_offset..));
-    let id_end = require!(rest.iter().position(|&b| b == b' '));
-    let xref_id = require!(decimal(&rest[..id_end]));
-    let xref = require!(Stream::at(data, xref_offset, xref_id));
+    let (trailer, xref_offset, xref_id, xref) = require!(xref_stream(data));
     let raw = xref.header.starts_with(b"<< /Type /XRef /Size ");
     let (length, info, root, size) = require!(if raw {
         raw::xref_header(xref.header)
     } else {
-        xref_header(xref.header)
+        xref_header(xref.header, None)
     });
     let (range, end) = require!(xref.encoded(data, length, true));
     if xref_id != size - 1 || end != trailer {
@@ -492,7 +505,7 @@ pub(super) fn verify(
                 &mut budget,
                 &mut check
             )?);
-            require!(packed_directory(&bytes, &carrier, id, &entries));
+            require!(packed_directory(&bytes, &carrier, id, &entries, false));
             object = Some(stream.metadata(Kind::Object, end, carrier.flate));
             next = end;
         } else {
@@ -530,7 +543,7 @@ mod tests {
             Entry::Physical(260),
             Entry::Physical(340),
         ];
-        let accepted = |body: &[u8]| passive_member(body, 1, &entries).is_some();
+        let accepted = |body: &[u8]| passive_member(body, 1, &entries, false).is_some();
         assert!(accepted(b"<< /Type /Page /Contents 3 0 R >>"));
         assert!(accepted(b"<< /Title (Monthly report) >>"));
         assert!(!accepted(b"<< /Contents [] >>"));

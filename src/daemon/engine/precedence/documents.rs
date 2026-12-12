@@ -470,16 +470,27 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         false
     };
     let mut survey = 0;
-    let mut project = false;
+    let mut vba_excluded = false;
     loop {
         rest = match rest {
+            // Stock surveys Word before attempting the directory reader.
+            [
+                Call(OleOfficeKind, Returned),
+                Call(OleVbaDirectory, Unrecognized),
+                Call(OleOfficeKind, Unrecognized),
+                next @ ..,
+            ] if temporary && !payload && survey == 0 => {
+                vba_excluded = true;
+                survey += 1;
+                next
+            }
             // Both VBA readers must be excluded for the sole root selector.
             [
                 Call(OleVbaProject, Unrecognized),
                 Call(OleOfficeKind, Unrecognized),
                 next @ ..,
             ] if temporary && !payload && survey == 0 => {
-                project = true;
+                vba_excluded = true;
                 next
             }
             [
@@ -487,7 +498,7 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
                 Call(OleOfficeKind, Returned),
                 next @ ..,
             ] if !temporary => next,
-            [Call(OleOfficeKind, Returned), next @ ..] if !project => next,
+            [Call(OleOfficeKind, Returned), next @ ..] if !vba_excluded => next,
             _ => break,
         };
         survey += 1;
@@ -524,7 +535,7 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     {
         return survey == streams + 1;
     }
-    if payload || project {
+    if payload || vba_excluded {
         return false;
     }
     match eligibility {
@@ -593,8 +604,14 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         [Call(PdfSecurity, Returned), next @ ..] => (true, next),
         _ => (false, discovery),
     };
+    let [Call(PdfInventory, Returned), discovery @ ..] = discovery else {
+        return false;
+    };
+    let (packed_aes, discovery) = match discovery {
+        [Call(PdfEncryptedDirectory, Returned), next @ ..] if encrypted => (true, next),
+        _ => (false, discovery),
+    };
     let [
-        Call(PdfInventory, Returned),
         Call(PdfCrossReference, xref),
         Call(PdfHookParsed, Returned),
         body @ ..,
@@ -613,6 +630,9 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         (Stopped, _, Returned, objects) | (Stopped, false, Incomplete, objects) => objects,
         _ => return false,
     };
+    if packed_aes {
+        return encrypted_packed(objects, terminal);
+    }
     if let [
         Call(PdfPackedDirectory, mode @ (Unrecognized | Returned)),
         rest @ ..,
@@ -667,6 +687,48 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
             return terminal == Returned;
         }
     }
+}
+
+// The catalog and security dictionary are the only passive objects.
+// Stock dumps the spaced carrier without visiting packed members or text.
+fn encrypted_packed(objects: &[ReceiptStep], terminal: StageOutcome) -> bool {
+    let [
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPackedDirectory, Unrecognized),
+        rest @ ..,
+    ] = objects
+    else {
+        return false;
+    };
+    let returned = match (terminal, rest) {
+        (Returned, [streams @ .., Call(PdfPackedMembers, Unrecognized)]) => streams,
+        (
+            Stopped,
+            [
+                streams @ ..,
+                Child(_),
+                Call(PdfStream, Stopped),
+                Call(PdfPhysicalObject, Stopped),
+            ],
+        ) => streams,
+        _ => return false,
+    };
+    let (visits, remainder) = returned.as_chunks::<4>();
+    // A return must visit at least the carrier and cross-reference stream.
+    remainder.is_empty()
+        && (terminal == Stopped || visits.len() >= 2)
+        && visits.iter().all(|visit| {
+            matches!(
+                visit,
+                [
+                    Child(_),
+                    Call(PdfStream, Returned),
+                    Call(PdfHookPostDump, Returned),
+                    Call(PdfPhysicalObject, Returned)
+                ]
+            )
+        })
 }
 
 #[cfg(test)]

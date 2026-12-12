@@ -674,6 +674,85 @@ fn ole_project_requires_a_complete_plain_text_header_and_no_companions() -> io::
     Ok(())
 }
 
+const DIRECTORY_NOTE: &[u8] = b"ordinary page text";
+
+#[test]
+fn ole_word_directory_requires_a_rejected_reader_and_both_raw_visits() -> io::Result<()> {
+    use ReceiptStage::{OleOfficeKind, OleStream, OleVbaDirectory};
+    use StageOutcome::{Returned, Unrecognized};
+    use barnacle::objects::ReceiptStep::{Call, Child};
+
+    let word = [0; 0x120];
+    let mut streams = [("/WordDocument", word.as_slice()), ("/dir", DIRECTORY_NOTE)];
+    for _ in 0..2 {
+        let document = compound(&streams)?;
+        let mut files = Vec::new();
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.parents.len() == 1 && !object.normalized {
+                assert!(object.layer.name.is_some());
+                files.push(object.bytes.to_vec());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Miss);
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().any(|b| b == &word));
+        assert!(files.iter().any(|b| b == DIRECTORY_NOTE));
+        let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+        let steps = order.last().unwrap().steps.as_slice();
+        assert!(steps.windows(7).any(|window| {
+            matches!(
+                window,
+                [
+                    Call(OleOfficeKind, Returned),
+                    Call(OleVbaDirectory, Unrecognized),
+                    Call(OleOfficeKind, Unrecognized),
+                    Child(_),
+                    Call(OleStream, Returned),
+                    Child(_),
+                    Call(OleStream, Returned),
+                ]
+            )
+        }));
+        assert_receipts(
+            &result,
+            Stage::OlePrecedence,
+            ReceiptStage::OlePrecedence,
+            &[(Returned, 1)],
+            "Word and dir",
+        );
+        streams.reverse();
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_word_directory_withholds_unresolved_readers() -> io::Result<()> {
+    let word = [0; 0x120];
+    let long_note = STREAM_NOTE.repeat(30);
+    for (label, header, directory) in [
+        ("other ASCII", word.as_slice(), b"map room 10".as_slice()),
+        ("short stream", &word, b"note"),
+        ("binary", &word, &[0; 18]),
+        ("input window boundary", &word, &[b'A'; 4096]),
+        ("output window boundary", &word, &long_note),
+        ("short Word header", &word[..0x11f], DIRECTORY_NOTE),
+    ] {
+        let document = compound(&[("/WordDocument", header), ("/dir", directory)])?;
+        let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Incomplete, "{label}");
+        assert_receipts(
+            &result,
+            Stage::OleVbaDirectory,
+            ReceiptStage::OleVbaDirectory,
+            &[(StageOutcome::Incomplete, 1)],
+            label,
+        );
+        assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
 #[test]
 fn ole_workbook_stop_requires_every_survey_to_return() -> io::Result<()> {
     let workbook = ole_package::ordinary_workbook();
@@ -1103,13 +1182,32 @@ fn ole_temporary_stop_requires_all_other_raw_streams_to_return() -> io::Result<(
     cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?
         .open_stream("/\x01Ole10Native")?
         .read_to_end(&mut native)?;
-    for (label, path, data, attachments) in [
-        ("Word", "/WordDocument", word.as_slice(), 0),
-        ("Package", "/\x01Ole10Native", native.as_slice(), 1),
+    for (label, path, data, sibling, attachments) in [
+        (
+            "Word",
+            "/WordDocument",
+            word.as_slice(),
+            ("/Notes", STREAM_NOTE.as_slice()),
+            0,
+        ),
+        (
+            "Word and dir",
+            "/WordDocument",
+            word.as_slice(),
+            ("/dir", DIRECTORY_NOTE),
+            0,
+        ),
+        (
+            "Package",
+            "/\x01Ole10Native",
+            native.as_slice(),
+            ("/Notes", STREAM_NOTE),
+            1,
+        ),
     ] {
-        let document = compound(&[(path, data), ("/Notes", STREAM_NOTE)])?;
+        let document = compound(&[(path, data), sibling])?;
         let exact =
-            (document.len() + data.len() + STREAM_NOTE.len() + attachments * PACKAGE_NOTE.len())
+            (document.len() + data.len() + sibling.1.len() + attachments * PACKAGE_NOTE.len())
                 as u64;
         for (nth, max_scan_size, max_files, proven) in [
             (1, 0, 0, false),

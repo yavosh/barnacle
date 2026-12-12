@@ -510,6 +510,11 @@ fn aes_filters<D: BlockModeDecrypt<BlockSize = U16> + KeyIvInit>(
             let Ok(status) = zlib.decompress(input, &mut plain, flush) else {
                 return Ok(Output::Malformed);
             };
+            if retain == Retain::Directory
+                && zlib.total_out() > limit.min(Snapshot::MEMORY_LIMIT as u64)
+            {
+                return Ok(Output::TooLarge(zlib.total_out()));
+            }
             if zlib.total_out() > capacity {
                 return Ok(Output::StageLimit(0, capacity.saturating_add(256 * 1024)));
             }

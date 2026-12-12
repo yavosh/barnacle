@@ -1,15 +1,14 @@
 //! Compare qpdf standard-security attachments with pinned Debian clamd.
 #[path = "../examples/compat_oracle/daemon.rs"]
 mod client;
+#[path = "common/packed_aes.rs"]
+mod packed_aes;
 #[allow(dead_code)]
 #[path = "bytecode_reference/scalar.rs"]
 mod scalar;
 use client::{Daemon, stream_frame, unix_request};
-use std::{
-    fs,
-    io::{self, Read},
-    path::Path,
-};
+use packed_aes::physical_stream;
+use std::{fs, io, path::Path};
 
 const NOTE: &[u8] = b"Quarterly statement from accounting.";
 const DISPATCH: &[u8] = b"Dispatch note for seven boxes of stationery.\n";
@@ -57,29 +56,17 @@ fn hash(data: &[u8], name: &str) -> io::Result<String> {
     ))
 }
 
-fn physical_stream<'a>(bytes: &'a [u8], object: &[u8]) -> &'a [u8] {
-    let start = memchr::memmem::find(bytes, object).unwrap();
-    let start = start + memchr::memmem::find(&bytes[start..], b"stream\n").unwrap() + 7;
-    let end = start + memchr::memmem::find(&bytes[start..], b"endstream").unwrap();
-    &bytes[start..end]
-}
-
-#[test]
-fn stored_aes_precedence_requires_the_complete_physical_prefix() -> io::Result<()> {
-    use StageOutcome::{Returned, Stopped, Unrecognized};
+fn aes_scan(
+    file: &[u8],
+    target: &[u8],
+    files: usize,
+    bytes: u64,
+    enabled: bool,
+) -> io::Result<(barnacle::objects::TraversalResult, Vec<Vec<u8>>)> {
     use barnacle::bytecode::Program;
-    use barnacle::objects::{
-        Options, PdfHooks, ScanRules, Stage, StageOutcome, StageScope, Verdict,
-        scan_with_file_magic_result,
-    };
-
-    let file = include_bytes!("fixtures/pdf/open/stored.pdf");
-    let receipt = physical_stream(file, b"\n5 0 obj\n");
-    let page = physical_stream(file, b"\n7 0 obj\n");
-    assert_eq!((receipt.len(), page.len()), (64, 48));
+    use barnacle::objects::{Options, PdfHooks, ScanRules, Verdict, scan_with_file_magic_result};
     let scratch = tempfile::tempdir()?;
-    // Break only on an unencrypted PRE phase. The stored document must
-    // continue through both POSTDUMP calls and END on a full return.
+    // Break only on an unencrypted PRE phase.
     let hook = scalar::pdf_hook(scalar::PdfProbe {
         phase: 4,
         flags: 0,
@@ -94,6 +81,52 @@ fn stored_aes_precedence_requires_the_complete_physical_prefix() -> io::Result<(
         debug: false,
         timeout: std::time::Duration::from_secs(1),
     };
+    let mut visited = Vec::new();
+    let result = scan_with_file_magic_result(
+        file,
+        &Options {
+            max_scan_size: file.len() as u64 + bytes,
+            max_files: files,
+            alert_exceeds_max: true,
+            ..Options::default()
+        },
+        scratch.path(),
+        ScanRules {
+            early_raw: false,
+            pdf_hooks: enabled.then_some(hooks),
+            pe_hooks: None,
+            section_hashes: None,
+            import_hashes: None,
+            certificates: None,
+            metadata: None,
+            phishing: None,
+            allowlist: None,
+            root_hashes: None,
+        },
+        None,
+        |obj, _| {
+            if !obj.normalized && obj.parents.len() == 1 {
+                visited.push(obj.bytes.to_vec());
+            }
+            Ok(if obj.bytes == target {
+                Verdict::Found("AES.Control".into())
+            } else {
+                Verdict::Miss
+            })
+        },
+        || Ok(()),
+    )?;
+    Ok((result, visited))
+}
+
+#[test]
+fn stored_aes_precedence_requires_the_complete_physical_prefix() -> io::Result<()> {
+    use StageOutcome::{Returned, Stopped, Unrecognized};
+    use barnacle::objects::{Stage, StageOutcome, StageScope, Verdict};
+    let file = include_bytes!("fixtures/pdf/open/stored.pdf");
+    let receipt = physical_stream(file, b"\n5 0 obj\n");
+    let page = physical_stream(file, b"\n7 0 obj\n");
+    assert_eq!((receipt.len(), page.len()), (64, 48));
     for (profile, enabled, target, files, bytes, proof) in [
         ("return", true, NOTE, 3, 112, Some(Returned)),
         ("return without hooks", false, NOTE, 3, 112, Some(Returned)),
@@ -103,41 +136,7 @@ fn stored_aes_precedence_requires_the_complete_physical_prefix() -> io::Result<(
         ("page byte denied", true, page, 3, 111, None),
         ("page file denied", true, page, 2, 112, None),
     ] {
-        let mut visited = Vec::new();
-        let result = scan_with_file_magic_result(
-            file,
-            &Options {
-                max_scan_size: file.len() as u64 + bytes,
-                max_files: files,
-                alert_exceeds_max: true,
-                ..Options::default()
-            },
-            scratch.path(),
-            ScanRules {
-                early_raw: false,
-                pdf_hooks: enabled.then_some(hooks),
-                pe_hooks: None,
-                section_hashes: None,
-                import_hashes: None,
-                certificates: None,
-                metadata: None,
-                phishing: None,
-                allowlist: None,
-                root_hashes: None,
-            },
-            None,
-            |obj, _| {
-                if !obj.normalized && obj.parents.len() == 1 {
-                    visited.push(obj.bytes.to_vec());
-                }
-                Ok(if obj.bytes == target {
-                    Verdict::Found("Stored.Control".into())
-                } else {
-                    Verdict::Miss
-                })
-            },
-            || Ok(()),
-        )?;
+        let (result, visited) = aes_scan(file, target, files, bytes, enabled)?;
         assert!(result.stage_evidence.receipts_accounted(), "{profile}");
         let count = |stage, outcome| {
             result
@@ -182,7 +181,7 @@ fn stored_aes_precedence_requires_the_complete_physical_prefix() -> io::Result<(
             if returned {
                 Verdict::Miss
             } else {
-                Verdict::Found("Stored.Control".into())
+                Verdict::Found("AES.Control".into())
             },
             "{profile}"
         );
@@ -205,11 +204,199 @@ fn stored_aes_precedence_requires_the_complete_physical_prefix() -> io::Result<(
     Ok(())
 }
 
+#[test]
+fn packed_aes_stops_follow_the_physical_maps() -> io::Result<()> {
+    use barnacle::objects::{
+        Stage,
+        StageOutcome::{Returned, Stopped, Unrecognized},
+        StageScope, Verdict,
+    };
+    use packed_aes::{CARRIER, PAGE, R6};
+    let rows = packed_aes::predictor_rows()?;
+    let maps = [CARRIER, NOTE, PAGE, &rows];
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    for stop in 0..=maps.len() {
+        let target = maps.get(stop).copied().unwrap_or(b"quarterly report");
+        let prefix = &maps[..(stop + 1).min(maps.len())];
+        let bytes = prefix.iter().map(|map| map.len() as u64).sum();
+        let (result, visited) = aes_scan(R6, target, prefix.len() + 1, bytes, true)?;
+        assert!(result.stage_evidence.receipts_accounted());
+        assert_eq!(visited, prefix);
+        let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+        let done = stop == maps.len();
+        assert_eq!(result.finished, done);
+        assert_eq!(
+            result.verdict,
+            if done {
+                Verdict::Miss
+            } else {
+                Verdict::Found("AES.Control".into())
+            }
+        );
+        for stage in [
+            Stage::PdfSecurity,
+            Stage::PdfEncryptedDirectory,
+            Stage::PdfCrossReference,
+            Stage::PdfHookPre,
+            Stage::PdfHookParsed,
+        ] {
+            assert_eq!(count(stage, Returned), 1, "{stage:?} at {stop}");
+        }
+        assert_eq!(count(Stage::PdfPhysicalObject, Unrecognized), 2);
+        assert_eq!(count(Stage::PdfPackedDirectory, Unrecognized), 1);
+        assert_eq!(count(Stage::PdfStream, Returned), stop as u64);
+        assert_eq!(count(Stage::PdfStream, Stopped), u64::from(!done));
+        assert_eq!(count(Stage::PdfHookPostDump, Returned), stop as u64);
+        assert_eq!(count(Stage::PdfText, Returned), 0);
+        assert_eq!(
+            count(Stage::PdfPackedMembers, Unrecognized),
+            u64::from(done)
+        );
+        assert_eq!(count(Stage::PdfHookEnd, Returned), u64::from(done));
+        assert_eq!(count(Stage::PdfPrecedence, Returned), u64::from(done));
+        assert_eq!(count(Stage::PdfPrecedence, Stopped), u64::from(!done));
+    }
+    Ok(())
+}
+
+#[test]
+fn packed_aes_rejects_mismatched_directory_and_physical_rows() -> io::Result<()> {
+    use barnacle::objects::{
+        Stage,
+        StageOutcome::{Incomplete, Returned, Stopped},
+        StageScope,
+    };
+    use packed_aes::R6;
+    use std::io::Write;
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    let xref = memchr::memmem::find(R6, b"<< /Type /XRef /Length ").unwrap();
+    let length = xref + b"<< /Type /XRef /Length ".len();
+    let stream = physical_stream(R6, b"\n10 0 obj\n");
+    let start = memchr::memmem::find(R6, stream).unwrap();
+    // Predictor 12 stores differences. Adjust the following row so only the
+    // selected packed member index or physical offset disagrees.
+    for (id, column) in [(3, 4), (7, 3)] {
+        let mut rows = packed_aes::predictor_rows()?;
+        let at = id * 5 + column;
+        rows[at] = rows[at].wrapping_add(1);
+        rows[at + 5] = rows[at + 5].wrapping_sub(1);
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&rows)?;
+        let encoded = encoder.finish()?;
+        let mut file = R6[..length].to_vec();
+        write!(file, "{}", encoded.len())?;
+        file.extend_from_slice(&R6[length + 2..start]);
+        file.extend_from_slice(&encoded);
+        file.extend_from_slice(&R6[start + stream.len() - 1..]);
+        for target in [NOTE, b"absent"] {
+            let (result, _) = aes_scan(&file, target, 8, 65536, true)?;
+            let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+            assert_eq!(count(Stage::PdfSecurity, Returned), 1);
+            assert_eq!(count(Stage::PdfEncryptedDirectory, Incomplete), 1);
+            assert_eq!(count(Stage::PdfCrossReference, Incomplete), 1);
+            assert_eq!(count(Stage::PdfPrecedence, Stopped), 0);
+            assert_eq!(count(Stage::PdfPrecedence, Returned), 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn packed_aes_requires_a_complete_supported_layout() -> io::Result<()> {
+    use barnacle::objects::{
+        Stage,
+        StageOutcome::{Incomplete, Returned, Stopped},
+        StageScope,
+    };
+    use packed_aes::R6;
+    let scope = StageScope::Object("CL_TYPE_PDF");
+    let two = include_bytes!("fixtures/pdf/open/r6-two-packed.pdf");
+    for (profile, file, proved) in [
+        (
+            "R4",
+            include_bytes!("fixtures/pdf/open/r4-packed.pdf").as_slice(),
+            true,
+        ),
+        (
+            "R5",
+            include_bytes!("fixtures/pdf/open/r5-packed.pdf"),
+            true,
+        ),
+        (
+            "restricted",
+            include_bytes!("fixtures/pdf/open/r6-restricted-packed.pdf"),
+            true,
+        ),
+        ("two", two, true),
+        (
+            "RC4",
+            include_bytes!("fixtures/pdf/open/r3-packed.pdf"),
+            false,
+        ),
+        (
+            "stored",
+            include_bytes!("fixtures/pdf/open/r6-stored-packed.pdf"),
+            false,
+        ),
+        (
+            "classic",
+            include_bytes!("fixtures/pdf/open/r6-packed-classic.pdf"),
+            false,
+        ),
+    ] {
+        for target in [NOTE, b"absent"] {
+            let (result, visited) = aes_scan(file, target, 8, 65536, true)?;
+            let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+            assert_eq!(
+                count(Stage::PdfEncryptedDirectory, Incomplete),
+                u64::from(!proved),
+                "{profile}"
+            );
+            assert_eq!(
+                count(Stage::PdfCrossReference, Incomplete),
+                u64::from(!proved),
+                "{profile}"
+            );
+            assert_eq!(
+                count(Stage::PdfPrecedence, Returned),
+                u64::from(proved && target != NOTE),
+                "{profile}"
+            );
+            assert_eq!(
+                count(Stage::PdfPrecedence, Stopped),
+                u64::from(proved && target == NOTE),
+                "{profile}"
+            );
+            if file == two {
+                assert_eq!(&visited[1..3], &[DISPATCH, NOTE]);
+            }
+        }
+    }
+    for (files, bytes) in [
+        (1, 65536),
+        (2, 65536),
+        (5, packed_aes::CARRIER.len() as u64 - 1),
+    ] {
+        let (result, _) = aes_scan(R6, NOTE, files, bytes, true)?;
+        assert!(result.limit_reached);
+        for outcome in [Stopped, Returned] {
+            assert_eq!(
+                result
+                    .stage_evidence
+                    .count(scope, Stage::PdfPrecedence, outcome),
+                0
+            );
+        }
+    }
+    Ok(())
+}
+
 fn check_packed(
     check: impl Fn(&[u8], &str, &str, &str, &str) -> io::Result<()>,
     note: &str,
 ) -> io::Result<()> {
-    const R6: &[u8] = include_bytes!("fixtures/pdf/open/r6-packed.pdf");
+    use packed_aes::R6;
     for bytes in [
         include_bytes!("fixtures/pdf/open/r3-packed.pdf").as_slice(),
         include_bytes!("fixtures/pdf/open/r4-packed.pdf").as_slice(),
@@ -242,26 +429,19 @@ fn check_packed(
     }
     check(R6, note, "", "ScanPDF no", "Miss")?;
 
-    let carrier = b"3 0 4 32 5 88 6 132\n\
-        << /Title (Quarterly report) >>\n\
-        << /EF << /F 7 0 R >> /F (notes.txt) /Type /Filespec >>\n\
-        << /Count 1 /Kids [ 6 0 R ] /Type /Pages >>\n\
-        << /Contents 8 0 R /MediaBox [ 0 0 100 100 ] /Parent 5 0 R /Resources << >> /Type /Page >>\n";
-    let carrier_rule = hash(carrier, "Carrier")?;
+    let carrier_rule = hash(packed_aes::CARRIER, "Carrier")?;
     let competing = carrier_rule + note;
     check(R6, &competing, "", "", "Carrier")?;
     check(R6, &(competing + &hash(R6, "Outer")?), "", "", "Outer")?;
 
     let xref = physical_stream(R6, b"\n10 0 obj\n");
     let stored_xref = xref.strip_suffix(b"\n").unwrap();
-    let mut predictor_rows = Vec::new();
-    flate2::read::ZlibDecoder::new(stored_xref).read_to_end(&mut predictor_rows)?;
-    assert_eq!(predictor_rows.len(), 55);
+    let predictor_rows = packed_aes::predictor_rows()?;
     let xref_rule = hash(&predictor_rows, "Xref")?;
     let packed_xref = hash(stored_xref, "CompressedXref")? + &hash(xref, "PhysicalXref")?;
     check(R6, &packed_xref, "", "", "Miss")?;
     check(R6, &(packed_xref + &xref_rule), "", "", "Xref")?;
-    let page = hash(b"[(Quarterly REPORT)] TJ\n", "Page")?;
+    let page = hash(packed_aes::PAGE, "Page")?;
     check(R6, &(xref_rule + &page), "", "", "Page")?;
 
     let text = hash(b"quarterly report", "Text")?;

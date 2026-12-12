@@ -470,7 +470,19 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         }
     }
     let mut pictures = None;
+    let mut word_directory = None;
     for entry in &directory.streams {
+        // Stock runs WordBasic before the directory reader in either stream order.
+        if named(entry, &["dir"])
+            && directory.streams.len() == 2
+            && directory
+                .streams
+                .iter()
+                .any(|e| named(e, &["worddocument"]))
+        {
+            word_directory = Some(entry);
+            continue;
+        }
         if temporary_pass && named(entry, &["_vba_project", "dir"]) {
             // A companion dir selects a separate VBA reader. Exclude only a sole root project.
             let excluded = verified
@@ -510,6 +522,22 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             office::Kind::Pictures { verified } => pictures = Some(verified),
             office::Kind::Unsupported => return Ok(Handling::Incomplete),
         }
+    }
+    if let Some(entry) = word_directory {
+        let excluded = prefix == Prefix::Word
+            && directory.plain_root_streams(bytes)
+            && !directory::possible_encryption(bytes)
+            && office::directory_reader_excluded(&mut doc, &directory, entry, sink).inspect_err(
+                |_| {
+                    sink.record_native_stage(Stage::OleVbaDirectory, StageOutcome::Incomplete);
+                },
+            )?;
+        if !excluded {
+            sink.record_native_stage(Stage::OleVbaDirectory, StageOutcome::Incomplete);
+            return Ok(Handling::Incomplete);
+        }
+        sink.record_native_stage(Stage::OleVbaDirectory, StageOutcome::Unrecognized);
+        sink.record_native_stage(Stage::OleOfficeKind, StageOutcome::Unrecognized);
     }
     if !temporary_pass {
         if let Some(verified) = pictures {

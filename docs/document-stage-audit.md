@@ -95,7 +95,17 @@ The stored page must produce no text in a single bounded read.
 The controls check both stream stops, both post-dump hooks on return, and file and byte limits.
 These checks establish scan order for the physical bytes. They do not establish plaintext coverage.
 A successful return also requires the encrypted document's end hook.
-An unsupported hook query fails the scan. Locked documents and encrypted object streams remain unqualified.
+An unsupported hook query fails the scan. Locked documents remain unqualified.
+
+The [encrypted directory check](../src/objects/pdf/hooks/ordinary/encrypted.rs) covers a single spaced qpdf object stream with AES and Flate.
+It verifies the physical catalog and security dictionary, every stream boundary, and each cross-reference row.
+The decoded directory must agree with the carrier ID and every packed index.
+The proof reads at most 64 KiB of directory output within the remaining scan budget.
+Stock visits the decoded carrier, attachments, page operators and predictor rows in physical order.
+This layout has no separate packed member or page text visit.
+The [paired comparisons](../src/daemon/engine/tests/document_precedence.rs) remove the first matching rule after each comparison.
+The [local checks](../tests/object_pdf_security.rs) require every preceding post-dump hook and the end hook on return.
+Encrypted compact carriers, stored packed streams and deferred member dumps remain unqualified.
 
 The [packed PDF verifier](../src/objects/pdf/hooks/ordinary.rs) checks the first carrier, every physical stream and the complete cross-reference stream.
 The [unfiltered cross-reference layout](../src/objects/pdf/hooks/ordinary/raw.rs) requires direct lengths and seven-byte rows with widths `[1 4 2]`.
@@ -165,7 +175,15 @@ The scanner checks the attachment before the raw temporary file.
 A sole root `_VBA_PROJECT` stream can return or stop after the scanner excludes both VBA readers.
 The [project reader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L1381-L1425) requires a 34-byte header and a binary marker.
 Barnacle requires at least 34 bytes and checks the entire stream for plain ASCII text.
-A companion [directory stream](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L1606-L1631) or an actual VBA project still blocks a later finding.
+A companion directory for a project or an actual VBA project still blocks a later finding.
+
+For a root Word stream paired with a single `dir`, [stock checks WordBasic first](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L2517-L2557).
+The [directory check](../src/objects/ole/office.rs) requires the complete plain-text input and a verified Word header.
+It accounts for the [reference reader's first window](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L1608-L1678).
+Only a missing mandatory word establishes rejection before report creation.
+Stock then [continues past the rejected candidate](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L1631-L1648).
+An actual read error propagates. An unresolved reader or a window boundary prevents qualification.
+The [tests](../tests/coverage_gate_ole_payloads.rs) check both insertion orders and require both temporary files to be scanned.
 
 For [multiple temporary files](../src/objects/ole/temporary.rs), the gate requires distinct names and exactly one visit per stream.
 The candidate reserves space for the largest temporary view and one additional file slot.

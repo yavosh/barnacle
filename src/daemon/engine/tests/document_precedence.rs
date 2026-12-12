@@ -3,6 +3,9 @@ use super::*;
 #[path = "../../../../tests/common/office_headers.rs"]
 mod office_headers;
 
+#[path = "../../../../tests/common/packed_aes.rs"]
+mod packed_aes;
+
 #[path = "../../../../tests/common/pdf_streams.rs"]
 mod pdf_streams;
 
@@ -171,7 +174,7 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
     let two = include_bytes!("../../../../tests/fixtures/pdf/open/two.pdf");
     let stored_aes = include_bytes!("../../../../tests/fixtures/pdf/open/stored.pdf");
     let restricted = include_bytes!("../../../../tests/fixtures/pdf/open/restricted.pdf");
-    let encrypted_packed = include_bytes!("../../../../tests/fixtures/pdf/open/r6-packed.pdf");
+    let encrypted_packed = packed_aes::R6;
     let streams: Vec<_> = memchr::memmem::find_iter(stored_aes, b"\nstream\n")
         .map(|pos| {
             let bytes = &stored_aes[pos + b"\nstream\n".len()..];
@@ -202,6 +205,11 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
     let book_first = ole_package::compound(&[("/Workbook", &sheet), ("/Note", note)])?;
     let word = [0; 0x120];
     let word_document = ole_package::compound(&[("/WordDocument", &word)])?;
+    let directory = ole_package::compound(&[
+        ("/WordDocument", &word),
+        ("/dir", pdf_page::ORDINARY_PAGE_TEXT),
+    ])?;
+    let directory_rule = rule(&directory, "DirectoryEnvelope");
     let project = ole_package::compound(&[("/_VBA_PROJECT", note)])?;
     let rules = rule(pdf, "PdfEnvelope")
         + &rule(
@@ -215,6 +223,7 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         + &rule(&plain, "PlainPicture")
         + &rule(&book, "WorkbookEnvelope")
         + &rule(&word_document, "WordDocumentEnvelope")
+        + &directory_rule
         + &rule(&word, "WordStream")
         + &rule(&project, "ProjectEnvelope")
         + &rule(&sheet, "WorkbookStream")
@@ -243,12 +252,17 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         (&note_first, "PdfNote.UNOFFICIAL"),
         (&book_first, "WorkbookStream.UNOFFICIAL"),
         (&word_document, "WordStream.UNOFFICIAL"),
+        (&directory, "WordStream.UNOFFICIAL"),
         (&project, "PdfNote.UNOFFICIAL"),
         (docx, "WordXml.UNOFFICIAL"),
         (xls, "Image.UNOFFICIAL"),
     ];
     let report = b"-- BIFF content extracted and disassembled from CL_TYPE_MSXL .xls file because a XLM macro was found in the document\n";
-    let alternate = pictures + &rule(report, "Report") + &rule(page, "StoredPage");
+    let alternate = pictures
+        + &rule(report, "Report")
+        + &rule(page, "StoredPage")
+        + &directory_rule
+        + &rule(pdf_page::ORDINARY_PAGE_TEXT, "Directory");
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
@@ -290,8 +304,45 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
             &[
                 (&drawing, Some("Report.UNOFFICIAL")),
                 (stored_aes, Some("StoredPage.UNOFFICIAL")),
+                (&directory, Some("Directory.UNOFFICIAL")),
             ],
         )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_packed_aes_winners() -> io::Result<()> {
+    use packed_aes::{CARRIER, PAGE, R6, predictor_rows};
+    let later = later_daily_from_env()?;
+    let rows = predictor_rows()?;
+    let views = [
+        (CARRIER, "Carrier"),
+        (pdf_streams::ATTACHMENT, "Note"),
+        (PAGE, "Operators"),
+        (&rows, "Predictors"),
+    ];
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        // Remove one winning rule at a time. This layout has no separate page text visit.
+        for first in 0..=views.len() {
+            let mut f = verified_fixture_with_daily(daily)?;
+            f.config.disable_cache = true;
+            let mut rules = rule(b"quarterly report", "Text");
+            for (bytes, name) in &views[first..] {
+                rules += &rule(bytes, name);
+            }
+            let expected = views
+                .get(first)
+                .map(|(_, name)| format!("{name}.UNOFFICIAL"));
+            f.write("ordering.hdb", rules);
+            compare_verified_controls(
+                &f,
+                version,
+                "DisableCache yes\n",
+                &[(R6, expected.as_deref())],
+            )?;
+        }
     }
     Ok(())
 }
@@ -680,7 +731,11 @@ fn signed_document_siblings() -> io::Result<()> {
         ("stored.pdf", Some(1)),
         ("restricted.pdf", Some(1)),
         ("locked.pdf", None),
-        ("r6-packed.pdf", None),
+        ("r4-packed.pdf", Some(1)),
+        ("r5-packed.pdf", Some(1)),
+        ("r6-packed.pdf", Some(1)),
+        ("r6-restricted-packed.pdf", Some(1)),
+        ("r6-two-packed.pdf", Some(1)),
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/pdf/open")
@@ -714,9 +769,33 @@ fn signed_document_siblings() -> io::Result<()> {
         Some(1),
     ));
     cases.push((
-        "unresolved.doc",
+        "word-dir.doc",
         "CL_TYPE_MSOLE2",
         ole_package::compound(&[("/WordDocument", &[0; 0x120]), ("/dir", ORDINARY_PAGE_TEXT)])?,
+        Some(1),
+    ));
+    cases.push((
+        "dir-word.doc",
+        "CL_TYPE_MSOLE2",
+        ole_package::compound(&[("/dir", ORDINARY_PAGE_TEXT), ("/WordDocument", &[0; 0x120])])?,
+        Some(1),
+    ));
+    cases.push((
+        "word-unknown-dir.doc",
+        "CL_TYPE_MSOLE2",
+        ole_package::compound(&[("/WordDocument", &[0; 0x120]), ("/dir", b"map room 10")])?,
+        None,
+    ));
+    cases.push((
+        "project-dir.doc",
+        "CL_TYPE_MSOLE2",
+        ole_package::compound(&[
+            (
+                "/_VBA_PROJECT",
+                b"Ordinary stream record from the supply office.",
+            ),
+            ("/dir", ORDINARY_PAGE_TEXT),
+        ])?,
         None,
     ));
     let workbook = ole_package::ordinary_workbook();
@@ -860,11 +939,12 @@ fn signed_document_siblings() -> io::Result<()> {
                 bytes.as_slice(),
                 || Ok(()),
                 |r| {
-                    let winner = if first && name == "unresolved.doc" {
-                        Verdict::Incomplete
-                    } else {
-                        Verdict::Found("Eicar-Test-Signature".into())
-                    };
+                    let winner =
+                        if first && matches!(name, "project-dir.doc" | "word-unknown-dir.doc") {
+                            Verdict::Incomplete
+                        } else {
+                            Verdict::Found("Eicar-Test-Signature".into())
+                        };
                     assert_eq!(r.verdict, winner, "{name}");
                     assert_eq!(r.encountered_types.contains(&kind), first, "{name}");
                     if first {

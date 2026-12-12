@@ -290,6 +290,7 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
         b"<< /Type /Page /Contents 2 0 R >>",
         b"<< /Length 10\n>>\nstream\n[(One)] TJ\nendstream",
     ])?;
+    let packed = include_bytes!("fixtures/pdf/open/r6-packed.pdf");
     for (profile, file, enabled, max_files, proved) in [
         ("direct", &simple[..], true, 0, true),
         ("no hooks", &simple, false, 0, true),
@@ -347,6 +348,9 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
         ),
         ("stored", stored, false, 0, true),
         ("stored limited", stored, false, 2, false),
+        ("encrypted packed", packed, false, 0, true),
+        ("encrypted packed limited", packed, false, 4, false),
+        ("encrypted packed flags", packed, true, 0, false),
         ("stale row without hooks", &stale, false, 0, false),
         ("wrong generation", &wrong_generation, true, 0, false),
         ("outside header", &outside_header, true, 0, false),
@@ -378,7 +382,19 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
             None,
             |_, _| Ok(Verdict::Miss),
             || Ok(()),
-        )?;
+        );
+        if file == packed && enabled {
+            // The object layout does not establish the encrypted PARSED flag word.
+            let Err(error) = result else {
+                panic!("expected an unsupported PDF flags query")
+            };
+            assert!(
+                error.to_string().contains("PDF flags for this phase"),
+                "{error}"
+            );
+            continue;
+        }
+        let result = result?;
         let scope = StageScope::Object("CL_TYPE_PDF");
         let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
         assert!(result.stage_evidence.receipts_accounted(), "{profile}");
@@ -409,7 +425,9 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
             );
             assert_eq!(
                 count(Stage::PdfText, StageOutcome::Returned),
-                u64::from(opened && file != stored || file == ordinary || file == page)
+                u64::from(
+                    opened && file != stored && file != packed || file == ordinary || file == page
+                )
             );
             if file == stored {
                 assert_eq!(count(Stage::PdfText, StageOutcome::Unrecognized), 1);

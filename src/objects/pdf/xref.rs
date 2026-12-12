@@ -3,7 +3,7 @@ use super::{ChildSink, Id, MAX_OBJECTS, TOKEN_BLOCK, TokenBudget, Tokens, number
 use memchr::{memchr2, memmem};
 use std::{collections::HashMap, io};
 
-const TRAILER_LOOKBACK: usize = 2048;
+pub(super) const TRAILER_LOOKBACK: usize = 2048;
 
 // Stock's pdf_parse_trailer searches the entire final window by raw name.
 // Require its only matches to be the parsed qpdf ID pair and Encrypt reference.

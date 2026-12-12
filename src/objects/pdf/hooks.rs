@@ -8,6 +8,7 @@ use memchr::memmem;
 use std::{collections::HashMap, io};
 
 mod ordinary;
+pub(super) use ordinary::encrypted::verify as verify_encrypted;
 
 pub(super) fn verify_cross_reference_layout(
     parent: &[u8],

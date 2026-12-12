@@ -381,6 +381,60 @@ fn packed_returns_pair_directory_and_member_decisions() {
 }
 
 #[test]
+fn encrypted_packed_documents_require_the_security_and_directory_decisions() {
+    let mut calls = vec![
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(PdfHookPre, Returned),
+        Call(PdfSecurity, Returned),
+        Call(PdfInventory, Returned),
+        Call(PdfEncryptedDirectory, Returned),
+        Call(PdfCrossReference, Returned),
+        Call(PdfHookParsed, Returned),
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPhysicalObject, Unrecognized),
+        Call(PdfPackedDirectory, Unrecognized),
+    ];
+    let mut stop = calls.clone();
+    stop.extend([
+        Child(0),
+        Call(PdfStream, Stopped),
+        Call(PdfPhysicalObject, Stopped),
+        Call(PdfPrecedence, Stopped),
+        Call(AfterRawDispatch, Stopped),
+    ]);
+    // The carrier can win before member processing or the end hook.
+    requires_each_step(&stop, |steps| pdf(steps, Stopped));
+    stop[13] = Call(PdfPackedDirectory, Returned);
+    assert!(!pdf(&stop, Stopped));
+    for id in 0..4 {
+        calls.extend([
+            Child(id),
+            Call(PdfStream, Returned),
+            Call(PdfHookPostDump, Returned),
+            Call(PdfPhysicalObject, Returned),
+        ]);
+    }
+    calls.extend([
+        Call(PdfPackedMembers, Unrecognized),
+        Call(PdfHookEnd, Returned),
+        Call(PdfPrecedence, Returned),
+        Call(AfterRawDispatch, Returned),
+    ]);
+    requires_each_step(&calls, |steps| pdf(steps, Returned));
+    calls[13] = Call(PdfPackedDirectory, Returned);
+    calls[30] = Call(PdfPackedMembers, Returned);
+    assert!(!pdf(&calls, Returned));
+    calls[13] = Call(PdfPackedDirectory, Unrecognized);
+    calls[30] = Call(PdfPackedMembers, Unrecognized);
+    calls.insert(17, Call(PdfText, Unrecognized));
+    assert!(!pdf(&calls, Returned));
+}
+
+#[test]
 fn multi_stream_temporary_returns_require_the_directory_walk() {
     let mut calls = [
         Call(OleInventory, Returned),
@@ -401,6 +455,20 @@ fn multi_stream_temporary_returns_require_the_directory_walk() {
         Call(AfterRawDispatch, Unrecognized),
     ];
     requires_each_step(&calls, |steps| ole(steps, Returned));
+    let mut directory = calls.to_vec();
+    directory.splice(
+        3..4,
+        [
+            Call(OleVbaDirectory, Unrecognized),
+            Call(OleOfficeKind, Unrecognized),
+        ],
+    );
+    requires_each_step(&directory, |steps| ole(steps, Returned));
+    directory.swap(2, 3);
+    assert!(!ole(&directory, Returned));
+    directory.swap(2, 3);
+    directory[3] = Call(OleVbaDirectory, Incomplete);
+    assert!(!ole(&directory, Returned));
     calls.swap(4, 6);
     assert!(!ole(&calls, Returned));
     calls.swap(4, 6);

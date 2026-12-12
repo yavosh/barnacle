@@ -96,6 +96,7 @@ fn disposition(stage: ReceiptStage) -> StageDisposition {
         | PdfPrecedence
         | PdfInventory
         | PdfCrossReference
+        | PdfEncryptedDirectory
         | PdfPackedDirectory
         | PdfPackedMembers
         | PdfPhysicalObject
@@ -127,6 +128,7 @@ fn disposition(stage: ReceiptStage) -> StageDisposition {
         | OleOfficeKind
         | OleVbaEligibility
         | OleVbaProject
+        | OleVbaDirectory
         | OleTemporaryPass
         | OleWorkbookSurvey
         | OleWorkbookReport

@@ -935,6 +935,17 @@ pub(super) fn extract(
         && pdf.undumped_objects.is_some()
         && if pdf.packed_carriers == 0 {
             xref::verify_classic(data, &pdf.object_ids, None, sink)?
+        } else if pdf.security.is_some() {
+            let verified = hooks::verify_encrypted(data, &pdf, sink)?;
+            sink.record_native_stage(
+                Stage::PdfEncryptedDirectory,
+                if verified {
+                    StageOutcome::Returned
+                } else {
+                    StageOutcome::Incomplete
+                },
+            );
+            verified
         } else {
             hooks::verify_cross_reference_layout(data, &pdf.object_ids, hooks.as_ref(), sink)?
         };
@@ -989,7 +1000,13 @@ pub(super) fn extract(
         && !pdf.locked
         && memchr::memmem::find(data, b"/Encrypt").is_none()
         && hooks.as_ref().is_none_or(Hooks::end_excluded);
-    let (passive, exact_startxref) = if ordinary_packed {
+    let encrypted_packed = cross_reference_verified
+        && pdf.packed_carriers == 1
+        && pdf.security.is_some()
+        && hooks.as_ref().is_none_or(Hooks::continued);
+    let (passive, exact_startxref) = if encrypted_packed {
+        (pdf.undumped_objects, true)
+    } else if ordinary_packed {
         (Some(0), true)
     } else if start == 0
         && hooks.as_ref().is_none_or(Hooks::continued)
@@ -1021,6 +1038,7 @@ pub(super) fn extract(
             }
             if obj.object_stream
                 && obj.directory.is_none()
+                && !encrypted_packed
                 && let Some(hooks) = &mut hooks
                 && !hooks.ordinary_stream(&obj)
             {
@@ -1104,6 +1122,11 @@ pub(super) fn extract(
             };
             let mut decoded: Option<Snapshot> = None;
             if let Some((handler, stream)) = encrypted {
+                if encrypted_packed && obj.object_stream {
+                    // The spaced carrier is dumped without parsing packed members.
+                    sink.record_native_stage(Stage::PdfPackedDirectory, StageOutcome::Unrecognized);
+                    uninspected_carriers -= 1;
+                }
                 let mut name = None;
                 if obj.filters.first() == Some(&Filter::Crypt) {
                     // Stock's explicit Crypt stage consumes the stream without running subsequent filters.
@@ -1433,7 +1456,7 @@ pub(super) fn extract(
     for _ in 0..uninspected_carriers {
         sink.record_native_stage(Stage::PdfPackedDirectory, StageOutcome::Incomplete);
     }
-    if ordinary_packed && uninspected_carriers == 0 && packed.is_none() {
+    if (ordinary_packed || encrypted_packed) && uninspected_carriers == 0 && packed.is_none() {
         sink.record_native_stage(Stage::PdfPackedMembers, StageOutcome::Unrecognized);
     }
     if let Some(packed) = packed {
