@@ -225,6 +225,15 @@ fn zip(
     child_stop: bool,
     office_suffix: Option<impl Fn(u16) -> bool>,
 ) -> bool {
+    // The ledger closes each member or suffix before visiting its sibling.
+    // Reusing a receipt cannot establish that a second visit completed.
+    let children = steps.iter().filter_map(|step| match step {
+        Child(index) => Some(*index),
+        _ => None,
+    });
+    if !children.is_sorted_by(|left, right| left < right) {
+        return false;
+    }
     let mut steps = steps;
     let mut headers = 0;
     while let [

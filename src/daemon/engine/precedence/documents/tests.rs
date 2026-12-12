@@ -184,3 +184,37 @@ fn office_return_requires_the_second_zip_pass() {
     assert!(!embedded_zip(&suffix, false));
     assert!(embedded_zip(&suffix[1..], false));
 }
+
+#[test]
+fn office_suffix_visits_require_distinct_children_in_scan_order() {
+    let mut steps = [
+        Call(ZipDirectory, Returned),
+        Child(0),
+        Call(ZipMember, Returned),
+        Child(1),
+        Call(ZipMember, Returned),
+        Child(2),
+        Call(ZipMember, Returned),
+        Call(ZipMembers, Returned),
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(ZipCandidate, Unrecognized),
+        Call(ZipCandidate, Returned),
+        Child(4),
+        Call(ZipEmbedded, Returned),
+        Call(ZipCandidate, Returned),
+        Child(6),
+        Call(ZipEmbedded, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ];
+    let accepts =
+        |calls: &[ReceiptStep]| zip(calls, false, Returned, false, Some(|id| id == 4 || id == 6));
+    assert!(accepts(&steps));
+    steps.swap(14, 17);
+    assert!(!accepts(&steps));
+    steps[14] = Child(4);
+    assert!(!accepts(&steps));
+}
