@@ -543,17 +543,21 @@ A second control gave the scan exactly enough room for the decoded text.
 Stock found the text. The earlier Barnacle revision reached the scan size limit on the wrapper.
 
 Barnacle now checks MSO output against the decoded child budget.
-It retains earlier output blocks when the next block exceeds the budget and records `Incomplete`.
+Each nonempty decoded block checks `MaxScanSize`, then `MaxFileSize`, then `MaxFiles`.
+Barnacle retains earlier output blocks when the next block exceeds a limit and records `Incomplete`.
+Recursion is checked at decoded child admission. Retained output of five bytes or less bypasses that admission check.
+[Stock MSO handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1459-L1515) · [Stock limit order](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/others.c#L1125-L1178) · [Stock child admission](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L5124-L5156)
+
 Stock can scan retained output after an unfinished decode. A declared length mismatch only logs a warning.
 Barnacle records an omission when it cannot prove the wrapper completed.
 The official finding gate withholds child and envelope findings after that omission.
-[Stock MSO handler](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1459-L1515) · [Barnacle MSO decoder](../src/objects/ole/mso.rs)
+[Barnacle MSO decoder](../src/objects/ole/mso.rs)
 
 The [pinned MSO matrix](../tests/coverage_gate_ole_mso.rs) covers decoded and wrapper hashes, envelope precedence, parser disablement, and scan-size limits.
 Before the omission change, all 18 comparisons passed with 12 exact findings and six expected incomplete replies.
-The expanded 26-case comparison adds child and envelope controls with exact and mismatched length declarations on both feeds.
+The expanded 36-case comparison adds child and envelope controls for length declarations and combined limit controls on both feeds.
 The pinned rerun is pending. Local tests exercise both findings through the official publication policy with ordinary text.
-The native checks verify multi-block decoding, the exact decoded budget for a larger wrapper, and the short-output exclusion.
+The native checks verify multi-block decoding, decoded limit order, and small-output admission under a recursion limit.
 
 ```sh
 cargo test --locked --test coverage_gate_ole_mso

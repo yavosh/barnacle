@@ -22,6 +22,9 @@ const SMALL_CHILD: &str = "stream: CoverageGate.OleMso.SmallNote.UNOFFICIAL FOUN
 const WRAPPER: &str = "stream: CoverageGate.OleMso.Wrapper.UNOFFICIAL FOUND\0";
 const ENVELOPE: &str = "stream: CoverageGate.OleMso.Envelope.UNOFFICIAL FOUND\0";
 const SCAN_SIZE: &str = "stream: Heuristics.Limits.Exceeded.MaxScanSize FOUND\0";
+const FILE_SIZE: &str = "stream: Heuristics.Limits.Exceeded.MaxFileSize FOUND\0";
+const FILES: &str = "stream: Heuristics.Limits.Exceeded.MaxFiles FOUND\0";
+const RECURSION: &str = "stream: Heuristics.Limits.Exceeded.MaxRecursion FOUND\0";
 
 fn office_note() -> Vec<u8> {
     b"Stationery inventory updated by the office.\n".repeat(220)
@@ -209,12 +212,16 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
     let plain_wrapped_document = compound(&mso(PLAIN)?)?;
     let uncertain_child = compound(&mso_with_size(&note, note.len() as u32 + 1)?)?;
     let uncertain_envelope = compound(&mso_with_size(PLAIN, PLAIN.len() as u32 + 1)?)?;
+    let tiny_document = compound(&mso(b"notes")?)?;
     let child = rule(&note, "Note")?;
     let competing = child.clone()
         + &rule(&wrapper, "FirstWrapper")?
         + &rule(&document, "Envelope")?
         + &rule(&other_wrapper, "Wrapper")?;
     let budget = document.len() + note.len();
+    assert!(wrapper.len() < document.len() && document.len() < BLOCK);
+    let first_block_short = document.len() + BLOCK - 1;
+    let compound_size = document.len();
     let mut pairs = 0;
     let mut mismatches = Vec::new();
     for (generation, db, version) in verified_generations(root.path())? {
@@ -322,6 +329,53 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
             &[("compound with MSO", &document, SCAN_SIZE, INCOMPLETE)],
         )?;
         compare(
+            "decoded scan size before file size and child limits",
+            &child,
+            &format!(
+                "MaxScanSize {first_block_short}\nMaxFileSize {compound_size}\n\
+                 MaxFiles 1\nMaxRecursion 1\nAlertExceedsMax yes\n"
+            ),
+            &[(
+                "first decoded block denied",
+                &document,
+                SCAN_SIZE,
+                INCOMPLETE,
+            )],
+        )?;
+        compare(
+            "decoded file size before child limits",
+            &child,
+            &format!(
+                "MaxFileSize {compound_size}\nMaxFiles 1\nMaxRecursion 1\nAlertExceedsMax yes\n"
+            ),
+            &[(
+                "first decoded block denied",
+                &document,
+                FILE_SIZE,
+                INCOMPLETE,
+            )],
+        )?;
+        compare(
+            "file count before child recursion",
+            &child,
+            "MaxFiles 1\nMaxRecursion 1\nAlertExceedsMax yes\n",
+            &[("first decoded block denied", &document, FILES, INCOMPLETE)],
+        )?;
+        compare(
+            "recursion at decoded child admission",
+            &child,
+            "MaxRecursion 1\nAlertExceedsMax yes\n",
+            &[
+                ("decoded child denied", &document, RECURSION, INCOMPLETE),
+                (
+                    "tiny decoded stream excluded",
+                    &tiny_document,
+                    MISS,
+                    INCOMPLETE,
+                ),
+            ],
+        )?;
+        compare(
             "decoded-budget-smaller-than-wrapper",
             &small_child,
             &format!("MaxScanSize {small_budget}\nAlertExceedsMax yes\n"),
@@ -336,6 +390,6 @@ fn verified_archive_ole_mso_matches_stock() -> io::Result<()> {
 
     eprintln!("OLE MSO matrix: {pairs} paired observations");
     assert!(mismatches.is_empty(), "Reply mismatches: {mismatches:?}");
-    assert_eq!(pairs, 26);
+    assert_eq!(pairs, 36);
     Ok(())
 }

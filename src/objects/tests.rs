@@ -209,6 +209,82 @@ fn ole_mso_marks_unproven_wrapper_and_retains_child_finding() -> io::Result<()> 
 }
 
 #[test]
+fn ole_mso_checks_decoded_sizes_before_child_limits() -> io::Result<()> {
+    let note = b"The office confirmed the stationery order.\n".repeat(220);
+    let wrapper = ole_mso::mso(&note)?;
+    let document = ole_mso::compound(&wrapper)?;
+    let source_size = document.len() as u64;
+    let short = wrapper.len() as u64 + 1;
+    assert!(note.len() > 8192);
+    assert!(source_size < 8192 && short < 8192);
+    let scope = StageScope::Object("CL_TYPE_MSOLE2");
+    let full = note.len() as u64;
+    for (max_files, max_recursion, child_limit) in
+        [(1, 17, Limit::MaxFiles), (0, 1, Limit::MaxRecursion)]
+    {
+        for (remaining, max_file_size, limit, omission) in [
+            (short, source_size, Limit::MaxScanSize, true),
+            (full, source_size, Limit::MaxFileSize, true),
+            (full, full, child_limit, child_limit == Limit::MaxFiles),
+        ] {
+            let options = Options {
+                max_scan_size: source_size + remaining,
+                max_file_size,
+                max_files,
+                max_recursion,
+                alert_exceeds_max: true,
+                ..Options::default()
+            };
+            let result = observe(&document, &options, |object| {
+                assert!(object.parents.is_empty());
+                Verdict::Miss
+            })?;
+            assert_eq!(
+                result.verdict,
+                Verdict::Found(limit.signature()),
+                "child_limit={child_limit:?}, remaining={remaining}, max_file_size={max_file_size}"
+            );
+            assert!(result.limit_reached);
+            assert_eq!(result.handler_omission, omission);
+            assert_eq!(
+                result
+                    .stage_evidence
+                    .count(scope, Stage::OleMso, StageOutcome::Incomplete),
+                1
+            );
+        }
+    }
+
+    let tiny = ole_mso::compound(&ole_mso::mso(b"notes")?)?;
+    for (max_files, limit, outcome) in [
+        (0, None, StageOutcome::Unrecognized),
+        (1, Some(Limit::MaxFiles), StageOutcome::Incomplete),
+    ] {
+        let options = Options {
+            max_files,
+            max_recursion: 1,
+            alert_exceeds_max: true,
+            ..Options::default()
+        };
+        let result = observe(&tiny, &options, |object| {
+            assert!(object.parents.is_empty());
+            Verdict::Miss
+        })?;
+        assert_eq!(
+            result.verdict,
+            limit.map_or(Verdict::Miss, |limit| Verdict::Found(limit.signature()))
+        );
+        assert_eq!(result.limit_reached, limit.is_some());
+        assert_eq!(result.handler_omission, limit.is_some());
+        assert_eq!(
+            result.stage_evidence.count(scope, Stage::OleMso, outcome),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn zip_member_receipts_distinguish_admission_outcomes() -> io::Result<()> {
     let note: &[u8] = b"stationery delivery confirmed on Friday";
     let scope = StageScope::Object("CL_TYPE_ZIP");

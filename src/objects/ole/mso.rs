@@ -29,6 +29,7 @@ pub(super) fn scan(
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
     let compressed_size = stream.len().saturating_sub(4);
+    let max_files = sink.max_files();
     let mut remaining = compressed_size;
     let mut decoder = Decompress::new(true);
     let mut snapshot = Snapshot::new(sink.temporary_directory());
@@ -61,6 +62,11 @@ pub(super) fn scan(
             let next_size = size + written as u64;
             // Stock retains earlier blocks when the next block exceeds a size limit.
             if sink.skip_declared_size(next_size) {
+                break false;
+            }
+            // Stock checks the file count after size checks and before writing the block.
+            if max_files != 0 && sink.files_scanned() >= max_files {
+                sink.record_file_limit();
                 break false;
             }
             snapshot.write_all(&output[..written])?;

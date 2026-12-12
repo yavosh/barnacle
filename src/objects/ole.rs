@@ -123,7 +123,6 @@ fn raw(
     let raw_limit = sink.size_limit(entry.size);
     // Stock can inspect an MSO wrapper when it fits either of the source size limits.
     let probe_mso = filename.is_none()
-        && sink.child_limit().is_none()
         && (raw_limit != Some(Limit::MaxScanSize) || entry.size <= sink.max_file_size());
     let skip_raw = |sink: &mut dyn ChildSink| {
         // A rejected temporary file ends this directory pass. The parent can still match.
