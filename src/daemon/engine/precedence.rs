@@ -1,4 +1,6 @@
 //! Evidence required before publishing an immediate finding from an archive generation.
+mod documents;
+
 use super::{Generation, TraversalResult, Verdict, coverage};
 use barnacle::objects::{
     ReceiptKind, ReceiptPattern, ReceiptStage, ReceiptTerminal, StageOutcome, StageScope,
@@ -6,33 +8,29 @@ use barnacle::objects::{
 
 pub(super) fn permits_finding(generation: &Generation, result: &TraversalResult) -> bool {
     let evidence = &result.stage_evidence;
+    let document = result
+        .encountered_types
+        .iter()
+        .any(|kind| documents::applies(kind));
     if !matches!(result.verdict, Verdict::Found(_))
         || result.deferred_finding
         || result.consumed_stop
         || !evidence.receipts_accounted()
         || evidence.entries().any(|entry| {
             entry.scope == StageScope::Scan
-                || entry.outcome == StageOutcome::Incomplete
+                || (entry.outcome == StageOutcome::Incomplete
+                    && !(document
+                        && entry.scope == StageScope::Object("CL_TYPE_PDF")
+                        && entry.stage == barnacle::objects::Stage::PdfCrossReference))
                 || entry.count == u64::MAX
         })
     {
         return false;
     }
 
-    // The audit has no independent precedence proof for these parsers, even on a normal return.
-    // Check the whole visited prefix, including earlier siblings and reclassified views.
-    if result.encountered_types.iter().any(|&kind| {
-        matches!(
-            kind,
-            "CL_TYPE_PDF"
-                | "CL_TYPE_XDP"
-                | "CL_TYPE_MSOLE2"
-                | "CL_TYPE_HWPOLE2"
-                | "CL_TYPE_XML_WORD"
-                | "CL_TYPE_XML_XL"
-                | "CL_TYPE_XML_HWP"
-        ) || kind.starts_with("CL_TYPE_OOXML_")
-    }) {
+    // A stale xref cannot certify a complete scan. A physical stream winner needs
+    // independent evidence of the sequential discovery order used by stock.
+    if document && !documents::permits(generation, result) {
         return false;
     }
 

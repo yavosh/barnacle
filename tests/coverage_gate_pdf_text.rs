@@ -5,6 +5,9 @@ mod coverage_gate;
 mod pdf_artwork;
 #[path = "common/pdf_page.rs"]
 mod pdf_page;
+#[allow(dead_code)]
+#[path = "bytecode_reference/scalar.rs"]
+mod scalar;
 
 use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
 use pdf_artwork::{ARTWORK, artwork_page};
@@ -81,6 +84,239 @@ fn split_xref_page() -> io::Result<Vec<u8>> {
         }
     }
     Ok(result)
+}
+
+#[test]
+fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
+    use barnacle::objects::{
+        Options, ScanRules, Stage, StageOutcome, StageScope, Verdict, scan_with_file_magic_result,
+    };
+    let scratch = tempfile::tempdir()?;
+    let mut stale = flate_page(ORDINARY_PAGE_CONTENT)?;
+    let table = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap();
+    // A stale row does not change stock's sequential physical object discovery.
+    let first = table + b"xref\n0 6\n0000000000 65535 f \n".len();
+    stale[first + 9] = b'9';
+    let marker = stale.windows(9).position(|w| w == b"startxref").unwrap();
+    let mut shifted = stale[..marker].to_vec();
+    shifted.extend_from_slice(format!("startxref\n{}\n%%EOF\n", table + 6).as_bytes());
+    let gap = table + b"xref\n".len();
+    let with_gap = |line: &[u8]| [&shifted[..gap], line, &shifted[gap..]].concat();
+    let blank = with_gap(b"  \n");
+    let comment = with_gap(b"% entries\n");
+    let after_blank = with_gap(b"\n");
+    let mut outside = stale[..marker].to_vec();
+    outside.extend_from_slice(format!("startxref\n{first}\n%%EOF\n").as_bytes());
+    let mut leading = shifted.clone();
+    leading[first + 9] = b'4';
+    let mut missing = stale[..marker].to_vec();
+    missing.extend_from_slice(b"%%EOF\n");
+    let mut broken_free = shifted.clone();
+    broken_free[table + b"xref\n0 6\n".len() + 9] = b'1';
+    let mut dangling = shifted.clone();
+    let root = dangling.windows(6).position(|w| w == b"/Root ").unwrap();
+    dangling[root + 6] = b'9';
+    let mut wrong_generation = shifted.clone();
+    wrong_generation[first + 15] = b'1';
+    let mut unrelated = shifted.clone();
+    unrelated[first + 8] = b'8';
+    let split = split_xref_page()?;
+    let replaced = revised_page(true)?;
+    let updated = revised_page(false)?;
+    let attachment = artwork_page(false)?;
+    let image = artwork_page(true)?;
+    let note = b"warehouse";
+    let direct = b"<< /Length 9\n>>\nstream\nwarehouse\nendstream";
+    let indirect = b"<< /Length 2 0 R >>\nstream\nwarehouse\nendstream";
+    let plain = document(&[direct])?;
+    let length = document(&[indirect, b"9"])?;
+    let earlier = document(&[b"<< /Contents <FEFF> >>", direct])?;
+    let later = document(&[direct, b"<< /Contents <FEFF> >>"])?;
+    let open = include_bytes!("fixtures/pdf/open/ordinary.pdf");
+    let orphan = document(&[b"<< /Parent 9 0 R >>", direct])?;
+    let page = ORDINARY_PAGE_CONTENT;
+    for (profile, file, target, proved, xref) in [
+        ("direct length", &plain[..], &note[..], true, true),
+        ("indirect length", &length, note, true, true),
+        ("earlier inline contents", &earlier, note, false, true),
+        ("later inline contents", &later, note, true, true),
+        ("missing parent", &orphan, note, false, true),
+        ("stale xref", &stale, page, true, false),
+        ("shifted table and row", &shifted, page, true, false),
+        ("blank line offset", &blank, page, false, false),
+        ("comment line offset", &comment, page, false, false),
+        ("header after blank line", &after_blank, page, true, false),
+        ("leading whitespace", &leading, page, true, false),
+        ("missing startxref", &missing, page, false, false),
+        ("startxref points to row", &outside, page, false, false),
+        ("invalid free list", &broken_free, page, false, false),
+        ("missing root", &dangling, page, false, false),
+        ("wrong generation", &wrong_generation, page, false, false),
+        ("unrelated offset", &unrelated, page, false, false),
+        ("split xref", &split, ORDINARY_PAGE_TEXT, true, true),
+        (
+            "repeated ID",
+            &replaced,
+            ORDINARY_PAGE_CONTENT,
+            false,
+            false,
+        ),
+        ("incremental", &updated, ORDINARY_PAGE_CONTENT, false, false),
+        ("preceding page", &attachment, ARTWORK, true, true),
+        (
+            "unverified image",
+            &image,
+            ORDINARY_PAGE_CONTENT,
+            false,
+            true,
+        ),
+        (
+            "ordinary",
+            open,
+            b"Quarterly statement from accounting.",
+            true,
+            true,
+        ),
+    ] {
+        let result = scan_with_file_magic_result(
+            file,
+            &Options {
+                scan_html: false,
+                ..Options::default()
+            },
+            scratch.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: None,
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |object, _| {
+                Ok(if object.bytes == target {
+                    Verdict::Found("Local".into())
+                } else {
+                    Verdict::Miss
+                })
+            },
+            || Ok(()),
+        )?;
+        assert_eq!(result.verdict, Verdict::Found("Local".into()), "{profile}");
+        assert!(result.stage_evidence.receipts_accounted(), "{profile}");
+        let scope = StageScope::Object("CL_TYPE_PDF");
+        let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+        assert_eq!(
+            count(Stage::PdfPrecedence, StageOutcome::Stopped),
+            u64::from(proved),
+            "{profile}"
+        );
+        assert_eq!(
+            count(Stage::PdfCrossReference, StageOutcome::Incomplete),
+            u64::from(!xref),
+            "{profile}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn returned_pdf_requires_exact_offsets_and_completed_children() -> io::Result<()> {
+    use barnacle::bytecode::Program;
+    use barnacle::objects::{
+        Options, PdfHooks, ScanRules, Stage, StageOutcome, StageScope, Verdict,
+        scan_with_file_magic_result,
+    };
+    let scratch = tempfile::tempdir()?;
+    let hook = Program::compile(
+        scalar::pdf_phase_mask().as_bytes(),
+        u64::from(barnacle::PINNED_FLEVEL),
+    )?
+    .unwrap();
+    let hooks = PdfHooks {
+        programs: &[(None, hook)],
+        debug: false,
+        timeout: std::time::Duration::from_secs(1),
+    };
+    let stream = b"<< /Length 9\n>>\nstream\nwarehouse\nendstream";
+    let simple = document(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 0 /Kids [] >>",
+        stream,
+    ])?;
+    let ordinary = include_bytes!("fixtures/pdf/open/ordinary.pdf");
+    let page = flate_page(ORDINARY_PAGE_CONTENT)?;
+    let mut stale = simple.clone();
+    let row = stale.windows(10).position(|w| w == b"0000000015").unwrap();
+    stale[row + 9] = b'4';
+    let pending = document(&[stream, b"<< /Contents <FEFF> >>"])?;
+    let tiny_text = document(&[
+        b"<< /Type /Page /Contents 2 0 R >>",
+        b"<< /Length 10\n>>\nstream\n[(One)] TJ\nendstream",
+    ])?;
+    for (profile, file, enabled, max_files, proved) in [
+        ("direct", &simple[..], true, 0, true),
+        ("no hooks", &simple, false, 0, true),
+        ("stream and text", ordinary, true, 0, true),
+        ("page font", &page, true, 0, true),
+        ("stale offset", &stale, true, 0, false),
+        ("unvisited inline contents", &pending, false, 0, false),
+        ("tiny text", &tiny_text, false, 0, false),
+        ("last text denied", ordinary, true, 3, false),
+    ] {
+        let result = scan_with_file_magic_result(
+            file,
+            &Options {
+                scan_html: false,
+                max_files,
+                ..Options::default()
+            },
+            scratch.path(),
+            ScanRules {
+                early_raw: false,
+                pdf_hooks: enabled.then_some(hooks),
+                pe_hooks: None,
+                section_hashes: None,
+                import_hashes: None,
+                certificates: None,
+                metadata: None,
+                phishing: None,
+                allowlist: None,
+                root_hashes: None,
+            },
+            None,
+            |_, _| Ok(Verdict::Miss),
+            || Ok(()),
+        )?;
+        let scope = StageScope::Object("CL_TYPE_PDF");
+        let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+        assert!(result.stage_evidence.receipts_accounted(), "{profile}");
+        assert_eq!(result.limit_reached, max_files != 0, "{profile}");
+        assert_eq!(
+            count(Stage::PdfPrecedence, StageOutcome::Returned),
+            u64::from(proved),
+            "{profile}"
+        );
+        assert_eq!(
+            count(Stage::PdfHookEnd, StageOutcome::Unrecognized),
+            u64::from(proved && enabled),
+            "{profile}"
+        );
+        if proved {
+            assert_eq!(result.verdict, Verdict::Miss, "{profile}");
+            assert_eq!(count(Stage::PdfHookEnd, StageOutcome::Returned), 0);
+            assert_eq!(
+                count(Stage::PdfText, StageOutcome::Returned),
+                u64::from(file == ordinary || file == page)
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]

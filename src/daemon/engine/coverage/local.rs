@@ -93,6 +93,7 @@ fn disposition(stage: ReceiptStage) -> StageDisposition {
             rationale: "No body or logical rule requests a normalized script view.",
         },
         EmbeddedHandler
+        | PdfPrecedence
         | PdfInventory
         | PdfCrossReference
         | PdfPackedDirectory
@@ -118,6 +119,7 @@ fn disposition(stage: ReceiptStage) -> StageDisposition {
         | ZipEmbedded
         | ZipLocalHeader
         | ZipMember
+        | OlePrecedence
         | OleInventory
         | OleStream
         | OleMso

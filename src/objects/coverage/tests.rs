@@ -209,3 +209,52 @@ fn receipts_reject_ambiguous_native_layer_attribution() {
         assert!(!evidence.receipts_accounted());
     }
 }
+
+#[test]
+fn ordered_receipts_preserve_identical_children_and_policy_order() {
+    use ReceiptStep::*;
+    let mut evidence = StageEvidence::default();
+    let root = evidence.open(ReceiptKind::Classified, None);
+    evidence.map_policy(false);
+    evidence.identify(TYPE, true);
+    evidence.record(SCOPE, ReceiptStage::Classification, StageOutcome::Returned);
+    for allowlisted in [true, false] {
+        let frame = virtual_frame(&mut evidence);
+        evidence.map_policy(allowlisted);
+        raw(&mut evidence);
+        evidence.close(frame, ReceiptTerminal::Returned);
+        raw(&mut evidence);
+    }
+    evidence.close(root, ReceiptTerminal::Returned);
+    let (patterns, order) = evidence.ordered_receipts().unwrap();
+    assert_eq!(patterns.len(), 2);
+    assert_eq!(patterns[0].count, 2);
+    assert_eq!(order.len(), 3);
+    assert_eq!(order[0].pattern_index, order[1].pattern_index);
+    assert_eq!(order[0].steps[0], Map { allowlisted: true });
+    assert_eq!(order[1].steps[0], Map { allowlisted: false });
+    let matched = Call(ReceiptStage::RawSignatureEvaluation, StageOutcome::Returned);
+    assert_eq!(
+        order[2].steps,
+        [
+            Map { allowlisted: false },
+            Call(ReceiptStage::Classification, StageOutcome::Returned),
+            Child(0),
+            matched,
+            Child(1),
+            matched
+        ]
+    );
+}
+
+#[test]
+fn ordered_receipt_budget_never_accepts_a_partial_trace() {
+    let mut evidence = StageEvidence::default();
+    let frame = virtual_frame(&mut evidence);
+    for _ in 0..MAX_ORDER_STEPS {
+        raw(&mut evidence);
+    }
+    evidence.close(frame, ReceiptTerminal::Returned);
+    assert!(evidence.receipts_accounted());
+    assert!(evidence.ordered_receipts().is_none());
+}

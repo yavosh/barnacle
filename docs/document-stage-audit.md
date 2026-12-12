@@ -41,16 +41,90 @@ Otherwise, the gate requires a finish receipt for active patterns and a dispatch
 Virtual views require a matcher receipt. Embedded maps require a handler receipt.
 An incomplete stage, a consumed stop, or an unexplained termination blocks publication.
 
-The audit still lacks independent proof of every applicable detection, naming, and suppression stage for documents.
-The daemon withholds findings after encountering PDF, XML Data Packages (XDP), Office Open XML, OLE2, or HWP-wrapped OLE2.
-It also withholds findings for Word 2003 XML, SpreadsheetML, and HWPML attachment handlers.
-This covers nested objects, reclassifications, local rules loaded alongside signed archives, and matches in later siblings.
-A document after the winning sibling has no effect when traversal stops before reaching it.
+The [ordered document policy](../src/daemon/engine/precedence/documents.rs) applies to archive-only generations in the Debian corpus profile.
+It requires the exact verified archive digests below, disabled caching, a 25 MiB stream limit and otherwise default settings.
+It verifies the effective scanner modules and matcher options on Linux arm64.
+The gate rejects local overlays, extra files, exclusions and different profiles.
+The configured and resolved scratch paths must still identify the same directory.
+Both paths must fit within 159 bytes.
+Stock uses a [1,024-byte OLE file path buffer](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L843-L894).
+The gate reserves 120 bytes for generated directories and 700 for up to 100 storage folders.
+It reserves another 45 bytes for the file name, separator and terminator.
+This bound excludes path truncation. It cannot guarantee successful writes on a failing filesystem.
 Local-only findings retain their existing policy.
-The [regression tests](../src/daemon/engine/tests.rs) compare both sibling orders and check the internal signature separately.
 
-These checks cannot establish unobserved parser activity, correct classification, or complete precedence for other file types.
-The paired results below describe their original revisions. Earlier published document findings are historical observations.
+The [ledger](../src/objects/coverage.rs) keeps call order separately from grouped receipt counts.
+A map records its allowlist result before matching. Each child links to its own earlier receipt in postorder.
+The ledger reserves at most 16,384 steps per scan. Reaching that bound disables document publication.
+The gate checks every earlier map and requires each parent to propagate the last child's stop.
+It rejects suppressed maps, uncertain classification changes, omitted objects, unrecognized paths, deferred findings and limits.
+The approved paths include ordinary text and its normalized view, binary data, JPEG and executable maps.
+They also cover the installer and cabinet calls used by the Debian comparison.
+The [policy tests](../src/daemon/engine/precedence/documents/tests.rs) check omitted, duplicated and reordered calls.
+
+| Handler | Evidence required before publishing an immediate finding |
+| --- | --- |
+| PDF | Raw evaluation and recognition, pre and parsed hooks, physical inventory and a separate sequential proof. Each earlier stream needs admission, its post-dump hook and any page-text child. |
+| DOCX, XLSX, PPTX | Applicable central and local header checks precede the catalog. Each earlier primary member must complete. A stopping child needs a verified member and catalog prefix. |
+| Compound document | The complete directory and normalized selectors determine whether processing uses temporary files. Each earlier stream must complete. The stopping child needs a native precedence receipt. |
+
+The [PDF proof](../src/objects/pdf/precedence.rs) compares decimal object headers, raw end markers, indirect references and dump decisions.
+Stock [discovers objects in physical order](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3592-L3655).
+The pinned bytecode programs use [read-only PDF APIs](../src/bytecode/program/pdf.rs).
+A verified physical stop can therefore precede an unresolved later object.
+A stale classic table still records an incomplete cross-reference check. Only this diagnostic can accompany a proved immediate PDF stop.
+The [table validator](../src/objects/pdf/xref.rs) must independently confirm the trailer, active objects, generations and free list.
+The declared table position must fall within the table header or the first subsection header.
+Each shifted row must still identify its object header or the whitespace immediately before it.
+Missing table pointers, unresolved references and unrelated offsets block the stop proof.
+The proof bounds the input and each decoded stream to 64 KiB.
+It excludes encrypted, packed, image and incremental paths. No cross-reference exception applies to a clean verdict.
+
+The [compound proof](../src/objects/ole.rs) checks admission and exact consumption of each relevant version 3 stream.
+Version 4 remains unqualified. Stock [reads 128 allocation entries](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L452-L469) even with larger sectors.
+The [selector](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1269-L1276) enables a temporary pass for Package, Word, PowerPoint or VBA project names.
+A root [Package runs before VBA](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L2517-L2557).
+A later Package needs a single storage chain and every earlier raw walk must account for its entire subtree.
+All earlier raw visits must return without a finding. A finding that depends on scratch enumeration order remains incomplete.
+The [PowerPoint check](../src/objects/ole/powerpoint.rs) requires one applicable record and complete decompression with matching input and output lengths.
+Unsupported macro, workbook and encryption paths remain incomplete.
+
+The [paired comparisons](../src/daemon/engine/tests/document_precedence.rs) verify the reported signature separately from the internal match.
+The [Debian replay](compatibility/test-corpora.md#debian-corpus-parity) covers two verified daily generations.
+These observations do not qualify arbitrary documents, scratch order, other database generations or the deployment profile.
+XDP, HWPML, HWP-wrapped OLE, Word 2003 XML and SpreadsheetML remain unqualified.
+An unsupported earlier sibling blocks publication. Later siblings after the winning stop are irrelevant.
+
+### Earlier document siblings
+
+The [gate](../src/daemon/engine/precedence/documents.rs) checks each earlier document and every child it visited.
+A returned document can establish precedence for a later finding. It cannot authorize a clean verdict.
+
+| Earlier document | Evidence needed before publishing a later sibling |
+| --- | --- |
+| PDF | Verify exact classic offsets, account for every physical object and complete all streams and applicable page-text children. Confirm zero flags at the end of extraction. |
+| DOCX, XLSX, PPTX | Finish the catalog, primary members and raw matching. Account for the offset-zero header and each additional single-member ZIP pass. |
+| Compound document | Complete every ordinary version 3 root stream and the following raw scan. Reconcile one child per stream with the Office survey. |
+
+Stock [runs the PDF end hook only for nonzero flags after successful extraction](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3870-L3894).
+The [PDF checks](../tests/coverage_gate_pdf_text.rs) reject stale offsets, pending inline content and missing or denied text children.
+The ordinary font resource names have no [stock action](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1911-L1970).
+The gate still requires the preceding hooks and all post-dump calls.
+
+The [raw ZIP dispatch](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L3583-L3604) can scan a local header again inside an Office package.
+Each returned suffix needs its own ZIP receipt, applicable metadata, a complete local header and an admitted child.
+The [policy tests](../src/daemon/engine/precedence/documents/tests.rs) reject skipped calls, duplicate calls and an unrelated child.
+A descriptor-only suffix stays unqualified.
+
+The [compound checks](../tests/coverage_gate_ole_payloads.rs) exclude storage trees, extended allocation tables, temporary passes, workbooks and MSO decoding from this return proof.
+The [stock encryption check](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L2567-L2575) runs independently of the stream names.
+Possible encrypted on-the-fly handling excludes both a stream stop and a completed return.
+
+Run the paired test with both verified feeds and the pinned daemon.
+
+```sh
+cargo test --release --locked --bin barnacle signed_document_siblings -- --ignored --nocapture
+```
 
 ## Qualification inputs
 
@@ -237,6 +311,7 @@ The ledger also observes these native document calls.
 
 | Native stage | Observed boundary |
 | --- | --- |
+| `PdfPrecedence` | A verified physical stop or a completed physical traversal with exact cross-references. |
 | `PdfInventory` | The PDF parser returns its inventory or reports incomplete processing. |
 | `PdfCrossReference` | The classic table or bounded qpdf stream layout reconciles with the discovered physical object IDs and positions. Unverified layouts record `Incomplete`. |
 | `PdfSecurity` | The document security handler returns an access outcome. |
@@ -245,7 +320,7 @@ The ledger also observes these native document calls.
 | `PdfPackedMembers` | The deferred member pass records its outcome. A denied member or page-text view records `Incomplete`, even if the pass can continue. |
 | `PdfPhysicalObject` | Each accounted physical object records its dump or exclusion outcome on the enclosing PDF. A denied selected view, unresolved exclusion, or inventory discrepancy records `Incomplete`. |
 | `PdfText` | An admitted normalized text child returns or stops. The receipt also records short output and denied admission as distinct outcomes. |
-| `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. |
+| `PdfHookPre`, `PdfHookParsed`, `PdfHookPostDump`, `PdfHookEnd` | Each eligible hook phase returns. A verified zero flag word records the end hook as `Unrecognized`. |
 | `ScriptNormalization` | The source object records the normalized view's result, a source-size policy exclusion, or denied admission. The view's matcher has its own receipt. |
 | `ZipDirectory` | The source package records the catalog outcome before member visits. An absent or partial catalog records `Incomplete`. Reaching `MaxFiles` also records `Incomplete`, even on the final declared record. A metadata finding can stop cataloging. |
 | `ZipMembers` | A full pass visits every retained record in a validated, uncapped ZIP catalog. A primary child stop records `Stopped` only with a complete catalog, no duplicate removal, and no recorded limit. A missing catalog or local-header retry leaves the pass incomplete. |
@@ -254,6 +329,7 @@ The ledger also observes these native document calls.
 | `ZipEmbedded` | The source object records the embedded ZIP dispatch outcome. A denied view records `Incomplete`, and a disabled ZIP module records `Unrecognized`. |
 | `ZipLocalHeader` | An embedded ZIP header records `Returned` when it produces a member to visit. A verified descriptor-only path records `Unrecognized`. Uncertain headers record `Incomplete`. |
 | `ZipMember` | The parent package records member admission, a confirmed short result, a finding, or incomplete processing. An admitted child has its own receipt. |
+| `OlePrecedence` | A verified stream or attachment stop, or a full pass over eligible ordinary root streams. |
 | `OleInventory` | The compound directory walk finishes, or records incomplete for a failed or partial inventory. |
 | `OleVbaEligibility` | The compound records an exclusion only after the supported inventory shows no stream name that enables stock VBA dispatch. A candidate or uncertain inventory records `Incomplete`. |
 | `OleWorkbookSurvey` | Each inspected Book or Workbook stream records whether its BIFF survey reached the exact declared stream boundary. This covers headers, sheet-type prefixes, and declared body spans. The HWP path records incomplete coverage for workbook candidates it skips. |

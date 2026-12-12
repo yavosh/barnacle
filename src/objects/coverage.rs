@@ -9,6 +9,7 @@ pub enum Stage {
     RawTypeRecognition,
     AfterRawDispatch,
     EmbeddedHandler,
+    PdfPrecedence,
     PdfInventory,
     PdfCrossReference,
     PdfPackedDirectory,
@@ -34,6 +35,7 @@ pub enum Stage {
     ZipEmbedded,
     ZipLocalHeader,
     ZipMember,
+    OlePrecedence,
     OleInventory,
     OleStream,
     OleMso,
@@ -72,6 +74,7 @@ object_receipt_stages! {
     RawTypeDispatch,
     AfterRawDispatch,
     EmbeddedHandler,
+    PdfPrecedence,
     PdfInventory,
     PdfCrossReference,
     PdfPackedDirectory,
@@ -98,6 +101,7 @@ object_receipt_stages! {
     ZipEmbedded,
     ZipLocalHeader,
     ZipMember,
+    OlePrecedence,
     OleInventory,
     OleStream,
     OleMso,
@@ -121,6 +125,7 @@ impl ReceiptStage {
             Self::RawSignatureEvaluation => Stage::RawSignatureEvaluation,
             Self::AfterRawDispatch => Stage::AfterRawDispatch,
             Self::EmbeddedHandler => Stage::EmbeddedHandler,
+            Self::PdfPrecedence => Stage::PdfPrecedence,
             Self::PdfInventory => Stage::PdfInventory,
             Self::PdfCrossReference => Stage::PdfCrossReference,
             Self::PdfPackedDirectory => Stage::PdfPackedDirectory,
@@ -146,6 +151,7 @@ impl ReceiptStage {
             Self::ZipEmbedded => Stage::ZipEmbedded,
             Self::ZipLocalHeader => Stage::ZipLocalHeader,
             Self::ZipMember => Stage::ZipMember,
+            Self::OlePrecedence => Stage::OlePrecedence,
             Self::OleInventory => Stage::OleInventory,
             Self::OleStream => Stage::OleStream,
             Self::OleMso => Stage::OleMso,
@@ -162,6 +168,7 @@ impl ReceiptStage {
 
     fn native(stage: Stage) -> Option<Self> {
         Some(match stage {
+            Stage::PdfPrecedence => Self::PdfPrecedence,
             Stage::PdfInventory => Self::PdfInventory,
             Stage::PdfCrossReference => Self::PdfCrossReference,
             Stage::PdfPackedDirectory => Self::PdfPackedDirectory,
@@ -186,6 +193,7 @@ impl ReceiptStage {
             Stage::ZipEmbedded => Self::ZipEmbedded,
             Stage::ZipLocalHeader => Self::ZipLocalHeader,
             Stage::ZipMember => Self::ZipMember,
+            Stage::OlePrecedence => Self::OlePrecedence,
             Stage::OleInventory => Self::OleInventory,
             Stage::OleStream => Self::OleStream,
             Stage::OleMso => Self::OleMso,
@@ -274,6 +282,24 @@ pub struct ReceiptCount {
     pub count: u64,
 }
 
+/// Order within one map. Child indices refer to earlier entries in postorder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiptStep {
+    Map { allowlisted: bool },
+    Call(ReceiptStage, StageOutcome),
+    Child(u16),
+}
+
+/// A single occurrence of a grouped receipt, including its direct children.
+#[derive(Debug)]
+pub struct OrderedReceipt {
+    pub pattern_index: u8,
+    pub steps: Vec<ReceiptStep>,
+}
+
+// Keep a separate bound so a long scan can still use the aggregate evidence.
+const MAX_ORDER_STEPS: usize = 16_384;
+
 type Observations = BTreeMap<(StageScope, ReceiptStage, StageOutcome), u64>;
 
 #[derive(Debug)]
@@ -286,6 +312,7 @@ struct Frame {
     current_type: Option<&'static str>,
     encountered_types: Vec<&'static str>,
     observations: Observations,
+    steps: Vec<ReceiptStep>,
     terminal: ReceiptTerminal,
 }
 
@@ -306,6 +333,8 @@ pub(super) struct FrameToken {
 
 const MAX_PATTERNS: usize = 256;
 const MAX_ACTIVE_FRAMES: usize = 128;
+const _: () = assert!(MAX_PATTERNS <= u8::MAX as usize + 1);
+const _: () = assert!(MAX_ORDER_STEPS <= u16::MAX as usize);
 
 /// Counts call returns and groups identical object receipts. No count proves parser coverage.
 /// Raw type preparation, finishing, and dispatch retain one aggregate stage.
@@ -314,6 +343,8 @@ pub struct StageEvidence {
     counts: BTreeMap<(StageScope, Stage, StageOutcome), u64>,
     frames: Vec<Frame>,
     receipts: Vec<ReceiptCount>,
+    order: Vec<OrderedReceipt>,
+    order_steps: usize,
     overflow_depth: usize,
     next_id: u64,
     invalid: bool,
@@ -346,6 +377,7 @@ impl StageEvidence {
                 current_type: None,
                 encountered_types: Vec::new(),
                 observations: BTreeMap::new(),
+                steps: Vec::new(),
                 terminal: ReceiptTerminal::Returned,
             };
             if let Some(file_type) = initial_type {
@@ -432,17 +464,47 @@ impl StageEvidence {
                 .collect(),
             terminal: frame.terminal.max(terminal),
         };
-        if let Some(existing) = self
-            .receipts
-            .iter_mut()
-            .find(|existing| existing.pattern == pattern)
-        {
-            increment(&mut existing.count, &mut self.invalid);
+        let index = if let Some(index) = self.receipts.iter().position(|r| r.pattern == pattern) {
+            increment(&mut self.receipts[index].count, &mut self.invalid);
+            index
         } else if self.receipts.len() == MAX_PATTERNS {
             self.invalid = true;
+            return;
         } else {
             self.receipts.push(ReceiptCount { pattern, count: 1 });
+            self.receipts.len() - 1
+        };
+        if self.order_steps < MAX_ORDER_STEPS {
+            // Charge the receipt itself too, including a map with no call steps.
+            self.order_steps += 1;
+            let child = self.order.len() as u16;
+            self.order.push(OrderedReceipt {
+                pattern_index: index as u8,
+                steps: frame.steps,
+            });
+            if !self.frames.is_empty() {
+                self.step(ReceiptStep::Child(child));
+            }
         }
+    }
+
+    fn step(&mut self, step: ReceiptStep) {
+        if self.order_steps < MAX_ORDER_STEPS
+            && let Some(frame) = self.frames.last_mut()
+        {
+            self.order_steps += 1;
+            frame.steps.push(step);
+        }
+    }
+
+    pub(super) fn map_policy(&mut self, allowlisted: bool) {
+        self.step(ReceiptStep::Map { allowlisted });
+    }
+
+    /// The last receipt is the root. Reject an order that exceeded the scan budget.
+    pub fn ordered_receipts(&self) -> Option<(&[ReceiptCount], &[OrderedReceipt])> {
+        (self.order_steps < MAX_ORDER_STEPS && self.receipts_accounted())
+            .then_some((&self.receipts, &self.order))
     }
 
     pub(super) fn record(&mut self, scope: StageScope, stage: ReceiptStage, outcome: StageOutcome) {
@@ -465,6 +527,7 @@ impl StageEvidence {
                 if self.overflow_depth > 0 {
                     return;
                 }
+                self.step(ReceiptStep::Call(stage, outcome));
                 match self.frames.last_mut() {
                     Some(frame)
                         if stage != ReceiptStage::Finalization

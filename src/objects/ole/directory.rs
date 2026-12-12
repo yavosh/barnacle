@@ -15,6 +15,13 @@ fn word(data: &[u8], offset: usize) -> Option<u32> {
     ))
 }
 
+// Before walking v3 streams, stock probes for encryption independently of their names.
+// Only AES-128 can select its encrypted on-the-fly handler.
+pub(super) fn possible_encryption(bytes: &[u8]) -> bool {
+    const ALGORITHM_ID: usize = 4 * HEADER + 20;
+    word(bytes, ALGORITHM_ID) == Some(0x660e)
+}
+
 struct Directory<'a>(Vec<&'a [u8]>);
 
 impl<'a> Directory<'a> {
@@ -111,9 +118,18 @@ pub(super) struct Inventory {
     pub members: Vec<Member>,
     pub streams: Vec<Stream>,
     pub(super) complete: bool,
+    pub(super) stock_layout: bool,
 }
 
 impl Inventory {
+    pub(super) fn plain_root_streams(&self, bytes: &[u8]) -> bool {
+        !self.streams.is_empty()
+            && self.folders.is_empty()
+            && self.streams.iter().all(|entry| entry.size > 5)
+            && bytes.len().is_multiple_of(HEADER)
+            && word(bytes, 72) == Some(0) // No extended FAT.
+    }
+
     pub fn path(&self, stream: &Stream) -> PathBuf {
         let mut stack = Vec::new();
         let mut dir = stream.parent;
@@ -148,7 +164,16 @@ impl Inventory {
         if root[66] != 5 {
             return Ok(None);
         }
-        let mut out = Self::default();
+        // Stock reads 128 FAT entries per sector. Only version 3 uses that layout.
+        // Our walk also excludes root siblings and stream children.
+        let mut out = Self {
+            stock_layout: bytes[26..28] == [3, 0]
+                && word(root, 68) == Some(NONE)
+                && word(root, 72) == Some(NONE)
+                && word(bytes, 32) == Some(6)
+                && word(bytes, 56) == Some(4096),
+            ..Self::default()
+        };
         let mut todo = vec![(word(root, 76).unwrap(), 0usize, 1usize)];
         let mut seen = vec![false; directory.0.len() * RECORDS_PER_BLOCK];
         while let Some((id, parent, depth)) = todo.pop() {
@@ -186,6 +211,7 @@ impl Inventory {
             todo.push((word(record, 68).unwrap(), parent, depth));
             todo.push((word(record, 72).unwrap(), parent, depth));
             if is_stream {
+                out.stock_layout &= word(record, 76) == Some(NONE);
                 out.members.push(Member::File(out.streams.len()));
                 out.streams.push(Stream {
                     name,

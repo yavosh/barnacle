@@ -590,6 +590,86 @@ fn tar_gzip(members: &[&[u8]]) -> io::Result<Vec<u8>> {
     tar.into_inner()?.finish()
 }
 
+fn corpus_identity(scratch: &Path) -> (Config, QualificationIdentity) {
+    let config = Config {
+        disable_cache: true,
+        stream_max_length: 25 << 20,
+        ..Config::default()
+    };
+    let mut identity = modeled_identity(scratch);
+    identity.requested = RequestedProfile::capture(&config, PuaPolicy::Disabled);
+    identity.archive_provenance = vec![
+        "daily.cvd version=28187 flevel=90 sha256=423f7774182bfbc82b50c7796c68a93f8b1817ef7ebbc88d7def444bc2c8f35b".into(),
+        "main.cvd version=63 flevel=90 sha256=0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365".into(),
+        "bytecode.cvd version=339 flevel=90 sha256=6d4aa01f219e988060fc419f495d07f27e0cdf1a2cccc065971da922c76f7ffb".into(),
+    ];
+    (config, identity)
+}
+
+#[test]
+fn document_profile_requires_exact_effective_settings_and_scratch() -> io::Result<()> {
+    let scratch = tempfile::tempdir_in("/tmp")?;
+    let (_, mut identity) = corpus_identity(scratch.path());
+    identity.build.candidate_os = "linux";
+    identity.build.candidate_arch = "aarch64";
+    identity.effective.objects.map_normalized_script = true;
+    identity.effective.certificates_loaded = true;
+    identity.effective.phishing_loaded = true;
+    identity.effective.file_magic_loaded = true;
+    identity.effective.section_hashes_loaded = true;
+    identity.effective.allowlist_active = true;
+    identity.effective.needs_hashes = true;
+    identity.effective.has_hash_rules = true;
+    let permits =
+        |candidate: &QualificationIdentity| document_profile(Some(candidate), scratch.path());
+    assert!(permits(&identity));
+    assert!(!document_profile(None, scratch.path()));
+    let root = scratch.path().canonicalize()?;
+    for (bytes, accepted) in [(159, true), (160, false)] {
+        let path = root.join("a".repeat(bytes - root.as_os_str().len() - 1));
+        fs::create_dir(&path)?;
+        let mut candidate = identity.clone();
+        candidate.scratch = ScratchBinding::capture(&path).unwrap();
+        assert_eq!(document_profile(Some(&candidate), &path), accepted);
+    }
+    let mut long_root = scratch.path().to_owned();
+    while long_root.as_os_str().len() <= DOCUMENT_ROOT_LIMIT {
+        long_root.push(".");
+    }
+    let mut long = identity.clone();
+    long.scratch = ScratchBinding::capture(&long_root).unwrap();
+    assert!(long.scratch.matches_current(&long_root));
+    assert!(!document_profile(Some(&long), &long_root));
+    assert!(!document_profile(Some(&identity), &long_root));
+    let deep = scratch.path().join("a".repeat(DOCUMENT_ROOT_LIMIT));
+    fs::create_dir(&deep)?;
+    let link = scratch.path().join("short");
+    std::os::unix::fs::symlink(&deep, &link)?;
+    long.scratch = ScratchBinding::capture(&link).unwrap();
+    assert!(long.scratch.matches_current(&link));
+    assert!(!document_profile(Some(&long), &link));
+    assert!(!document_profile(
+        Some(&identity),
+        tempfile::tempdir_in("/tmp")?.path()
+    ));
+    for change in [
+        |id: &mut QualificationIdentity| id.effective.objects.scan_ole2 = false,
+        |id: &mut QualificationIdentity| id.effective.objects.scan_pdf = false,
+        |id: &mut QualificationIdentity| id.effective.allowlist_active = false,
+        |id: &mut QualificationIdentity| id.effective.early_raw = true,
+        |id: &mut QualificationIdentity| id.requested.disable_cache = false,
+        |id: &mut QualificationIdentity| id.requested.stream_max_length += 1,
+        |id: &mut QualificationIdentity| id.archive_provenance[0].push('x'),
+        |id: &mut QualificationIdentity| id.inputs = Inputs::Other,
+        |id: &mut QualificationIdentity| id.build.candidate_arch = "other",
+    ] {
+        let mut changed = identity.clone();
+        change(&mut changed);
+        assert!(!permits(&changed));
+    }
+    Ok(())
+}
+
 #[test]
 fn only_the_verified_tar_sibling_finding_can_survive_a_recursion_denial() -> io::Result<()> {
     let scratch = tempfile::tempdir()?;
@@ -608,18 +688,7 @@ fn only_the_verified_tar_sibling_finding_can_survive_a_recursion_denial() -> io:
             }
         })
     };
-    let config = Config {
-        disable_cache: true,
-        stream_max_length: 25 << 20,
-        ..Config::default()
-    };
-    let mut identity = modeled_identity(scratch.path());
-    identity.requested = RequestedProfile::capture(&config, PuaPolicy::Disabled);
-    identity.archive_provenance = vec![
-        "daily.cvd version=28187 flevel=90 sha256=423f7774182bfbc82b50c7796c68a93f8b1817ef7ebbc88d7def444bc2c8f35b".into(),
-        "main.cvd version=63 flevel=90 sha256=0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365".into(),
-        "bytecode.cvd version=339 flevel=90 sha256=6d4aa01f219e988060fc419f495d07f27e0cdf1a2cccc065971da922c76f7ffb".into(),
-    ];
+    let (config, mut identity) = corpus_identity(scratch.path());
     let options = Options::default();
     let positive = scan(&[&deep, &nested], &options)?;
     assert_eq!(positive.verdict, Verdict::Found("Inner".into()));

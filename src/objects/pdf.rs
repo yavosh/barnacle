@@ -9,6 +9,7 @@ mod filters;
 mod hooks;
 use hooks::{FlateStart, Hooks};
 mod object_stream;
+mod precedence;
 mod security;
 mod xref;
 use filters::{Filter, Output};
@@ -934,7 +935,7 @@ pub(super) fn extract(
         && pdf.qualified_physical_ids
         && pdf.undumped_objects.is_some()
         && if pdf.packed_carriers == 0 {
-            xref::verify_classic(data, &pdf.object_ids, sink)?
+            xref::verify_classic(data, &pdf.object_ids, None, sink)?
         } else {
             hooks::verify_cross_reference_layout(data, &pdf.object_ids, hooks.as_ref(), sink)?
         };
@@ -979,18 +980,30 @@ pub(super) fn extract(
                 .map(|obj| obj.id),
         )
     });
-    let no_dump = if hooks.is_some() {
+    let passive = if start == 0
+        && hooks.as_ref().is_none_or(Hooks::continued)
+        && let Some((table, count)) = precedence::inventory(data, &pdf)
+        && xref::verify_classic(data, &pdf.object_ids, Some(table), sink)?
+    {
+        Some(count)
+    } else {
+        None
+    };
+    let mut verified = passive.is_some();
+    let mut text_complete = true;
+    let no_dump = if hooks.is_some() && !verified {
         // Stock PDF bytecode can override the native dump policy.
         Handling::Incomplete
     } else {
         Handling::Unrecognized
     };
-    let mut accounted = pdf.undumped_objects.unwrap_or(0);
+    let mut accounted = passive.or(pdf.undumped_objects).unwrap_or(0);
     for _ in 0..accounted {
         sink.record_native_handling(Stage::PdfPhysicalObject, no_dump);
     }
     for mut obj in std::mem::take(&mut pdf.objects) {
         sink.check()?;
+        let mut verified_stream = false;
         let outcome = 'object: {
             if obj.unsupported {
                 return Ok(incomplete_physical_object(sink));
@@ -1285,6 +1298,8 @@ pub(super) fn extract(
                     }
                 }
             }
+            let encoded = &bytes[..end];
+            let flate = decoded.is_some();
             let source = match decoded {
                 Some(s) => s.into_bytes()?,
                 None => input_bytes,
@@ -1319,11 +1334,18 @@ pub(super) fn extract(
                 } else {
                     (false, false)
                 };
+            verified_stream = verified
+                && !skipped
+                && sink.child_limit().is_none()
+                && data.len() as u64 <= sink.remaining()
+                && precedence::complete(encoded, data, flate, content);
             let outcome = if skipped {
                 sink.record_native_stage(Stage::PdfStream, StageOutcome::Incomplete);
                 Handling::Incomplete
             } else {
-                visit_stream(data, content, hooks.as_ref(), sink)?
+                let (outcome, text) = visit_stream_stages(data, content, hooks.as_ref(), sink)?;
+                text_complete &= !content || text == Some(Handling::Complete);
+                outcome
             };
             if outcome == Handling::Stopped {
                 break 'object outcome;
@@ -1338,9 +1360,16 @@ pub(super) fn extract(
             }
         };
         sink.record_native_handling(Stage::PdfPhysicalObject, outcome);
+        verified = verified_stream
+            && sink.recorded_limit().is_none()
+            && hooks.as_ref().is_none_or(Hooks::continued);
         if outcome == Handling::Stopped {
+            if verified {
+                sink.record_native_stage(Stage::PdfPrecedence, StageOutcome::Stopped);
+            }
             return Ok(Handling::Stopped);
         }
+        verified &= outcome == Handling::Complete;
         accounted += 1;
     }
     if accounted != pdf.count {
@@ -1372,6 +1401,20 @@ pub(super) fn extract(
         && sink.report_heuristic("Heuristics.PDF.ObfuscatedNameObject")
     {
         return Ok(Handling::Stopped);
+    }
+    // A later sibling may win only after every physical object and applicable
+    // text child returned. Unlike a stop, this requires an exact classic xref.
+    if verified
+        && cross_reference_verified
+        && accounted == pdf.count
+        && text_complete
+        && sink.recorded_limit().is_none()
+        && hooks.as_ref().is_none_or(Hooks::end_excluded)
+    {
+        if hooks.is_some() {
+            sink.record_native_stage(Stage::PdfHookEnd, StageOutcome::Unrecognized);
+        }
+        sink.record_native_stage(Stage::PdfPrecedence, StageOutcome::Returned);
     }
     Ok(Handling::Complete)
 }
@@ -1419,20 +1462,30 @@ fn visit_stream(
     hooks: Option<&Hooks<'_>>,
     sink: &mut dyn ChildSink,
 ) -> io::Result<Handling> {
+    Ok(visit_stream_stages(data, content, hooks, sink)?.0)
+}
+
+fn visit_stream_stages(
+    data: &[u8],
+    content: bool,
+    hooks: Option<&Hooks<'_>>,
+    sink: &mut dyn ChildSink,
+) -> io::Result<(Handling, Option<Handling>)> {
     if sink.child_limit().is_some() {
-        return Ok(record_unretained_stream(data.len() as u64, sink));
+        return Ok((record_unretained_stream(data.len() as u64, sink), None));
     }
     let dump = visit_dump(data, hooks, sink)?;
     if dump == Handling::Stopped || !content {
-        return Ok(dump);
+        return Ok((dump, None));
     }
     let text = scan_page_text(data, sink)?;
-    Ok(match (dump, text) {
+    let outcome = match (dump, text) {
         (_, Handling::Stopped) => Handling::Stopped,
         (Handling::Incomplete, _) => Handling::Incomplete,
         (_, Handling::Unrecognized) => dump,
         _ => text,
-    })
+    };
+    Ok((outcome, Some(text)))
 }
 
 fn visit_dump(

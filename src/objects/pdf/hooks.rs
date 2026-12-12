@@ -30,6 +30,7 @@ pub(super) struct Hooks<'a> {
     start: usize,
     objects: Option<Vec<PdfHookObject>>,
     physical_end: usize,
+    continued: std::cell::Cell<bool>,
     flags: Option<u32>,
     known_nonzero: bool,
     ordinary: Option<ordinary::Layout>,
@@ -43,6 +44,7 @@ impl<'a> Hooks<'a> {
             start,
             objects: Some(Vec::new()),
             physical_end: 0,
+            continued: std::cell::Cell::new(true),
             flags,
             known_nonzero: flags.is_some_and(|v| v != 0),
             ordinary: None,
@@ -110,6 +112,9 @@ impl<'a> Hooks<'a> {
                 size: self.parent.len() - self.start,
             },
         )?;
+        if !matches!(result, HookControl::Continue) {
+            self.continued.set(false);
+        }
         let stage = match phase {
             PdfPhase::Pre => Stage::PdfHookPre,
             PdfPhase::Parsed => Stage::PdfHookParsed,
@@ -124,6 +129,17 @@ impl<'a> Hooks<'a> {
             },
         );
         Ok(result)
+    }
+
+    // The supported PDF bytecode API is read-only. Missing metadata fails on
+    // access. A break or hook finding never proves a physical child stop.
+    pub fn continued(&self) -> bool {
+        self.continued.get() && self.objects.is_some()
+    }
+
+    // cli_pdf runs END after successful extraction only for a nonzero flag word.
+    pub fn end_excluded(&self) -> bool {
+        self.continued() && self.flags == Some(0) && !self.known_nonzero
     }
 
     pub fn parent_phase(
@@ -606,6 +622,13 @@ pub(super) fn passive_token(token: &[u8]) -> bool {
             | b"/EF"
             | b"/F"
             | b"/Resources"
+            // These font names have no entry in stock's pdfname_actions.
+            | b"/Font"
+            | b"/F1"
+            | b"/Subtype"
+            | b"/Type1"
+            | b"/BaseFont"
+            | b"/Helvetica"
     ) || token.len() <= 20
         && token.first().is_some_and(u8::is_ascii_digit)
         && token.iter().all(u8::is_ascii_digit)
@@ -667,7 +690,9 @@ mod tests {
         let mut hooks = Hooks::new(header, 0);
         assert_eq!(hooks.flags, Some(0));
         assert!(!hooks.known_nonzero);
+        assert!(hooks.end_excluded());
         hooks.unknown_flags();
+        assert!(!hooks.end_excluded());
         hooks.filter_dictionary(body, &dict);
         assert!(hooks.known_nonzero);
         assert_eq!(hooks.flags, None);
@@ -675,5 +700,6 @@ mod tests {
         let mut hooks = Hooks::new(header, 0);
         hooks.filter_dictionary(body, &dict);
         assert_eq!(hooks.flags, Some(1 << 14));
+        assert!(!hooks.end_excluded());
     }
 }

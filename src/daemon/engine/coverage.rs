@@ -517,6 +517,11 @@ pub(super) fn permits_tar_sibling(
     {
         return false;
     }
+    corpus_profile(identity)
+}
+
+/// Only the two authenticated archive-only snapshots and their tested daemon options.
+pub(super) fn corpus_profile(identity: Option<&QualificationIdentity>) -> bool {
     let Some(identity) = identity else {
         return false;
     };
@@ -525,7 +530,9 @@ pub(super) fn permits_tar_sibling(
         stream_max_length: 25 << 20,
         ..Config::default()
     };
-    if identity.requested != RequestedProfile::capture(&config, PuaPolicy::Disabled) {
+    if identity.inputs != Inputs::Archives
+        || identity.requested != RequestedProfile::capture(&config, PuaPolicy::Disabled)
+    {
         return false;
     }
     let [daily, second, third] = identity.archive_provenance.as_slice() else {
@@ -541,6 +548,45 @@ pub(super) fn permits_tar_sibling(
         "daily.cvd version=28187 flevel=90 sha256=423f7774182bfbc82b50c7796c68a93f8b1817ef7ebbc88d7def444bc2c8f35b"
             | "daily.cld version=28197 flevel=90 sha256=616426628a8d10596e32fd3a392a1b70b8e5923fd3848636f221269664bb1084"
     )
+}
+
+// Stock handler_writefile uses a 1,024-byte buffer. Reserve two cli_genfname
+// components (including fallback names), 100 storage folders, /<md5>_<u32> and NUL.
+// KeepTemporaryFiles is off, so nested maps reuse the scan directory.
+const DOCUMENT_ROOT_LIMIT: usize = 1024 - 2 * 60 - 100 * 7 - (1 + 32 + 1 + 10) - 1;
+
+/// Both pinned generations produced the same effective modules and matcher options.
+pub(super) fn document_profile(identity: Option<&QualificationIdentity>, scratch: &Path) -> bool {
+    let Some(identity) = identity else {
+        return false;
+    };
+    let effective = EffectiveProfile {
+        objects: Options {
+            map_normalized_script: true,
+            ..Options::default()
+        },
+        dconf_imports: true,
+        load_certificates: true,
+        certificates_loaded: true,
+        phishing_loaded: true,
+        file_magic_loaded: true,
+        section_hashes_loaded: true,
+        import_hashes_loaded: false,
+        allowlist_active: true,
+        scan_limit: 100 << 20,
+        early_raw: false,
+        needs_hashes: true,
+        has_hash_rules: true,
+    };
+    corpus_profile(Some(identity))
+        && identity.effective == effective
+        && identity.build.functionality_level == 213
+        && identity.build.candidate_os == "linux"
+        && identity.build.candidate_arch == "aarch64"
+        && scratch.as_os_str().len() <= DOCUMENT_ROOT_LIMIT
+        && identity.scratch.configured_root.as_os_str().len() <= DOCUMENT_ROOT_LIMIT
+        && identity.scratch.resolved_root.as_os_str().len() <= DOCUMENT_ROOT_LIMIT
+        && identity.scratch.matches_current(scratch)
 }
 
 pub(super) fn permits_clean(

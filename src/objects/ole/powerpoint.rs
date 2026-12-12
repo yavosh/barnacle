@@ -1,7 +1,7 @@
 //! Scan external-object records from the top level of a PowerPoint Document stream.
-use super::{ChildSink, Document, Handling, Input, Inventory, Stage, StageOutcome, Stream};
+use super::{ChildSink, Document, Handling, Input, Inventory, Prefix, Stage, StageOutcome, Stream};
 use crate::objects::Snapshot;
-use flate2::read::ZlibDecoder;
+use flate2::{Decompress, FlushDecompress, Status, read::ZlibDecoder};
 use std::{
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
@@ -16,10 +16,55 @@ fn filename(offset: u64) -> String {
     format!("ppt{offset:08x}.doc")
 }
 
+// The compatibility decoder can return partial output. Require a verified zlib trailer
+// and exact input and output lengths before qualifying a stopping attachment.
+fn complete(
+    stream: &mut (impl Read + Seek),
+    offset: u64,
+    mut remaining: u64,
+    size: u64,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
+    stream.seek(SeekFrom::Start(offset - 4))?;
+    let mut declared = [0; 4];
+    stream.read_exact(&mut declared)?;
+    if u64::from(u32::from_le_bytes(declared)) != size {
+        return Ok(false);
+    }
+    let mut decoder = Decompress::new(true);
+    let mut input = [0; 8192];
+    let mut output = [0; 8192];
+    let mut bytes = &[][..];
+    loop {
+        sink.check()?;
+        if bytes.is_empty() && remaining > 0 {
+            let count = remaining.min(input.len() as u64) as usize;
+            stream.read_exact(&mut input[..count])?;
+            bytes = &input[..count];
+            remaining -= count as u64;
+        }
+        let start = decoder.total_in();
+        let written = decoder.total_out();
+        let Ok(status) = decoder.decompress(bytes, &mut output, FlushDecompress::None) else {
+            return Ok(false);
+        };
+        bytes = &bytes[(decoder.total_in() - start) as usize..];
+        if status == Status::StreamEnd {
+            return Ok(bytes.is_empty() && remaining == 0 && decoder.total_out() == size);
+        }
+        if decoder.total_out() > size
+            || (decoder.total_in() == start && decoder.total_out() == written)
+        {
+            return Ok(false);
+        }
+    }
+}
+
 fn scan_at(
     stream: &mut (impl Read + Seek),
     offset: u64,
     name: &str,
+    prefix: Prefix,
     sink: &mut dyn ChildSink,
 ) -> io::Result<Option<Handling>> {
     // Offset points past the record header and its four-byte uncompressed-size field.
@@ -27,7 +72,8 @@ fn scan_at(
     let mut length = [0; 4];
     stream.read_exact(&mut length)?;
     stream.seek(SeekFrom::Start(offset))?;
-    let mut z = ZlibDecoder::new(stream.take(u64::from(u32::from_le_bytes(length)) - 4));
+    let compressed = u64::from(u32::from_le_bytes(length)) - 4;
+    let mut z = ZlibDecoder::new(stream.take(compressed));
     let mut file = sink
         .child_limit()
         .is_none()
@@ -69,9 +115,18 @@ fn scan_at(
         return Ok(Some(Handling::Complete));
     };
     file.with_bytes(|b| {
-        Ok(sink
-            .child_bytes(b, Some(name.as_bytes()))?
-            .then_some(Handling::Stopped))
+        let before = sink.files_scanned();
+        if !sink.child_bytes(b, Some(name.as_bytes()))? {
+            return Ok(None);
+        }
+        if prefix == Prefix::PowerPoint
+            && sink.files_scanned() > before
+            && b.len() as u64 == size
+            && complete(stream, offset, compressed, size, sink)?
+        {
+            prefix.record(sink);
+        }
+        Ok(Some(Handling::Stopped))
     })
 }
 
@@ -79,9 +134,10 @@ pub(super) fn scan(
     doc: &mut Document,
     dir: &Inventory,
     entry: &Stream,
+    prefix: Prefix,
     sink: &mut dyn ChildSink,
 ) -> io::Result<Option<Handling>> {
-    let result = scan_document(doc, dir, entry, sink)?;
+    let result = scan_document(doc, dir, entry, prefix, sink)?;
     match result {
         Some(handling) => sink.record_native_handling(Stage::OlePowerPoint, handling),
         None => sink.record_native_stage(Stage::OlePowerPoint, StageOutcome::Unrecognized),
@@ -93,6 +149,7 @@ fn scan_document(
     doc: &mut Document,
     dir: &Inventory,
     entry: &Stream,
+    prefix: Prefix,
     sink: &mut dyn ChildSink,
 ) -> io::Result<Option<Handling>> {
     let mut stream = Input::open(doc, dir, entry)?;
@@ -126,7 +183,14 @@ fn scan_document(
     }
     match offsets.as_slice() {
         [] => return Ok(None),
-        &[offset] => return scan_at(&mut stream, offset, &filename(offset), sink),
+        &[offset] => {
+            let prefix = if position == size && size == entry.size {
+                prefix
+            } else {
+                Prefix::Unknown
+            };
+            return scan_at(&mut stream, offset, &filename(offset), prefix, sink);
+        }
         _ => {}
     }
     // Match readdir order without keeping expanded objects. Leave all payloads in the CFB.
@@ -146,7 +210,7 @@ fn scan_document(
             .and_then(|s| s.strip_suffix(".doc"))
             .and_then(|hex| u64::from_str_radix(hex, 16).ok())
             .ok_or_else(|| io::Error::other("invalid PowerPoint record offset"))?;
-        if let Some(result) = scan_at(&mut stream, offset, name, sink)? {
+        if let Some(result) = scan_at(&mut stream, offset, name, Prefix::Unknown, sink)? {
             return Ok(Some(result));
         }
     }

@@ -12,7 +12,7 @@ use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
 use flate2::{Compression, write::ZlibEncoder};
 use ole_package::{compound, package_document, package_document_with_size};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 
 const PACKAGE_NOTE: &[u8; 46] = b"Ordinary second note inside compound storage.\n";
@@ -29,7 +29,7 @@ fn long_package_note() -> Vec<u8> {
     PACKAGE_NOTE.repeat((2 * PACKAGE_BLOCK).div_ceil(PACKAGE_NOTE.len()) + 1)
 }
 
-fn powerpoint_document() -> io::Result<Vec<u8>> {
+fn powerpoint_stream() -> io::Result<Vec<u8>> {
     // Use the single compressed text attachment from stock_powerpoint_container.
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(PPT_NOTE)?;
@@ -39,7 +39,11 @@ fn powerpoint_document() -> io::Result<Vec<u8>> {
     stream.extend((4 + compressed.len() as u32).to_le_bytes());
     stream.extend((PPT_NOTE.len() as u32).to_le_bytes());
     stream.extend(compressed);
-    compound(&[("/PowerPoint Document", &stream)])
+    Ok(stream)
+}
+
+fn powerpoint_document() -> io::Result<Vec<u8>> {
+    compound(&[("/PowerPoint Document", &powerpoint_stream()?)])
 }
 
 fn scan_document(
@@ -102,6 +106,16 @@ fn assert_receipts(
     assert_eq!(aggregate, expected, "{label}: {stage:?}");
 }
 
+fn assert_precedence(result: &TraversalResult, stopped: bool, label: &str) {
+    assert_receipts(
+        result,
+        Stage::OlePrecedence,
+        ReceiptStage::OlePrecedence,
+        stopped.then_some((StageOutcome::Stopped, 1)).as_slice(),
+        label,
+    );
+}
+
 #[test]
 fn ole_payloads_reach_distinct_extraction_stages() -> io::Result<()> {
     for (document, note, stage, receipt_stage) in [
@@ -127,12 +141,227 @@ fn ole_payloads_reach_distinct_extraction_stages() -> io::Result<()> {
             Verdict::Miss
         })?;
         assert_eq!(result.verdict, Verdict::Found("attachment".into()));
+        assert_precedence(&result, true, "attachment");
         assert_receipts(
             &result,
             stage,
             receipt_stage,
             &[(StageOutcome::Stopped, 1)],
             "attachment finding",
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_powerpoint_requires_one_complete_record() -> io::Result<()> {
+    let stream = powerpoint_stream()?;
+    let mut wrong_size = stream.clone();
+    wrong_size[8..12].copy_from_slice(&0u32.to_le_bytes());
+    let mut partial = stream.clone();
+    partial.pop();
+    let length = u32::try_from(partial.len() - 8).unwrap();
+    partial[4..8].copy_from_slice(&length.to_le_bytes());
+    for (label, bytes) in [
+        ("two records", stream.repeat(2)),
+        ("wrong size", wrong_size),
+        ("partial trailer", partial),
+    ] {
+        let document = compound(&[("/PowerPoint Document", &bytes)])?;
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == PPT_NOTE {
+                return Verdict::Found("attachment".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(
+            result.verdict,
+            Verdict::Found("attachment".into()),
+            "{label}"
+        );
+        assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_package_prefix_requires_complete_earlier_walks_and_unique_storage_order() -> io::Result<()> {
+    let mut native = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?
+        .open_stream("/\x01Ole10Native")?
+        .read_to_end(&mut native)?;
+    for (label, sibling, winner, proven) in [
+        ("single chain", false, PACKAGE_NOTE, true),
+        ("sibling folders", true, PACKAGE_NOTE, false),
+        ("scratch winner", false, STREAM_NOTE, false),
+    ] {
+        let mut document =
+            cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))?;
+        document.create_storage_all("/ObjectPool/item")?;
+        document
+            .create_stream("/ObjectPool/item/\x01Ole10Native")?
+            .write_all(&native)?;
+        document.create_stream("/Notes")?.write_all(STREAM_NOTE)?;
+        if sibling {
+            document.create_storage("/Other")?;
+        }
+        let document = document.into_inner().into_inner();
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == winner {
+                return Verdict::Found("note".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("note".into()), "{label}");
+        if winner == PACKAGE_NOTE {
+            assert_receipts(
+                &result,
+                Stage::OleStream,
+                ReceiptStage::OleStream,
+                &[(StageOutcome::Returned, 3)],
+                label,
+            );
+        }
+        assert_precedence(&result, proven, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_root_package_precedes_the_office_pass() -> io::Result<()> {
+    let mut document = cfb::CompoundFile::open(Cursor::new(package_document(PACKAGE_NOTE)?))?;
+    document
+        .create_stream("/_VBA_PROJECT")?
+        .write_all(UNRELATED)?;
+    let document = document.into_inner().into_inner();
+    let result = scan_document(&document, &Options::default(), |object| {
+        if object.bytes == PACKAGE_NOTE {
+            return Verdict::Found("package".into());
+        }
+        Verdict::Miss
+    })?;
+    assert_eq!(result.verdict, Verdict::Found("package".into()));
+    assert_receipts(
+        &result,
+        Stage::OleOfficeKind,
+        ReceiptStage::OleOfficeKind,
+        &[],
+        "root",
+    );
+    assert_precedence(&result, true, "root");
+    Ok(())
+}
+
+fn large_stream_documents() -> io::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let notes = STREAM_NOTE.repeat(12_000);
+    let make = |version| -> io::Result<Vec<u8>> {
+        let mut document =
+            cfb::CompoundFile::create_with_version(version, Cursor::new(Vec::new()))?;
+        document.create_stream("/Notes")?.write_all(&notes)?;
+        Ok(document.into_inner().into_inner())
+    };
+    Ok((make(cfb::Version::V3)?, make(cfb::Version::V4)?, notes))
+}
+
+#[test]
+fn ole_large_stream_qualifies_only_version_three() -> io::Result<()> {
+    let (v3, v4, notes) = large_stream_documents()?;
+    for (label, document, proven) in [("v3", v3, true), ("v4", v4, false)] {
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == notes {
+                return Verdict::Found("note".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("note".into()), "{label}");
+        assert_receipts(
+            &result,
+            Stage::OleStream,
+            ReceiptStage::OleStream,
+            &[(StageOutcome::Stopped, 1)],
+            label,
+        );
+        assert_precedence(&result, proven, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_unresolved_encryption_withholds_stream_evidence() -> io::Result<()> {
+    // The mini stream starts at the fixed encryption probe in this v3 document.
+    let mut note = STREAM_NOTE.to_vec();
+    note[20..24].copy_from_slice(&0x660eu32.to_le_bytes());
+    let document = compound(&[("/Notes", &note)])?;
+    assert_eq!(document.get(2048..2048 + note.len()), Some(note.as_slice()));
+    for finding in [false, true] {
+        let result = scan_document(&document, &Options::default(), |object| {
+            if finding && object.bytes == note {
+                return Verdict::Found("note".into());
+            }
+            Verdict::Miss
+        })?;
+        let expected = if finding {
+            Verdict::Found("note".into())
+        } else {
+            Verdict::Miss
+        };
+        assert_eq!(result.verdict, expected);
+        assert_precedence(&result, false, "possible encryption");
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_return_requires_complete_plain_root_streams() -> io::Result<()> {
+    let mut nested =
+        cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))?;
+    nested.create_storage("/Office")?;
+    nested
+        .create_stream("/Office/Notes")?
+        .write_all(STREAM_NOTE)?;
+    let (_, v4, _) = large_stream_documents()?;
+    for (label, document, count) in [
+        ("one stream", compound(&[("/Notes", STREAM_NOTE)])?, 1),
+        (
+            "two streams",
+            compound(&[("/Notes", STREAM_NOTE), ("/Agenda", UNRELATED)])?,
+            2,
+        ),
+        (
+            "tiny sibling",
+            compound(&[("/Notes", STREAM_NOTE), ("/Small", b"Note")])?,
+            0,
+        ),
+        ("storage", nested.into_inner().into_inner(), 0),
+        ("version 4", v4, 0),
+        ("Package", package_document(PACKAGE_NOTE)?, 0),
+        ("PowerPoint", powerpoint_document()?, 0),
+        ("Book", compound(&[("/Book", &[0; 8])])?, 0),
+        (
+            "MSO",
+            compound(&[("/Notes", &powerpoint_stream()?[8..])])?,
+            0,
+        ),
+    ] {
+        let result = scan_document(&document, &Options::default(), |_| Verdict::Miss)?;
+        assert_eq!(result.verdict, Verdict::Miss, "{label}");
+        if count > 0 {
+            assert_receipts(
+                &result,
+                Stage::OleStream,
+                ReceiptStage::OleStream,
+                &[(StageOutcome::Returned, count)],
+                label,
+            );
+        }
+        assert_receipts(
+            &result,
+            Stage::OlePrecedence,
+            ReceiptStage::OlePrecedence,
+            (count > 0)
+                .then_some((StageOutcome::Returned, 1))
+                .as_slice(),
+            label,
         );
     }
     Ok(())
@@ -263,6 +492,17 @@ fn ole_raw_stream_receipts_distinguish_admission_and_inventory_limits() -> io::R
         assert_eq!(result.verdict, verdict, "{label}");
         assert_eq!(result.limit_reached, limit.is_some(), "{label}");
         assert_eq!(children, child_count, "{label}");
+        if streams == [(Returned, 1)] {
+            assert_receipts(
+                &result,
+                Stage::OlePrecedence,
+                ReceiptStage::OlePrecedence,
+                &[(Returned, 1)],
+                label,
+            );
+        } else {
+            assert_precedence(&result, finding, label);
+        }
         assert_receipts(
             &result,
             Stage::OleInventory,
@@ -289,6 +529,7 @@ fn ole_office_receipts_distinguish_selection_and_workbook_survey() -> io::Result
 
     let note = compound(&[("/Notes", STREAM_NOTE)])?;
     let unicode_note = compound(&[("/Résumé", STREAM_NOTE)])?;
+    let msi = compound(&[("/\u{4840}\u{3871}", STREAM_NOTE)])?;
     let package = package_document(PACKAGE_NOTE)?;
     let named_note = compound(&[("/Book", b"Note!")])?;
     let limited = compound(&[("/Notes", STREAM_NOTE), ("/Agenda", UNRELATED)])?;
@@ -317,11 +558,12 @@ fn ole_office_receipts_distinguish_selection_and_workbook_survey() -> io::Result
             "non-ASCII stream name",
             &unicode_note,
             &defaults,
-            Some(Incomplete),
+            Some(Unrecognized),
             None,
         ),
-        ("macro-free PPT", PPT, &defaults, Some(Incomplete), None),
-        ("plain Package", &package, &defaults, Some(Incomplete), None),
+        ("MSI name", &msi, &defaults, Some(Unrecognized), None),
+        ("macro-free PPT", PPT, &defaults, Some(Returned), None),
+        ("plain Package", &package, &defaults, Some(Returned), None),
         (
             "arithmetic XLS",
             XLS,
@@ -442,6 +684,7 @@ fn ole_package_receipts_distinguish_admission_and_short_payloads() -> io::Result
         };
         assert_eq!(result.verdict, verdict, "{label}");
         assert_eq!(result.limit_reached, outcome == Incomplete, "{label}");
+        assert_precedence(&result, outcome == Stopped, label);
         assert_eq!(
             (payloads, children),
             (payload_count, child_count),
@@ -514,6 +757,7 @@ fn ole_package_short_copy_retains_only_full_blocks() -> io::Result<()> {
         });
         assert_eq!(result.verdict, verdict, "{label}");
         assert!(result.handler_omission, "{label}");
+        assert_precedence(&result, false, label);
         assert!(!result.limit_reached, "{label}");
         assert_receipts(
             &result,
@@ -540,6 +784,29 @@ fn expected_reply(name: Option<&str>) -> String {
         Some(SCAN_SIZE) => format!("stream: {SCAN_SIZE} FOUND\0"),
         Some(name) => format!("stream: CoverageGate.OlePayload.{name}.UNOFFICIAL FOUND\0"),
     }
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn verified_archive_ole_large_stream_versions_match_stock() -> io::Result<()> {
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let (v3, v4, notes) = large_stream_documents()?;
+    let rules = rule(&notes, STREAM)? + &rule(&v3, "V3Envelope")? + &rule(&v4, "V4Envelope")?;
+    for (generation, db, version) in verified_generations(root.path())? {
+        fs::write(db.join("ole-versions.hdb"), &rules)?;
+        let replies = paired_scan(root.path(), &db, version, generation, "", &[&v3, &v4])?;
+        assert_eq!(
+            replies,
+            [
+                (expected_reply(Some(STREAM)), INCOMPLETE.to_owned()),
+                (expected_reply(Some("V4Envelope")), INCOMPLETE.to_owned()),
+            ],
+            "{generation}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

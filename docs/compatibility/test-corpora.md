@@ -78,8 +78,11 @@ The updated Stage 1 revision `62257e1` reproduced the complete baseline report f
 | --- | ---: | ---: |
 | Stage 1, `0d8eaea` | 29/44 | 29/44 |
 | Debian corpus parity | 44/44 | 44/44 |
+| Document hold, `be744bb`, each feed | 40/44 | 40/44 |
+| Ordered document checks, daily 28187 CVD | 44/44 | 44/44 |
+| Ordered document checks, daily 28197 CLD | 44/44 | 44/44 |
 
-Both scanners returned `Clamav.Test.File-6` for every file. [Per-file results](clamav-testfiles-parity.json)
+With ordered document checks, both scanners returned `Clamav.Test.File-6` for every file. [Per-file results](clamav-testfiles-parity.json)
 
 | Changed fixtures | Stock behavior reproduced |
 | --- | --- |
@@ -90,9 +93,17 @@ Both scanners returned `Clamav.Test.File-6` for every file. [Per-file results](c
 | Nested gzip and TAR | Record the recursion denial in the first branch and publish the immediate finding in the later sibling. |
 
 The PE comparison checks each rebuilt child against its stock size and SHA-256.
-The new gate withholds four findings on each feed.
-The [internal checks](../../src/daemon/engine/tests/document_precedence.rs) still require the stock name for all four.
-`clam.pdf` reaches the PDF handler. `clam.ole.doc`, `clam.ppt`, and `clam_ISmsi_int.exe` reach OLE2.
+Revision `be744bb` withheld four findings per feed. It published 40 of 44.
+The [ordered checks](../../src/daemon/engine/tests/document_precedence.rs) require the stock name internally and publicly for all four.
+
+| Input | Evidence through the finding |
+| --- | --- |
+| `clam.pdf` | Physical object discovery, three earlier streams, page text, hooks, and the stopping stream |
+| `clam.ole.doc` | Complete earlier raw walks followed by a nested Package |
+| `clam.ppt` | A verified PowerPoint record followed by a Package in its extracted compound document |
+| `clam_ISmsi_int.exe` | An embedded installer, ordinary compound streams, and a cabinet child |
+
+The production gate uses traversal evidence. Only tests refer to the corpus names and file digests.
 The paired daemon test checks the Debian fixtures with both pinned daily generations. [PE child comparisons](../../tests/object_debian_packers.rs) · [Paired daemon tests](../../tests/coverage_gate_debian_corpus.rs)
 
 This result covers the pinned corpus and scan profile. Stock clamd remains authoritative for deployment.

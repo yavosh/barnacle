@@ -44,11 +44,7 @@ fn debian_corpus_preserves_qualified_replies() -> io::Result<()> {
         let mut differences = Vec::new();
         for ((name, entry), (stock, actual)) in scans.iter().zip(replies) {
             assert_eq!(entry["stock"]["reply"], stock, "{generation} stock {name}");
-            let expected = match name.as_str() {
-                "clam.ole.doc" | "clam.pdf" | "clam.ppt" | "clam_ISmsi_int.exe" => INCOMPLETE,
-                _ => stock.as_str(),
-            };
-            if expected != actual {
+            if stock != actual {
                 differences.push((name, actual));
             }
         }
