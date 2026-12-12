@@ -100,11 +100,11 @@ These checks establish scan order for the physical bytes. They do not establish 
 A successful return also requires the encrypted document's end hook.
 An unsupported hook query fails the scan. Locked documents remain unqualified.
 
-The [encrypted directory check](../src/objects/pdf/hooks/ordinary/encrypted.rs) covers one qpdf object stream with AES and Flate.
+The [encrypted directory check](../src/objects/pdf/hooks/ordinary/encrypted.rs) covers one AES object stream from qpdf.
 It verifies the physical catalog and security dictionary, every stream boundary, and each cross-reference row.
 The decoded directory must agree with the carrier ID and every packed index.
 The proof reads at most 64 KiB of directory output within the remaining scan budget.
-Stock visits the decoded carrier, attachments, page operators and predictor rows in physical order.
+With Flate, stock visits the decoded carrier, attachments, page operators and predictor rows in physical order.
 A spaced carrier has no separate packed member or page text visit.
 
 For a compact carrier, [stock parses the packed members](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3498-L3555) before the carrier's post-dump hook.
@@ -118,7 +118,14 @@ A later finding requires that text visit to return.
 A full return also requires the packed member pass and the end hook.
 The [local checks](../tests/object_pdf_security.rs) cover stops at each visit, full returns, incorrect rows and scan limits.
 The [paired comparisons](../src/daemon/engine/tests/document_precedence.rs) check which rule wins as earlier matches are removed.
-Stored encrypted carriers, multiple encrypted carriers and deferred member dumps remain unqualified.
+
+For stored streams, the gate requires a spaced carrier and unfiltered cross-reference rows with widths `[1 2 1]`.
+Barnacle decrypts the carrier to validate the directory. The matcher sees the original stream bytes.
+The [stock length calculation](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1530-L1573) can select a shorter range than the declared length.
+The [revision 6 control](../tests/fixtures/pdf/open/README.md) has a 48-byte page stream.
+Competing hashes confirmed that stock checks 47 bytes. The last visit includes the 44 cross-reference bytes and a line feed.
+This evidence covers physical scan order only. It cannot establish complete plaintext coverage.
+Compact stored carriers, multiple encrypted carriers and deferred member dumps remain unqualified.
 
 The [packed PDF verifier](../src/objects/pdf/hooks/ordinary.rs) checks the first carrier, every physical stream and the complete cross-reference stream.
 The [unfiltered cross-reference layout](../src/objects/pdf/hooks/ordinary/raw.rs) requires direct lengths and seven-byte rows with widths `[1 4 2]`.
@@ -235,6 +242,7 @@ Run the paired tests with both verified feeds and the pinned daemon.
 cargo test --release --locked --bin barnacle signed_classic_pdf_physical_order -- --ignored --nocapture
 cargo test --release --locked --bin barnacle signed_document_siblings -- --ignored --nocapture
 cargo test --release --locked --bin barnacle signed_packed_aes_winners -- --ignored --nocapture
+cargo test --release --locked --bin barnacle signed_stored_packed_aes_winners -- --ignored --nocapture
 cargo test --release --locked --bin barnacle signed_compact_aes_receipt_policy -- --ignored --nocapture
 ```
 

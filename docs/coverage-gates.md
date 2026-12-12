@@ -321,6 +321,10 @@ It reaches 8,309 bytes at 54 sheets. Denied report admission leaves a later pict
 The header checks include generic ZIP rules alone and with competing whole-file hashes.
 The remaining 18 cases check XML attachments and both orders of ZIP siblings.
 
+Eight additional [stored PDF comparisons](../src/daemon/engine/tests/document_precedence.rs) checked the uncompressed revision 6 fixture.
+Stock and Barnacle selected the raw carrier, attachment, page and cross-reference stream as earlier rules were removed.
+The signed policy accepted all eight observed sequences. Public replies with local rules stayed incomplete.
+
 The [workbook report comparisons](../src/daemon/engine/tests/document_precedence/workbook.rs) cover 1, 26, 27, 32, 53, 54 and 64 worksheets.
 On each feed, a report hash won before the picture and document hashes.
 A generic body rule won before the report hash. A text-only rule left the picture first without a report hash.
@@ -351,9 +355,10 @@ A PDF generation mismatch blocked each of the eight later Word findings on both 
 A separate document contained two matching notes. Barnacle withheld that finding on both feeds.
 Enabling the cache disabled replay and kept all 53 Office controls per feed incomplete.
 
-The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 60 documents before and after the standard EICAR control.
-It covers 29 PDFs, 23 compound documents and eight Office ZIP packages on each feed.
-Stock selected EICAR in all 240 cases. Barnacle published 236 matching findings and withheld four.
+The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 61 documents before and after the standard EICAR control.
+It covers 30 PDFs, 23 compound documents and eight Office ZIP packages on each feed.
+Stock selected EICAR in all 244 cases. Barnacle published 240 matching findings and withheld four.
+The stored revision 6 PDF allowed publication in both orders on both feeds.
 The zero-offset control now permits the later finding on both feeds.
 The five compact encrypted PDFs added 20 cases across both orders and feeds. All 20 published the stock finding.
 The original 48 cases now all publish the stock finding.

@@ -204,6 +204,126 @@ fn stored_aes_precedence_requires_the_complete_physical_prefix() -> io::Result<(
     Ok(())
 }
 
+const STORED_PACKED: &[u8] = include_bytes!("fixtures/pdf/open/r6-stored-packed.pdf");
+
+fn stored_maps(file: &[u8]) -> [&[u8]; 4] {
+    [
+        physical_stream(file, b"\n2 0 obj\n"),
+        physical_stream(file, b"\n7 0 obj\n"),
+        // Stock's header-relative EOL probe trims one byte from the page.
+        &physical_stream(file, b"\n8 0 obj\n")[..47],
+        physical_stream(file, b"\n10 0 obj\n"),
+    ]
+}
+
+#[test]
+fn stored_packed_aes_stops_follow_the_physical_maps() -> io::Result<()> {
+    use barnacle::objects::Verdict;
+    let maps = stored_maps(STORED_PACKED);
+    assert_eq!(maps.map(<[u8]>::len), [272, 64, 47, 45]);
+    // Stock scans the 44 xref bytes and the LF before endstream.
+    assert!(maps[3].ends_with(b"\n"));
+    for hooks in [true, false] {
+        for stop in 0..=maps.len() {
+            let target = maps.get(stop).copied().unwrap_or(NOTE);
+            let prefix = &maps[..(stop + 1).min(maps.len())];
+            let bytes = prefix.iter().map(|map| map.len() as u64).sum();
+            let (result, visits) = aes_scan(STORED_PACKED, target, prefix.len() + 1, bytes, hooks)?;
+            assert_eq!(visits, prefix);
+            assert!(!result.handler_omission && !result.limit_reached);
+            assert!(result.stage_evidence.receipts_accounted());
+            assert_eq!(result.finished, stop == maps.len());
+            assert_eq!(
+                result.verdict,
+                if result.finished {
+                    Verdict::Miss
+                } else {
+                    Verdict::Found("AES.Control".into())
+                }
+            );
+            assert_packed_order(&result, stop, hooks, false);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_packed_aes_limits_withhold_precedence() -> io::Result<()> {
+    use barnacle::objects::{Limit, Stage, Verdict};
+    let maps = stored_maps(STORED_PACKED);
+    let [carrier, receipt, page, xref] = maps;
+    // When a map is one byte over budget, a smaller, later map can still fit.
+    let retained = [
+        &[receipt, page, xref][..],
+        &[carrier, page],
+        &[carrier, receipt, xref],
+        &[carrier, receipt, page],
+    ];
+    let mut through = 0;
+    for (index, &target) in maps.iter().enumerate() {
+        through += target.len() as u64;
+        for (files, bytes, limit, visited) in [
+            (index + 1, 65536, Limit::MaxFiles, &maps[..index]),
+            (5, through - 1, Limit::MaxScanSize, retained[index]),
+        ] {
+            let (result, visits) = aes_scan(STORED_PACKED, target, files, bytes, true)?;
+            assert_eq!(visits, visited, "map {index} {limit:?}");
+            assert!(result.limit_reached);
+            assert_eq!(result.verdict, Verdict::Found(limit.signature()));
+            assert!(
+                result
+                    .stage_evidence
+                    .entries()
+                    .all(|e| e.stage != Stage::PdfPrecedence)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_packed_aes_requires_a_matching_directory_and_spaced_carrier() -> io::Result<()> {
+    use barnacle::objects::{
+        Stage,
+        StageOutcome::{Incomplete, Returned, Stopped},
+        StageScope, Verdict,
+    };
+    let rows = stored_maps(STORED_PACKED)[3];
+    let start = memchr::memmem::find(STORED_PACKED, rows).unwrap();
+    // /W [1 2 1] stores a two-byte offset or carrier number, followed by the index.
+    let mut wrong_index = STORED_PACKED.to_vec();
+    wrong_index[start + 3 * 4 + 3] += 1;
+    let mut wrong_offset = STORED_PACKED.to_vec();
+    wrong_offset[start + 7 * 4 + 2] += 1;
+    for (label, file) in [
+        ("packed index", wrong_index),
+        ("physical offset", wrong_offset),
+        ("compact", packed_aes::compact(STORED_PACKED)),
+    ] {
+        let maps = stored_maps(&file);
+        for (target, expected, verdict) in [
+            (maps[1], &maps[..2], Verdict::Found("AES.Control".into())),
+            (NOTE, &maps[..], Verdict::Miss),
+        ] {
+            let (result, visits) = aes_scan(&file, target, 5, 65536, true)?;
+            assert_eq!(visits, expected, "{label}");
+            assert_eq!(result.verdict, verdict, "{label}");
+            let scope = StageScope::Object("CL_TYPE_PDF");
+            let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+            assert_eq!(count(Stage::PdfSecurity, Returned), 1, "{label}");
+            assert_eq!(
+                count(Stage::PdfEncryptedDirectory, Incomplete),
+                1,
+                "{label}"
+            );
+            assert_eq!(count(Stage::PdfCrossReference, Incomplete), 1, "{label}");
+            assert_eq!(count(Stage::PdfPrecedence, Stopped), 0, "{label}");
+            assert_eq!(count(Stage::PdfPrecedence, Returned), 0, "{label}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn packed_aes_stops_follow_the_physical_maps() -> io::Result<()> {
     use barnacle::objects::{
@@ -267,7 +387,12 @@ fn packed_aes_stops_follow_the_physical_maps() -> io::Result<()> {
 
 const PAGE_TEXT: &[u8] = b"quarterly report";
 
-fn assert_compact_order(result: &barnacle::objects::TraversalResult, stop: usize, hooks: bool) {
+fn assert_packed_order(
+    result: &barnacle::objects::TraversalResult,
+    stop: usize,
+    hooks: bool,
+    compact: bool,
+) {
     use barnacle::objects::{
         ReceiptStage::*,
         ReceiptStep::{Call, Child},
@@ -299,11 +424,16 @@ fn assert_compact_order(result: &barnacle::objects::TraversalResult, stop: usize
     for _ in 0..2 {
         assert_eq!(steps.next(), Some(Call(PdfPhysicalObject, Unrecognized)));
     }
-    assert_eq!(steps.next(), Some(Call(PdfPackedDirectory, Returned)));
-    let maps = [PdfStream, PdfStream, PdfStream, PdfText, PdfStream];
-    for (index, stage) in maps.into_iter().enumerate() {
-        let page = index == 2;
-        if stage == PdfStream {
+    let directory = if compact { Returned } else { Unrecognized };
+    assert_eq!(steps.next(), Some(Call(PdfPackedDirectory, directory)));
+    let maps: &[_] = if compact {
+        &[PdfStream, PdfStream, PdfStream, PdfText, PdfStream]
+    } else {
+        &[PdfStream; 4]
+    };
+    for (index, &stage) in maps.iter().enumerate() {
+        let page = compact && index == 2;
+        if compact && stage == PdfStream {
             let contents = if page { Returned } else { Unrecognized };
             assert_eq!(steps.next(), Some(Call(PdfPackedContents, contents)));
         }
@@ -328,7 +458,7 @@ fn assert_compact_order(result: &barnacle::objects::TraversalResult, stop: usize
         }
     }
     let outcome = if stop == maps.len() {
-        assert_eq!(steps.next(), Some(Call(PdfPackedMembers, Returned)));
+        assert_eq!(steps.next(), Some(Call(PdfPackedMembers, directory)));
         if hooks {
             assert_eq!(steps.next(), Some(Call(PdfHookEnd, Returned)));
         }
@@ -373,7 +503,7 @@ fn compact_aes_stops_follow_the_page_text_and_physical_order() -> io::Result<()>
                     Verdict::Found("AES.Control".into())
                 }
             );
-            assert_compact_order(&result, stop, hooks);
+            assert_packed_order(&result, stop, hooks, true);
         }
     }
     Ok(())
@@ -520,8 +650,8 @@ fn packed_aes_requires_a_complete_supported_layout() -> io::Result<()> {
             false,
         ),
         (
-            "stored",
-            include_bytes!("fixtures/pdf/open/r6-stored-packed.pdf"),
+            "stored metadata before carrier",
+            include_bytes!("fixtures/pdf/open/r4-stored-packed.pdf"),
             false,
         ),
         (
@@ -681,7 +811,7 @@ fn check_packed(
     )?;
     check(two, note, "", "", "Note")?;
 
-    let stored = include_bytes!("fixtures/pdf/open/r6-stored-packed.pdf");
+    let stored = STORED_PACKED;
     check(stored, note, "", "", "Miss")?;
     let carrier = physical_stream(stored, b"\n2 0 obj\n");
     let receipt = physical_stream(stored, b"\n7 0 obj\n");
@@ -694,6 +824,15 @@ fn check_packed(
         "",
         "",
         "StoredCarrier",
+    )?;
+    let page = physical_stream(stored, b"\n8 0 obj\n");
+    assert_eq!(page.len(), 48);
+    check(
+        stored,
+        &(hash(&page[..47], "StoredPage")? + &hash(page, "DeclaredPage")?),
+        "",
+        "",
+        "StoredPage",
     )?;
     let xref = physical_stream(stored, b"\n10 0 obj\n");
     assert_eq!(xref.len(), 45);

@@ -91,7 +91,7 @@ struct Carrier {
     flate: bool,
 }
 
-fn object_header(header: &[u8]) -> Option<Carrier> {
+fn object_header(header: &[u8], flate: bool) -> Option<Carrier> {
     let (mut header, compact) = if let Some(rest) = header.strip_prefix(b"<< /Type /ObjStm ") {
         (rest, false)
     } else {
@@ -103,23 +103,33 @@ fn object_header(header: &[u8]) -> Option<Carrier> {
         (rest.strip_prefix(b" ").unwrap_or(rest), true)
     };
     let length = number(&mut header, b"/Length ")?;
-    let count = number(&mut header, b" /Filter /FlateDecode /N ")?;
+    if flate {
+        header = header.strip_prefix(b" /Filter /FlateDecode")?;
+    } else if compact {
+        return None;
+    }
+    let count = number(&mut header, b" /N ")?;
     let first = number(&mut header, b" /First ")?;
     (header == b" >>" && count > 0 && count < MAX_ENTRIES && first > 0).then_some(Carrier {
         length,
         count,
         first,
         compact,
-        flate: true,
+        flate,
     })
 }
 
-fn xref_header(mut header: &[u8], security: Option<Id>) -> Option<(usize, usize, usize, usize)> {
+fn xref_header(
+    mut header: &[u8],
+    security: Option<Id>,
+    flate: bool,
+) -> Option<(usize, usize, usize, usize)> {
     let length = number(&mut header, b"<< /Type /XRef /Length ")?;
-    let info = number(
-        &mut header,
-        b" /Filter /FlateDecode /DecodeParms << /Columns 4 /Predictor 12 >> /W [ 1 2 1 ] /Info ",
-    )?;
+    if flate {
+        header = header
+            .strip_prefix(b" /Filter /FlateDecode /DecodeParms << /Columns 4 /Predictor 12 >>")?;
+    }
+    let info = number(&mut header, b" /W [ 1 2 1 ] /Info ")?;
     let root = number(&mut header, b" 0 R /Root ")?;
     let size = number(&mut header, b" 0 R /Size ")?;
     let ids = header.strip_prefix(b" /ID [<")?;
@@ -279,20 +289,22 @@ enum Entry {
     Packed(usize, usize),
 }
 
-fn entries(bytes: &[u8], size: usize) -> Option<Vec<Entry>> {
-    let (rows, remainder) = bytes.as_chunks::<5>();
-    if !remainder.is_empty() || rows.len() != size {
+fn entries(bytes: &[u8], size: usize, flate: bool) -> Option<Vec<Entry>> {
+    let rows = bytes.chunks_exact(if flate { 5 } else { 4 });
+    if !rows.remainder().is_empty() || rows.len() != size {
         return None;
     }
     let mut prior = [0u8; 4];
     let mut entries = Vec::with_capacity(size);
-    for (id, row) in rows.iter().enumerate() {
-        // Predictor 12 uses the PNG Up filter and the declared four columns.
-        if row[0] != 2 {
-            return None;
-        }
-        for (byte, delta) in prior.iter_mut().zip(&row[1..]) {
-            *byte = byte.wrapping_add(*delta);
+    for (id, row) in rows.enumerate() {
+        if flate {
+            // Predictor 12 uses the PNG Up filter and the declared four columns.
+            let delta = row.strip_prefix(&[2])?;
+            for (byte, delta) in prior.iter_mut().zip(delta) {
+                *byte = byte.wrapping_add(*delta);
+            }
+        } else {
+            prior.copy_from_slice(row);
         }
         let field = usize::from(u16::from_be_bytes([prior[1], prior[2]]));
         entries.push(match prior {
@@ -475,7 +487,7 @@ pub(super) fn verify(
     let (length, info, root, size) = require!(if raw {
         raw::xref_header(xref.header)
     } else {
-        xref_header(xref.header, None)
+        xref_header(xref.header, None, true)
     });
     let (range, end) = require!(xref.encoded(data, length, true));
     if xref_id != size - 1 || end != trailer {
@@ -486,7 +498,7 @@ pub(super) fn verify(
     let entries = if raw {
         require!(raw::entries(&bytes, size))
     } else {
-        require!(entries(&bytes, size))
+        require!(entries(&bytes, size, true))
     };
     if entries[xref_id] != Entry::Physical(xref_offset)
         || !matches!(entries[info], Entry::Packed(_, _))
@@ -525,7 +537,7 @@ pub(super) fn verify(
         let carrier = if raw {
             raw::object_header(stream.header)
         } else {
-            object_header(stream.header)
+            object_header(stream.header, true)
         };
         if let Some(carrier) = carrier {
             if object.is_some()
