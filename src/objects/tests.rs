@@ -2419,7 +2419,7 @@ fn receipts_attribute_direct_archive_map_and_children_separately() -> io::Result
         check: &mut || Ok(()),
     };
     let root = walk.stage_evidence.open(ReceiptKind::Classified, None);
-    walk.record_classified_type("CL_TYPE_TEXT_ASCII");
+    walk.record_classified_type("CL_TYPE_TEXT_ASCII", InputKind::File);
     walk.parents.push(Layer {
         normalized: false,
         file_type: "CL_TYPE_TEXT_ASCII",

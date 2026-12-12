@@ -71,8 +71,13 @@ fn signed_bytecode_only_coverage() -> io::Result<()> {
                         "Bytecode={enabled}: {} internal finding",
                         case.name
                     );
+                    let public = if case.name == "zip-locked-eicar" {
+                        Outcome::Incomplete
+                    } else {
+                        stock
+                    };
                     assert_eq!(
-                        reported, stock,
+                        reported, public,
                         "Bytecode={enabled}: {} public finding",
                         case.name
                     );

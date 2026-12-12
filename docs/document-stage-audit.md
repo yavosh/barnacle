@@ -30,14 +30,20 @@ No document group qualifies for a clean verdict.
 ### Immediate findings from signed generations
 
 The [publication check](../src/daemon/engine/precedence.rs) requires one stopped root and reconciled receipts for all encountered types.
-It checks each classified object's required dispatch and raw matching calls up to its stop.
-An active self-protection rule moves raw matching before the first dispatch.
+The check covers common before-raw dispatch, raw matching, and after-raw dispatch through the observed stop.
+An active self-protection rule moves raw matching before the first dispatch and disables raw type recognition.
 HTML processing can replace the normal raw call.
+The classification receipt records whether the input and carrier type allow raw type recognition.
+Normalized maps and mailbox letters skip this recognition.
+For eligible ordinary files, a loaded file magic table requires a preparation receipt.
+A first-pass raw match stops before the recognizer finishes.
+Otherwise, the gate requires a finish receipt for active patterns and a dispatch receipt for each eligible file.
 Virtual views require a matcher receipt. Embedded maps require a handler receipt.
 An incomplete stage, a consumed stop, or an unexplained termination blocks publication.
 
 The audit still lacks independent proof of every applicable detection, naming, and suppression stage for documents.
-The daemon therefore returns incomplete after encountering PDF, Office XML, OLE2, or HWP-wrapped OLE2.
+The daemon withholds findings after encountering PDF, XML Data Packages (XDP), Office Open XML, OLE2, or HWP-wrapped OLE2.
+It also withholds findings for Word 2003 XML, SpreadsheetML, and HWPML attachment handlers.
 This covers nested objects, reclassifications, local rules loaded alongside signed archives, and matches in later siblings.
 A document after the winning sibling has no effect when traversal stops before reaching it.
 Local-only findings retain their existing policy.

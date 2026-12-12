@@ -1,16 +1,14 @@
 //! Compare OOXML header rules on both pinned feeds.
 #[path = "common/coverage_gate.rs"]
 mod coverage_gate;
+#[path = "common/office_headers.rs"]
+mod office_headers;
+use office_headers::*;
 
 use coverage_gate::{INCOMPLETE, MISS, paired_scan, verified_generations};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-
-const DOCX: &[u8] = include_bytes!("fixtures/ooxml/report.docx");
-const XLSX: &[u8] = include_bytes!("fixtures/ooxml/report.xlsx");
-const PPTX: &[u8] = include_bytes!("fixtures/ooxml/report.pptx");
-const CORE: &str = "^docProps/core[.]xml$";
 
 const WORD_FIRST: &str = "stream: CoverageGate.OfficeHeader.WordFirst.UNOFFICIAL FOUND\0";
 const WORD_LAST: &str = "stream: CoverageGate.OfficeHeader.WordLast.UNOFFICIAL FOUND\0";
@@ -20,17 +18,6 @@ const GENERIC: &str = "stream: CoverageGate.OfficeHeader.GenericZip.UNOFFICIAL F
 const ENVELOPE: &str = "stream: CoverageGate.OfficeHeader.Envelope.UNOFFICIAL FOUND\0";
 const MAX_FILES: &str = "stream: Heuristics.Limits.Exceeded.MaxFiles FOUND\0";
 
-// Whole-file hashes of the ordinary XML members used by the document-stage controls.
-const MEMBER_RULES: &str = concat!(
-    "6f8e0cdd2d9acee8886fe702cf9d6a81:2666:CoverageGate.OfficeHeader.WordMember\n",
-    "1c614885aaa8b0a9b2d1e53a8b3a7faf:599:CoverageGate.OfficeHeader.SheetMember\n",
-    "7a96fd2466d74ee0c38efce77a99865e:1698:CoverageGate.OfficeHeader.SlideMember\n",
-);
-
-fn header_rule(name: &str, file_type: &str, pattern: &str) -> String {
-    format!("CoverageGate.OfficeHeader.{name}:{file_type}:*:{pattern}:*:*:0:*:*:*\n")
-}
-
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn verified_archive_office_header_rules_match_stock() -> io::Result<()> {
@@ -38,22 +25,11 @@ fn verified_archive_office_header_rules_match_stock() -> io::Result<()> {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")?;
     let word = header_rule("WordFirst", "CL_TYPE_OOXML_WORD", CORE);
-    let typed = word.clone()
-        + &header_rule("Sheet", "CL_TYPE_OOXML_XL", CORE)
-        + &header_rule("Slide", "CL_TYPE_OOXML_PPT", CORE)
-        + &header_rule("WordLast", "CL_TYPE_OOXML_WORD", CORE);
     let filtered = word + &header_rule("Absent", "CL_TYPE_OOXML_XL", "^docProps/absent[.]xml$");
     let generic = header_rule("GenericZip", "CL_TYPE_ZIP", CORE);
     let generic_miss = header_rule("MissingZip", "CL_TYPE_ZIP", "^docProps/absent[.]xml$");
-    let all_headers = typed + &generic;
-    let mut envelopes = String::new();
-    for package in [DOCX, XLSX, PPTX] {
-        envelopes.push_str(&format!(
-            "{}:{}:CoverageGate.OfficeHeader.Envelope\n",
-            barnacle::hash_reader(package)?.md5_hex(),
-            package.len()
-        ));
-    }
+    let all_headers = typed_headers() + &generic;
+    let envelopes = envelopes()?;
     let competing_hashes = envelopes.clone() + MEMBER_RULES;
     let envelope_cases = [
         ("Word", DOCX, ENVELOPE, INCOMPLETE),

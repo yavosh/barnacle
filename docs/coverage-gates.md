@@ -9,7 +9,7 @@ Do not activate the candidate before the acceptance criteria pass.
 Report a finding only after the production scanner selects it.
 The [publication gate](../src/daemon/engine/precedence.rs) checks common dispatch calls on each receipt through the winning object.
 Consumed stops, incomplete stages, and missing evidence keep the reply incomplete.
-PDF, Office XML, and OLE2 still lack a complete precedence audit.
+PDF, XDP, Office XML, HWPML, and OLE2 still lack a complete precedence audit.
 Encountering any of them blocks publication, even for a later sibling.
 The [signed controls](../src/daemon/engine/tests/document_precedence.rs) check internal winners separately from public replies.
 Archive scans with an omitted object or limit return incomplete, with one verified exception.
@@ -105,6 +105,10 @@ Missing or invalid evidence keeps the scan incomplete. No release approval ships
 The [paired local tests](../tests/coverage_gate_local.rs) compare stock and Barnacle in a disposable Debian arm64 container.
 They cover the matching rule, a same-size miss, lower and upper length boundaries, excluded text, and three document families.
 The test record exercises the verification path only. It grants no release approval.
+All 12 controls passed in each of four runs.
+A missing record, a mismatched digest, and a writable record each kept all misses incomplete.
+With a matching test record, three eligible misses returned clean and the eight excluded misses stayed incomplete.
+All four runs detected `warehouse` as `Receipt.UNOFFICIAL`.
 
 ## Stage inventory
 
@@ -226,9 +230,9 @@ The original CVD and independently pinned later CLD are the inputs for this run.
 The ordinary signed-feed, PE, document, public corpus, and configuration comparisons passed 974 observations.
 Sixty-eight published findings match stock. The remaining 906 public replies remain incomplete.
 The updated bytecode-only comparison passed 84 observations.
-Three published findings match stock and 81 public replies remain incomplete.
+That earlier check published three matching findings and returned 81 incomplete replies.
 Two benign XLSX observations record omitted objects rather than complete internal misses.
-The combined result is 1,058 observations, with 71 exact findings and 987 incomplete replies.
+The earlier run recorded 1,058 observations, with 71 exact findings and 987 incomplete replies.
 
 The strict root-limit and local-rule comparisons passed all 152 pairs on the CVD and CLD.
 Three new limit matrices passed:
@@ -283,8 +287,16 @@ Stock returned OK in every pair. Barnacle returned incomplete in every pair.
 The previous local hash controls produced 12 exact findings and two incomplete replies.
 The updated gate withholds all 14 document findings.
 
-The updated traversal evidence preserves the seven signed-feed comparison results:
-1,058 observations, 71 exact published findings, and 987 incomplete replies.
+The [internal comparisons](../src/daemon/engine/tests/document_precedence.rs) use daily 28187 CVD and 28197 CLD.
+The internal winner matched stock in all 40 paired cases across both generations.
+The cases cover six competing document rules, 12 Office header and disabled-parser checks, and four exact-budget checks.
+The remaining 18 cases check XML attachments and both orders of ZIP siblings.
+The [Debian checks](compatibility/test-corpora.md#debian-corpus-parity) separately verify the four withheld signatures on each feed.
+
+The earlier traversal revision recorded 1,058 observations, 71 exact published findings, and 987 incomplete replies.
+Those totals predate the document precedence gate.
+In the bytecode-only profile, a locked PDF before the standard EICAR control now prevents publication.
+The [profile test](../src/daemon/engine/tests/feed_differential/matrix/bytecode_only.rs) still checks the exact internal winner.
 All 240 strict limit and local-rule comparisons also passed on the updated candidate.
 The expanded preflight report remains byte-identical to the earlier candidate report.
 The first preflight command lacked the reference JSON in its disposable build.

@@ -22,8 +22,16 @@ pub(super) fn permits_finding(generation: &Generation, result: &TraversalResult)
     // The audit has no independent precedence proof for these parsers, even on a normal return.
     // Check the whole visited prefix, including earlier siblings and reclassified views.
     if result.encountered_types.iter().any(|&kind| {
-        matches!(kind, "CL_TYPE_PDF" | "CL_TYPE_MSOLE2" | "CL_TYPE_HWPOLE2")
-            || kind.starts_with("CL_TYPE_OOXML_")
+        matches!(
+            kind,
+            "CL_TYPE_PDF"
+                | "CL_TYPE_XDP"
+                | "CL_TYPE_MSOLE2"
+                | "CL_TYPE_HWPOLE2"
+                | "CL_TYPE_XML_WORD"
+                | "CL_TYPE_XML_XL"
+                | "CL_TYPE_XML_HWP"
+        ) || kind.starts_with("CL_TYPE_OOXML_")
     }) {
         return false;
     }
@@ -97,10 +105,17 @@ fn has_required_calls(generation: &Generation, pattern: &ReceiptPattern) -> bool
                 return false;
             }
             if !generation.early_raw {
-                if stopped && observed(raw, true) {
+                let html = generation.objects.scan_html && pattern.initial_type == "CL_TYPE_HTML";
+                let raw_stop = stopped && observed(raw, true);
+                if pattern.raw_type_eligible
+                    && !html
+                    && !has_raw_recognition(generation, pattern, raw_stop && !observed(raw, false))
+                {
+                    return false;
+                }
+                if raw_stop {
                     return true;
                 }
-                let html = generation.objects.scan_html && pattern.initial_type == "CL_TYPE_HTML";
                 if !html && !observed(raw, false) {
                     return false;
                 }
@@ -108,4 +123,32 @@ fn has_required_calls(generation: &Generation, pattern: &ReceiptPattern) -> bool
             observed(after, stopped)
         }
     }
+}
+
+fn has_raw_recognition(
+    generation: &Generation,
+    pattern: &ReceiptPattern,
+    stopped_at_match: bool,
+) -> bool {
+    let outcome = |stage| {
+        pattern
+            .observations
+            .iter()
+            .find(|entry| {
+                entry.scope == StageScope::Object(pattern.initial_type) && entry.stage == stage
+            })
+            .map(|entry| entry.outcome)
+    };
+    let prepare = generation.file_magic.as_ref().map(|magic| {
+        if magic.has_patterns() {
+            StageOutcome::Returned
+        } else {
+            StageOutcome::Unrecognized
+        }
+    });
+    // A first-pass raw winner stops before the prepared recognizer can finish.
+    let finish = prepare == Some(StageOutcome::Returned) && !stopped_at_match;
+    outcome(ReceiptStage::RawTypePrepare) == prepare
+        && outcome(ReceiptStage::RawTypeFinish) == finish.then_some(StageOutcome::Returned)
+        && outcome(ReceiptStage::RawTypeDispatch).is_some() != stopped_at_match
 }

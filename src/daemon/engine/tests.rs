@@ -135,6 +135,10 @@ fn unqualified_observation(result: &TraversalResult) -> bool {
             matches!(
                 kind,
                 "CL_TYPE_PDF"
+                    | "CL_TYPE_XDP"
+                    | "CL_TYPE_XML_WORD"
+                    | "CL_TYPE_XML_XL"
+                    | "CL_TYPE_XML_HWP"
                     | "CL_TYPE_MSOLE2"
                     | "CL_TYPE_HWPOLE2"
                     | "CL_TYPE_OOXML_WORD"
@@ -383,43 +387,123 @@ fn archive_finding_requires_catalog_and_member_evidence() -> io::Result<()> {
 }
 
 #[test]
-fn archive_finding_requires_evidence_for_earlier_document_siblings() -> io::Result<()> {
+fn archive_finding_requires_raw_type_preparation_for_profile() -> io::Result<()> {
     let fixture = Fixture::new();
     let note = b"warehouse receipt";
-    let document = include_bytes!("../../../tests/fixtures/ooxml/report.docx");
     fixture.write("receipt.hdb", rule(note, "Receipt"));
-    let mut db = Generation::load(&fixture.config)?;
-    db.has_archive = true;
-
-    for document_first in [false, true] {
-        let mut entries = [
-            ("note.txt", note.as_slice()),
-            ("report.docx", document.as_slice()),
-        ];
-        if document_first {
-            entries.reverse();
-        }
-        let archive = zip::zip(&entries, true, false, false)?;
+    let mut builtin = Generation::load(&fixture.config)?;
+    builtin.has_archive = true;
+    fixture.write(
+        "type.ftm",
+        "1:0:46696c65:Invoice:CL_TYPE_TEXT_ASCII:CL_TYPE_IGNORED\n",
+    );
+    let mut custom = Generation::reload(&fixture.config)?;
+    custom.has_archive = true;
+    let archive = zip::zip(
+        &[("ledger.txt", b"ordinary note"), ("receipt.txt", note)],
+        true,
+        false,
+        false,
+    )?;
+    for (db, other) in [(&builtin, &custom), (&custom, &builtin)] {
         let result = db.scan_checked_observed(
             archive.as_slice(),
             || Ok(()),
             |result| {
                 assert_eq!(result.verdict, Verdict::Found("Receipt.UNOFFICIAL".into()));
-                assert_eq!(
-                    result.encountered_types.contains(&"CL_TYPE_OOXML_WORD"),
-                    document_first
-                );
-                assert!(!result.limit_reached);
-                assert!(!result.skipped_object);
-                assert!(!result.handler_omission);
+                assert!(!precedence::permits_finding(other, result));
             },
         )?;
-        if document_first {
-            assert!(matches!(result, ScanResult::Incomplete));
-        } else {
-            assert!(matches!(result, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL"));
+        assert!(matches!(result, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL"));
+    }
+    Ok(())
+}
+
+#[test]
+fn archive_finding_requires_evidence_for_earlier_document_siblings() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let note = b"warehouse receipt";
+    let documents: &[(&str, &[u8])] = &[
+        (
+            "CL_TYPE_OOXML_WORD",
+            include_bytes!("../../../tests/fixtures/ooxml/report.docx"),
+        ),
+        (
+            "CL_TYPE_XML_WORD",
+            br#"<?xml version="1.0"?><wordDocument><binData>b3JkaW5hcnkgWE1MIGF0dGFjaG1lbnQ=
+</binData></wordDocument>"#,
+        ),
+        (
+            "CL_TYPE_XML_XL",
+            br#"<?xml version="1.0"?><Workbook><Worksheet/></Workbook>"#,
+        ),
+        (
+            "CL_TYPE_XML_HWP",
+            b"\xef\xbb\xbf<?xml version=\"1.0\"?><HWPML><TAIL/></HWPML>",
+        ),
+        (
+            "CL_TYPE_XDP",
+            br#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"></xdp:xdp>"#,
+        ),
+    ];
+    fixture.write("receipt.hdb", rule(note, "Receipt"));
+    let mut db = Generation::load(&fixture.config)?;
+    db.has_archive = true;
+
+    for &(kind, document) in documents {
+        for document_first in [false, true] {
+            let mut entries = [("note.txt", note.as_slice()), ("report", document)];
+            if document_first {
+                entries.reverse();
+            }
+            let archive = zip::zip(&entries, true, false, false)?;
+            let result = db.scan_checked_observed(
+                archive.as_slice(),
+                || Ok(()),
+                |result| {
+                    assert_eq!(
+                        result.verdict,
+                        Verdict::Found("Receipt.UNOFFICIAL".into()),
+                        "{kind}"
+                    );
+                    assert_eq!(
+                        result.encountered_types.contains(&kind),
+                        document_first,
+                        "{kind}"
+                    );
+                    assert!(!result.limit_reached);
+                    assert!(!result.skipped_object);
+                    assert!(!result.handler_omission);
+                },
+            )?;
+            if document_first {
+                assert!(matches!(result, ScanResult::Incomplete), "{kind}");
+            } else {
+                assert!(
+                    matches!(result, ScanResult::Found(hit) if hit.name == "Receipt.UNOFFICIAL"),
+                    "{kind}"
+                );
+            }
         }
     }
+
+    fixture.write(
+        "attachment.hdb",
+        rule(b"ordinary XML attachment", "Attachment"),
+    );
+    let mut db = Generation::reload(&fixture.config)?;
+    db.has_archive = true;
+    let result = db.scan_checked_observed(
+        documents[1].1,
+        || Ok(()),
+        |result| {
+            assert_eq!(
+                result.verdict,
+                Verdict::Found("Attachment.UNOFFICIAL".into())
+            )
+        },
+    )?;
+    assert!(matches!(result, ScanResult::Incomplete));
     Ok(())
 }
 

@@ -50,6 +50,7 @@ pub(super) fn scope() -> ApprovedScope {
                 kind: ReceiptKind::Classified,
                 root: true,
                 initial_type: TEXT,
+                raw_type_eligible: true,
                 encountered_types: vec![TEXT],
                 observations: observations.into(),
                 terminal: ReceiptTerminal::Returned,

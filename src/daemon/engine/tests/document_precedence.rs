@@ -1,11 +1,14 @@
 use super::*;
 
+#[path = "../../../../tests/common/office_headers.rs"]
+mod office_headers;
+
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_document_winners_stay_internal() -> io::Result<()> {
     let later = later_daily_from_env()?;
     let pdf = include_bytes!("../../../../tests/fixtures/pdf/open/ordinary.pdf");
-    let docx = include_bytes!("../../../../tests/fixtures/ooxml/report.docx");
+    let docx = office_headers::DOCX;
     let xls = include_bytes!("../../../../tests/fixtures/xls/arithmetic.xls");
     let image = include_bytes!("../../../../tests/fixtures/xls/dots.png");
     let note = b"Quarterly statement from accounting.";
@@ -102,6 +105,161 @@ fn debian_document_winners() -> io::Result<()> {
             )?;
             assert!(observed);
             assert!(matches!(reply, ScanResult::Incomplete));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_office_header_winners_stay_internal() -> io::Result<()> {
+    use office_headers::*;
+    let later = later_daily_from_env()?;
+    let headers = typed_headers() + &header_rule("GenericZip", "CL_TYPE_ZIP", CORE);
+    let hashes = envelopes()? + MEMBER_RULES;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        for enabled in [true, false] {
+            let mut f = verified_fixture_with_daily(daily)?;
+            f.config.disable_cache = true;
+            f.config.objects.scan_archive = enabled;
+            f.config.bytecode_mode = crate::daemon::config::BytecodeMode::ForceInterpreter;
+            f.write("office-headers.cdb", &headers);
+            f.write("office-hashes.hdb", &hashes);
+            let options = if enabled {
+                "DisableCache yes\nBytecodeMode ForceInterpreter\n"
+            } else {
+                "DisableCache yes\nBytecodeMode ForceInterpreter\nScanArchive no\n"
+            };
+            let envelope = "CoverageGate.OfficeHeader.Envelope.UNOFFICIAL";
+            let names = if enabled {
+                [
+                    "CoverageGate.OfficeHeader.WordLast.UNOFFICIAL",
+                    "CoverageGate.OfficeHeader.Sheet.UNOFFICIAL",
+                    "CoverageGate.OfficeHeader.Slide.UNOFFICIAL",
+                ]
+            } else {
+                [envelope; 3]
+            };
+            compare_verified_controls(
+                &f,
+                version,
+                options,
+                &[
+                    (DOCX, Some(names[0])),
+                    (XLSX, Some(names[1])),
+                    (PPTX, Some(names[2])),
+                ],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_document_exact_budget_winners_stay_internal() -> io::Result<()> {
+    let later = later_daily_from_env()?;
+    let pdf = include_bytes!("../../../../tests/fixtures/pdf/open/ordinary.pdf");
+    let xls = include_bytes!("../../../../tests/fixtures/xls/dots.xls");
+    let image = include_bytes!("../../../../tests/fixtures/xls/dots.png");
+    let note = b"Quarterly statement from accounting.";
+    let children = rule(note, "PdfAttachment") + &rule(image, "InventoryImage");
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        for (file, size, winner) in [
+            (pdf.as_slice(), note.len(), "PdfAttachment.UNOFFICIAL"),
+            (xls.as_slice(), image.len(), "InventoryImage.UNOFFICIAL"),
+        ] {
+            let mut f = verified_fixture_with_daily(daily)?;
+            let budget = (file.len() + size) as u64;
+            f.config.disable_cache = true;
+            f.config.bytecode_mode = crate::daemon::config::BytecodeMode::ForceInterpreter;
+            f.config.objects.max_scan_size = budget;
+            f.config.objects.alert_exceeds_max = true;
+            f.write("document-stages.hdb", &children);
+            let options = format!(
+                "DisableCache yes\nBytecodeMode ForceInterpreter\nMaxScanSize {budget}\nAlertExceedsMax yes\n"
+            );
+            compare_verified_controls(&f, version, &options, &[(file, Some(winner))])?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_xml_attachment_and_sibling_order() -> io::Result<()> {
+    let later = later_daily_from_env()?;
+    let attachment = b"ordinary XML attachment";
+    let sibling = b"warehouse receipt";
+    let mut cases = Vec::new();
+    for (bom, root, tag, kind) in [
+        ("", "w:wordDocument", "w:binData", "CL_TYPE_XML_WORD"),
+        ("", "Workbook", "binData", "CL_TYPE_XML_XL"),
+        ("\u{feff}", "HWPML", "BINDATA", "CL_TYPE_XML_HWP"),
+    ] {
+        let start = format!(
+            r#"{bom}<?xml version="1.0" encoding="UTF-8"?><{root} xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml">"#
+        );
+        let attached = format!(
+            "{start}<{tag} Encoding=\"Base64\" name=\"note.txt\">b3JkaW5hcnkgWE1MIGF0dGFjaG1lbnQ=\n</{tag}></{root}>"
+        );
+        cases.push((attached.into_bytes(), "Attachment.UNOFFICIAL", Some(kind)));
+        let plain = format!("{start}</{root}>");
+        let mut entries = [
+            ("note.txt", sibling.as_slice()),
+            ("report.xml", plain.as_bytes()),
+        ];
+        for expected_type in [None, Some(kind)] {
+            cases.push((
+                zip::zip(&entries, true, false, false)?,
+                "Sibling.UNOFFICIAL",
+                expected_type,
+            ));
+            entries.reverse();
+        }
+    }
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        let mut f = verified_fixture_with_daily(daily)?;
+        f.config.disable_cache = true;
+        f.write(
+            "xml.hdb",
+            rule(attachment, "Attachment") + &rule(sibling, "Sibling"),
+        );
+        {
+            let (_daemon, socket) = start_verified_stock(&f, "DisableCache yes\n", version)?;
+            for (bytes, winner, kind) in &cases {
+                assert_eq!(
+                    stock::unix_request(&socket, &stock::stream_frame(bytes)?)?,
+                    format!("stream: {winner} FOUND\0"),
+                    "{version} {kind:?}"
+                );
+            }
+        }
+        let db = Generation::load(&f.config)?;
+        assert_eq!(db.version(), version);
+        for (bytes, winner, kind) in &cases {
+            let mut observed = false;
+            let reply = db.scan_checked_observed(
+                bytes.as_slice(),
+                || Ok(()),
+                |result| {
+                    assert_eq!(
+                        result.verdict,
+                        Verdict::Found((*winner).into()),
+                        "{version} {kind:?}"
+                    );
+                    if let Some(kind) = kind {
+                        assert!(result.encountered_types.contains(kind), "{version} {kind}");
+                    }
+                    observed = true;
+                },
+            )?;
+            assert!(observed);
+            if kind.is_some() {
+                assert!(matches!(reply, ScanResult::Incomplete));
+            } else {
+                assert!(matches!(reply, ScanResult::Found(hit) if hit.name == *winner));
+            }
         }
     }
     Ok(())
