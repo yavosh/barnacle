@@ -190,6 +190,13 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
     let sheet = ole_package::ordinary_workbook();
     let book = ole_package::compound(&[("/Workbook", &sheet)])?;
     let drawing = ole_package::workbook_with_picture(BLUE)?;
+    // Remove the optional JPEG encoder comment for a second distinct picture hash.
+    assert_eq!(&BLUE[20..24], &[0xff, 0xfe, 0, 15]);
+    let plain = [&BLUE[..20], &BLUE[37..]].concat();
+    let blue_first = ole_package::picture_workbook(&[BLUE, &plain]);
+    let blue_first = ole_package::compound(&[("/Workbook", &blue_first)])?;
+    let plain_first = ole_package::picture_workbook(&[&plain, BLUE]);
+    let plain_first = ole_package::compound(&[("/Workbook", &plain_first)])?;
     let pictures = rule(BLUE, "BluePicture") + &rule(&drawing, "DrawingEnvelope");
     let note_first = ole_package::compound(&[("/Note", note), ("/Workbook", &sheet)])?;
     let book_first = ole_package::compound(&[("/Workbook", &sheet), ("/Note", note)])?;
@@ -205,6 +212,7 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         + &rule(attachment, "StoredAttachment")
         + &rule(page, "StoredPage")
         + &pictures
+        + &rule(&plain, "PlainPicture")
         + &rule(&book, "WorkbookEnvelope")
         + &rule(&word_document, "WordDocumentEnvelope")
         + &rule(&word, "WordStream")
@@ -230,6 +238,8 @@ fn signed_document_winners_stay_internal() -> io::Result<()> {
         (&single_space.file, "PdfPageText.UNOFFICIAL"),
         (&book, "WorkbookStream.UNOFFICIAL"),
         (&drawing, "BluePicture.UNOFFICIAL"),
+        (&blue_first, "BluePicture.UNOFFICIAL"),
+        (&plain_first, "PlainPicture.UNOFFICIAL"),
         (&note_first, "PdfNote.UNOFFICIAL"),
         (&book_first, "WorkbookStream.UNOFFICIAL"),
         (&word_document, "WordStream.UNOFFICIAL"),

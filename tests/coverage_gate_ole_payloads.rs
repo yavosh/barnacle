@@ -881,7 +881,7 @@ fn ole_workbook_picture_visits_require_a_complete_store_and_budget() -> io::Resu
     let mut padded = workbook.clone();
     padded.extend([0; 1024]);
     for (label, raw) in [
-        ("larger report", padded.as_slice()),
+        ("padded workbook", padded.as_slice()),
         ("unmatched worksheet", unmatched.as_slice()),
         ("store count", wrong_count.as_slice()),
         ("missing EOF", &workbook[..workbook.len() - 4]),
@@ -895,6 +895,51 @@ fn ole_workbook_picture_visits_require_a_complete_store_and_budget() -> io::Resu
         })?;
         assert_eq!(result.verdict, Verdict::Found("picture".into()), "{label}");
         assert_precedence(&result, false, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_workbook_picture_requires_a_short_report() -> io::Result<()> {
+    // Repeat the empty worksheet with a distinct BOUNDSHEET name and offset per copy.
+    let names = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+    for (count, flushed) in [(2, 0), (names.len(), 4096)] {
+        let mut workbook = ole_package::picture_workbook(&[JPEG]);
+        let sheet = workbook.split_off(workbook.len() - 24);
+        let mut entry = workbook[20..33].to_vec();
+        let mut offset = workbook.len() + (count - 1) * entry.len();
+        let mut directory = Vec::new();
+        for &name in &names[..count] {
+            entry[4..8].copy_from_slice(&u32::try_from(offset).unwrap().to_le_bytes());
+            entry[12] = name;
+            directory.extend_from_slice(&entry);
+            offset += sheet.len();
+        }
+        workbook.splice(20..33, directory);
+        workbook.extend(sheet.repeat(count));
+
+        let document = compound(&[("/Workbook", &workbook)])?;
+        let mut reports = Vec::new();
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes.starts_with(REPORT) {
+                reports.push(object.bytes.len());
+            }
+            if object.bytes == JPEG {
+                return Verdict::Found("picture".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(reports, [REPORT.len() + flushed]);
+        assert_eq!(result.verdict, Verdict::Found("picture".into()));
+        assert!(!result.limit_reached);
+        assert_receipts(
+            &result,
+            Stage::OleWorkbookSurvey,
+            ReceiptStage::OleWorkbookSurvey,
+            &[(StageOutcome::Returned, 1)],
+            "complete worksheet directory",
+        );
+        assert_precedence(&result, flushed == 0, "report size");
     }
     Ok(())
 }

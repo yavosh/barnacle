@@ -290,12 +290,15 @@ The previous local hash controls produced 12 exact findings and two incomplete r
 The updated gate withholds all 14 document findings.
 
 The [internal comparisons](../src/daemon/engine/tests/document_precedence.rs) use daily 28187 CVD and 28197 CLD.
-The internal winner matched stock in all 92 paired cases across both generations.
-The cases cover 44 competing document rules, 24 Office header and disabled-parser checks, and six exact-budget checks.
+The internal winner matched stock in all 96 paired cases across both generations.
+The cases cover 48 competing document rules, 24 Office header and disabled-parser checks, and six exact-budget checks.
 The competitions include packed page text, encrypted attachments, Word streams and an inert project selector.
 Two workbooks reverse the order of the competing workbook and note streams.
 The stored AES controls check the attachment before the page. A separate rule set selects the page alone.
 The workbook controls check the report before the picture and the picture before the enclosing document.
+Two distinct JPEGs compete in both store orders. Both scanners selected the first image on each feed.
+The [local workbook tests](../tests/coverage_gate_ole_payloads.rs) compare two and 32 empty worksheets.
+Both scans reach the picture. Only the workbook with the shorter report establishes picture precedence.
 The header checks include generic ZIP rules alone and with competing whole-file hashes.
 The remaining 18 cases check XML attachments and both orders of ZIP siblings.
 
