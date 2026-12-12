@@ -157,6 +157,36 @@ fn signed_office_header_winners_stay_internal() -> io::Result<()> {
 
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_office_generic_zip_winners_stay_internal() -> io::Result<()> {
+    use office_headers::*;
+    let later = later_daily_from_env()?;
+    let generic = header_rule("GenericZip", "CL_TYPE_ZIP", CORE);
+    let hashes = envelopes()?;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        for competing in [false, true] {
+            let mut f = verified_fixture_with_daily(daily)?;
+            f.config.disable_cache = true;
+            f.config.bytecode_mode = crate::daemon::config::BytecodeMode::ForceInterpreter;
+            f.write("office-headers.cdb", &generic);
+            let winner = if competing {
+                f.write("office-hashes.hdb", &hashes);
+                "CoverageGate.OfficeHeader.Envelope.UNOFFICIAL"
+            } else {
+                "CoverageGate.OfficeHeader.GenericZip.UNOFFICIAL"
+            };
+            compare_verified_controls(
+                &f,
+                version,
+                "DisableCache yes\nBytecodeMode ForceInterpreter\n",
+                &[DOCX, XLSX, PPTX].map(|bytes| (bytes, Some(winner))),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_document_exact_budget_winners_stay_internal() -> io::Result<()> {
     let later = later_daily_from_env()?;
     let pdf = include_bytes!("../../../../tests/fixtures/pdf/open/ordinary.pdf");

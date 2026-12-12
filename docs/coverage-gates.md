@@ -288,16 +288,22 @@ The previous local hash controls produced 12 exact findings and two incomplete r
 The updated gate withholds all 14 document findings.
 
 The [internal comparisons](../src/daemon/engine/tests/document_precedence.rs) use daily 28187 CVD and 28197 CLD.
-The internal winner matched stock in all 40 paired cases across both generations.
-The cases cover six competing document rules, 12 Office header and disabled-parser checks, and four exact-budget checks.
+The internal winner matched stock in all 52 paired cases across both generations.
+The cases cover six competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
+The header checks include generic ZIP rules alone and with competing whole-file hashes.
 The remaining 18 cases check XML attachments and both orders of ZIP siblings.
 The [Debian checks](compatibility/test-corpora.md#debian-corpus-parity) separately verify the four withheld signatures on each feed.
 
 The earlier traversal revision recorded 1,058 observations, 71 exact published findings, and 987 incomplete replies.
 Those totals predate the document precedence gate.
+
+The updated signed-feed policy matrix matched all 100 internal findings and 560 internal misses.
+Barnacle published 32 matching findings and returned 628 incomplete replies.
+The updated bytecode-only comparison published two matching findings and returned 82 incomplete replies.
 In the bytecode-only profile, a locked PDF before the standard EICAR control now prevents publication.
 The [profile test](../src/daemon/engine/tests/feed_differential/matrix/bytecode_only.rs) still checks the exact internal winner.
-All 240 strict limit and local-rule comparisons also passed on the updated candidate.
+
+The earlier traversal revision also passed all 240 strict limit and local-rule comparisons.
 The expanded preflight report remains byte-identical to the earlier candidate report.
 The first preflight command lacked the reference JSON in its disposable build.
 The separate replay passed after copying the pinned reference.
