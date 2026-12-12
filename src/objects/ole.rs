@@ -43,6 +43,7 @@ enum Prefix {
     Word,
     PlainProject,
     Package,
+    PackageEmpty,
     PackageReturned,
     PowerPoint,
 }
@@ -98,7 +99,7 @@ impl Prefix {
     fn plain_temporary(self) -> bool {
         matches!(
             self,
-            Self::Word | Self::PlainProject | Self::PackageReturned
+            Self::Word | Self::PlainProject | Self::PackageEmpty | Self::PackageReturned
         )
     }
 
@@ -184,7 +185,67 @@ fn visit_child(
     Ok(stopped)
 }
 
-fn payload(stream: Input, prefix: &mut Prefix, sink: &mut dyn ChildSink) -> io::Result<bool> {
+const COPY_BLOCK: usize = 8192;
+
+// Stock writes only full requests. Verify the discarded tail and EOF before
+// visiting the retained blocks, including when the first request was short.
+fn short_payload(
+    mut input: BufReader<Input<'_>>,
+    retained: u64,
+    tail: usize,
+    prefix: &mut Prefix,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
+    let child = if retained == 0 {
+        None
+    } else {
+        let mut blocks = input.by_ref().take(retained);
+        let snapshot = sink.read_child(&mut blocks)?;
+        if snapshot.is_none() || blocks.limit() != 0 {
+            sink.record_handler_omission();
+            sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
+            return Ok(false);
+        }
+        snapshot
+    };
+    sink.check()?;
+    let mut scratch = [0; COPY_BLOCK];
+    input
+        .read_exact(&mut scratch[..tail])
+        .map_err(input::mark)?;
+    if !input.fill_buf()?.is_empty() {
+        sink.record_handler_omission();
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
+        return Ok(false);
+    }
+    let Some(child) = child else {
+        sink.record_native_stage(Stage::OlePackageShortCopy, StageOutcome::Unrecognized);
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Unrecognized);
+        *prefix = Prefix::PackageEmpty;
+        return Ok(false);
+    };
+    sink.record_native_stage(Stage::OlePackageShortCopy, StageOutcome::Returned);
+    let before = sink.files_scanned();
+    let stopped = sink.visit_snapshot(child, None, None)?;
+    if sink.recorded_limit().is_some() || sink.files_scanned().checked_sub(before) != Some(1) {
+        sink.record_handler_omission();
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
+    } else if stopped {
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Stopped);
+        prefix.record(sink);
+    } else {
+        sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Returned);
+        *prefix = Prefix::PackageReturned;
+    }
+    Ok(stopped)
+}
+
+fn payload(
+    stream: Input,
+    single_root: bool,
+    prefix: &mut Prefix,
+    sink: &mut dyn ChildSink,
+) -> io::Result<bool> {
     let total = stream.len();
     let mut input = BufReader::new(stream);
     if total < 4 {
@@ -212,9 +273,20 @@ fn payload(stream: Input, prefix: &mut Prefix, sink: &mut dyn ChildSink) -> io::
     let mut bytes = declared_size.min(available);
     let short_copy = bytes < declared_size;
     if short_copy {
-        // Stock writes a block only after reading all of its requested bytes.
-        const COPY_BLOCK: u64 = 8192;
-        bytes -= bytes % COPY_BLOCK;
+        let tail = bytes % COPY_BLOCK as u64;
+        bytes -= tail;
+        if single_root
+            && framed
+            && *prefix == Prefix::Package
+            && sink.recorded_limit().is_none()
+            && sink.child_limit().is_none()
+            && sink
+                .size_limit(if bytes == 0 { total } else { bytes })
+                .is_none()
+        {
+            return short_payload(input, bytes, tail as usize, prefix, sink)
+                .inspect_err(|_| sink.record_handler_omission());
+        }
         sink.record_handler_omission();
     }
     if bytes <= 5 || sink.skip_declared_size(bytes) {
@@ -348,6 +420,7 @@ fn native_payload(
     doc: &mut Document,
     directory: &Inventory,
     entry: &Stream,
+    single_root: bool,
     prefix: &mut Prefix,
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
@@ -359,7 +432,7 @@ fn native_payload(
     if stream.len() != entry.size {
         *prefix = Prefix::Unknown;
     }
-    match payload(stream, prefix, sink) {
+    match payload(stream, single_root, prefix, sink) {
         Err(error) if input::malformed(&error) => {
             sink.record_native_stage(Stage::OleNativePayload, StageOutcome::Incomplete);
             if error.kind() == io::ErrorKind::UnexpectedEof {
@@ -464,7 +537,10 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
             .rev()
             .filter(|e| e.depth == 1 && native(&e.name))
         {
-            if native_payload(&mut doc, &directory, entry, &mut prefix, sink)? {
+            let single_root = directory.streams.len() == 1
+                && directory.plain_root_streams(bytes)
+                && !directory::possible_encryption(bytes);
+            if native_payload(&mut doc, &directory, entry, single_root, &mut prefix, sink)? {
                 return Ok(Handling::Stopped);
             }
         }
@@ -643,7 +719,7 @@ fn visit(bytes: &[u8], sink: &mut dyn ChildSink) -> io::Result<Handling> {
         if level > 1
             && level == entry.depth
             && native(&entry.name)
-            && native_payload(&mut doc, &directory, entry, &mut prefix, sink)?
+            && native_payload(&mut doc, &directory, entry, false, &mut prefix, sink)?
         {
             return Ok(Handling::Stopped);
         }

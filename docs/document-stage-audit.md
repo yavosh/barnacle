@@ -170,8 +170,9 @@ The policy links the virtual report to this workbook and checks each admitted im
 A return needs every image. An image stop needs all earlier images and the matching stop from the workbook pass.
 Report stops, delayed pictures and unresolved layouts remain unqualified.
 A Word stream needs a readable header with zero WordBasic length. A missing declared section leaves the scan incomplete.
-A Package requires both size fields to agree with the complete stream and attachment.
-The scanner checks the attachment before the raw temporary file.
+A Package return requires an exact outer length. A complete copy must account for the entire attachment.
+The [short copy check](#legacy-office) also accepts a verified single root Package with fewer bytes than declared.
+The scanner checks any retained attachment before the raw temporary file.
 A root `_VBA_PROJECT` stream can appear alone or with a single `dir` stream.
 The [project reader](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L1381-L1425) requires a 34-byte header and a binary marker.
 Barnacle requires at least 34 bytes and checks the entire project stream for plain ASCII text.
@@ -429,7 +430,8 @@ The ledger also observes these native document calls.
 | `OleWorkbookReport` | The bounded BIFF report reaches its generic matcher. Only a returned report can precede a qualified image. |
 | `OleWorkbookImage` | Each matching inline image must enter one child scan. A missing admission or a limit invalidates the proof. |
 | `OleOfficeKind` | Stream classification records `Returned` or `Incomplete`. A verified project or directory exclusion records `Unrecognized`. |
-| `OleStream`, `OleNativePayload` | The parent records whether all declared bytes reached an admitted child. A short Package copy records `Incomplete` even if an earlier retained block matches. |
+| `OlePackageShortCopy` | A verified short copy records `Unrecognized` for empty output or `Returned` for retained blocks. The attachment visit follows this check. |
+| `OleStream`, `OleNativePayload` | The parent records whether the full raw stream or copied attachment reached an admitted child. An empty copy needs no child. Unverified short copies record `Incomplete`. |
 | `OleMso` | The parent records MSO decoding and child admission. Complete evidence requires decoder completion, exact compressed input consumption, and agreement with the declared output length. |
 | `OleTemporaryPass`, `OleWorkbookPass`, `OlePowerPoint` | Applicable Office-specific pass calls return. |
 
@@ -740,8 +742,14 @@ The [pinned options](compatibility/clamd-options.txt) disable the flag, and Barn
 The stock on-the-fly handler passes ordinary streams to the common scanner. [Stock stream scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1549-L1563)
 Stock opens native Package attachments in a separate pass. [Stock Package scanner](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L1784-L1829)
 Stock copies each requested block only when the entire read succeeds.
-When the declared payload ends early, Barnacle keeps the complete 8192-byte blocks and records an omission before scanning them.
-The official finding gate withholds retained-child and later envelope findings after that omission.
+A short copy can qualify only for one root Package in a verified version 3 compound document.
+The outer length must match the complete stream. The inner length must exceed the remaining bytes.
+[Barnacle](../src/objects/ole.rs) reads the complete 8,192-byte blocks, checks the unused tail and verifies the stream ends there.
+Stock [returns before mapping an empty copy](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L5124-L5136).
+A nonempty copy needs exactly one admitted attachment and its own ordered evidence.
+Unless the attachment wins, the [gate](../src/daemon/engine/precedence/documents.rs) also requires the entire raw stream to reach its matcher.
+Unverified short copies still record an omission. A limit, read failure or missing visit prevents qualification.
+This evidence applies only to immediate findings.
 [Stock copy loop](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/vba_extract.c#L1694-L1713) · [Stock copy buffer size](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/CMakeLists.txt#L950)
 Barnacle records an incomplete inventory if the budget prevents the directory walk or the property limit ends it early.
 It can still use the partial inventory to preserve finding order.
@@ -781,7 +789,9 @@ At `ced3836`, all 38 comparisons passed with 22 exact findings and 16 expected i
 The current 38 comparisons produced four exact findings and 34 incomplete replies.
 The separate Package copy matrix passed all six pairs on the pinned feeds.
 The partial preflight matched the saved report byte for byte.
-The ignored qualification directory contains these results under `revision-ole-package-copy/`.
+The ignored directory `revision-ole-package-copy/` contains the original six pairs and preflight results.
+The separate [short Package test](../src/daemon/engine/tests/document_precedence.rs) passed 36 comparisons across both feeds.
+It checks six attachment sizes with competing rules for the retained blocks, raw stream and document.
 The local controls cover a complete attachment, a short first block, and a retained block before a short tail.
 The [legacy Office stage matrix](../tests/coverage_gate_legacy_stages.rs) passed all 28 comparisons on the two signed feeds.
 It checks the presentation stream and an ordinary arithmetic workbook's embedded image.
@@ -796,6 +806,7 @@ The gate requires a separate disposition for macro analysis and downstream workb
 
 ```sh
 cargo test --locked --test coverage_gate_ole_payloads
+cargo test --release --locked --bin barnacle signed_short_package_precedence -- --ignored --nocapture
 cargo test --locked --bin barnacle document_metadata_collection_cannot_be_enabled
 cargo test --locked --lib traversal_evidence_records_ole_budget_omission
 cargo test --release --locked --features qualification --test coverage_gate_ole_payloads \

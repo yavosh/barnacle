@@ -124,6 +124,7 @@ fn disposition(stage: ReceiptStage) -> StageDisposition {
         | OleInventory
         | OleStream
         | OleMso
+        | OlePackageShortCopy
         | OleNativePayload
         | OleOfficeKind
         | OleVbaEligibility

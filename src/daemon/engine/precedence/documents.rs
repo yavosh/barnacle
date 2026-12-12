@@ -445,6 +445,54 @@ fn drawing(
     }
 }
 
+// A short copy qualifies only for one root Package. An empty copy admits
+// no child. Otherwise the retained blocks must be scanned before the raw stream.
+fn short_package(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
+    let raw = match steps {
+        [
+            Call(OlePackageShortCopy, Unrecognized),
+            Call(OleNativePayload, Unrecognized),
+            rest @ ..,
+        ]
+        | [
+            Call(OlePackageShortCopy, Returned),
+            Child(_),
+            Call(OleNativePayload, Returned),
+            rest @ ..,
+        ] => rest,
+        [
+            Call(OlePackageShortCopy, Returned),
+            Child(_),
+            Call(OleNativePayload, Stopped),
+            Call(OlePrecedence, Stopped),
+            Call(BeforeRawDispatch, Stopped),
+        ] => return terminal == Stopped,
+        _ => return false,
+    };
+    let [
+        Call(OleOfficeKind, Returned),
+        Child(_),
+        Call(OleStream, outcome),
+        rest @ ..,
+    ] = raw
+    else {
+        return false;
+    };
+    *outcome == terminal
+        && match terminal {
+            Returned => ole_return(rest),
+            Stopped => matches!(
+                rest,
+                [
+                    Call(OlePrecedence, Stopped),
+                    Call(OleTemporaryPass, Stopped),
+                    Call(BeforeRawDispatch, Stopped),
+                ]
+            ),
+            _ => false,
+        }
+}
+
 fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     if !ordered_children(steps) {
         return false;
@@ -461,6 +509,9 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         return false;
     }
     let temporary = *eligibility == Returned;
+    if matches!(rest.first(), Some(Call(OlePackageShortCopy, _))) {
+        return temporary && short_package(rest, terminal);
+    }
     let mut rest = rest;
     let payload = if temporary && let [Child(_), Call(OleNativePayload, Returned), next @ ..] = rest
     {

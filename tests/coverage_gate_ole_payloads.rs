@@ -1728,64 +1728,283 @@ fn ole_package_receipts_distinguish_admission_and_short_payloads() -> io::Result
     Ok(())
 }
 
+fn short_package(note: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let document = package_document_with_size(note, note.len() as u32 + 1)?;
+    let mut native = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(&document))?
+        .open_stream("/\x01Ole10Native")?
+        .read_to_end(&mut native)?;
+    Ok((document, native))
+}
+
 #[test]
 fn ole_package_short_copy_retains_only_full_blocks() -> io::Result<()> {
+    use ReceiptStage::{
+        OleNativePayload, OleOfficeKind, OlePackageShortCopy, OlePrecedence, OleStream,
+    };
+    use StageOutcome::{Returned, Stopped, Unrecognized};
+    use barnacle::objects::ReceiptStep::{Call, Child};
     let long = long_package_note();
-    let short_size = PACKAGE_NOTE.len() as u32 + 1;
-    let mut unframed = short_size.to_le_bytes().to_vec();
-    unframed.extend_from_slice(PACKAGE_NOTE);
-    for (label, document, note, retained) in [
-        (
-            "short first block",
-            package_document_with_size(PACKAGE_NOTE, short_size)?,
-            PACKAGE_NOTE.as_slice(),
-            None,
-        ),
-        (
-            "short unframed block",
-            compound(&[("/\x01Ole10Native", &unframed)])?,
-            PACKAGE_NOTE.as_slice(),
-            None,
-        ),
-        (
-            "short tail",
-            package_document_with_size(&long, long.len() as u32 + 1)?,
-            long.as_slice(),
-            Some(&long[..2 * PACKAGE_BLOCK]),
-        ),
+    for (available, blocks) in [
+        (0, 0),
+        (PACKAGE_NOTE.len(), 0),
+        (PACKAGE_BLOCK - 1, 0),
+        (PACKAGE_BLOCK, 1),
+        (PACKAGE_BLOCK + 1, 1),
+        (2 * PACKAGE_BLOCK - 1, 1),
+        (2 * PACKAGE_BLOCK, 2),
+        (2 * PACKAGE_BLOCK + 1, 2),
+        (long.len(), 2),
     ] {
-        let options = Options {
-            scan_html: false,
-            ..Options::default()
-        };
-        let mut raw = 0;
-        let mut extracted = 0;
-        let result = scan_document(&document, &options, |object| {
-            if object.parents.is_empty() {
-                return Verdict::Miss;
+        let (document, native) = short_package(&long[..available])?;
+        let retained = &long[..blocks * PACKAGE_BLOCK];
+        let copy = if blocks == 0 { Unrecognized } else { Returned };
+        for (name, target) in [
+            ("return", None),
+            ("raw", Some(native.as_slice())),
+            ("retained", Some(retained)),
+        ] {
+            let payload_stop = target == Some(retained);
+            if payload_stop && retained.is_empty() {
+                continue;
             }
-            assert_eq!(object.parents.len(), 1, "{label}");
-            assert_eq!(object.parents[0].file_type, "CL_TYPE_MSOLE2", "{label}");
-            if Some(object.bytes) == retained {
-                extracted += 1;
-                return Verdict::Found("Local.RetainedPackage".into());
+            let payload = if payload_stop { Stopped } else { copy };
+            let outcome = if target.is_some() { Stopped } else { Returned };
+            let mut expected = Vec::new();
+            if blocks != 0 {
+                expected.push((None, retained));
             }
-            assert!(
-                object.bytes.len() > note.len() && object.bytes.ends_with(note),
+            if !payload_stop {
+                expected.push((
+                    Some(b"e74f5f7bbf0b77708bc591157d708d3d_1".as_slice()),
+                    native.as_slice(),
+                ));
+            }
+            let options = Options {
+                scan_html: false,
+                max_files: 1 + expected.len(),
+                max_scan_size: (document.len()
+                    + expected.iter().map(|(_, b)| b.len()).sum::<usize>())
+                    as u64,
+                ..Options::default()
+            };
+            let label = format!("{name} with {available} bytes");
+            let mut children = expected.into_iter();
+            let result = scan_document(&document, &options, |object| {
+                if object.parents.is_empty() || object.normalized {
+                    return Verdict::Miss;
+                }
+                assert_eq!(object.parents.len(), 1);
+                assert_eq!(object.parents[0].file_type, "CL_TYPE_MSOLE2");
+                let (filename, bytes) = children.next().expect("unexpected Package child");
+                assert_eq!(object.layer.name.as_deref(), filename, "{label}");
+                assert!(object.bytes == bytes, "{label}");
+                if Some(object.bytes) == target {
+                    return Verdict::Found(name.into());
+                }
+                Verdict::Miss
+            })?;
+            assert!(children.next().is_none(), "{label}");
+            assert_eq!(
+                result.verdict,
+                target.map_or(Verdict::Miss, |_| Verdict::Found(name.into())),
                 "{label}"
             );
-            raw += 1;
+            assert!(!result.handler_omission && !result.limit_reached, "{label}");
+            assert_eq!(result.finished, target.is_none(), "{label}");
+            for (stage, receipt, outcome) in [
+                (Stage::OlePackageShortCopy, OlePackageShortCopy, copy),
+                (Stage::OleNativePayload, OleNativePayload, payload),
+                (Stage::OlePrecedence, OlePrecedence, outcome),
+            ] {
+                assert_receipts(&result, stage, receipt, &[(outcome, 1)], &label);
+            }
+            assert_receipts(
+                &result,
+                Stage::OleStream,
+                OleStream,
+                (!payload_stop).then_some((outcome, 1)).as_slice(),
+                &label,
+            );
+            let (_, order) = result.stage_evidence.ordered_receipts().unwrap();
+            let steps = order.last().unwrap().steps.as_slice();
+            let at = steps
+                .iter()
+                .position(|&s| s == Call(OlePackageShortCopy, copy))
+                .unwrap();
+            let mut rest = &steps[at + 1..];
+            if blocks != 0 {
+                let [Child(_), tail @ ..] = rest else {
+                    panic!("{label}: {steps:?}")
+                };
+                rest = tail;
+            }
+            let rest = rest
+                .strip_prefix(&[Call(OleNativePayload, payload)])
+                .unwrap();
+            if payload_stop {
+                assert_eq!(rest.first(), Some(&Call(OlePrecedence, Stopped)), "{label}");
+            } else {
+                assert!(
+                    matches!(rest, [
+                    Call(OleOfficeKind, Returned),
+                    Child(_),
+                    Call(OleStream, raw),
+                    Call(OlePrecedence, proof),
+                    ..
+                ] if *raw == outcome && *proof == outcome),
+                    "{label}: {steps:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_package_short_copy_respects_payload_and_raw_limits() -> io::Result<()> {
+    use StageOutcome::{Incomplete, Returned};
+    let note = long_package_note();
+    let (document, native) = short_package(&note[..PACKAGE_BLOCK + 1])?;
+    let payload_budget = document.len() + PACKAGE_BLOCK;
+    for (label, max_scan_size, max_files, reason, payload) in [
+        (
+            "payload bytes",
+            payload_budget - 1,
+            0,
+            Limit::MaxScanSize,
+            Incomplete,
+        ),
+        (
+            "raw bytes",
+            payload_budget + native.len() - 1,
+            0,
+            Limit::MaxScanSize,
+            Returned,
+        ),
+        ("payload slot", 0, 1, Limit::MaxFiles, Incomplete),
+        ("raw slot", 0, 2, Limit::MaxFiles, Returned),
+    ] {
+        let options = Options {
+            max_scan_size: max_scan_size as u64,
+            max_files,
+            scan_html: false,
+            alert_exceeds_max: true,
+            ..Options::default()
+        };
+        let mut visits = 0;
+        let result = scan_document(&document, &options, |object| {
+            if !object.parents.is_empty() && !object.normalized {
+                assert!(object.bytes == &note[..PACKAGE_BLOCK], "{label}");
+                visits += 1;
+            }
             Verdict::Miss
         })?;
-        assert_eq!(extracted, usize::from(retained.is_some()), "{label}");
-        assert_eq!(raw, usize::from(retained.is_none()), "{label}");
-        let verdict = retained.map_or(Verdict::Miss, |_| {
-            Verdict::Found("Local.RetainedPackage".into())
-        });
-        assert_eq!(result.verdict, verdict, "{label}");
-        assert!(result.handler_omission, "{label}");
+        assert_eq!(visits, usize::from(payload == Returned), "{label}");
+        assert!(result.limit_reached, "{label}");
+        assert_eq!(result.handler_omission, payload == Incomplete, "{label}");
+        assert_receipts(
+            &result,
+            Stage::OlePackageShortCopy,
+            ReceiptStage::OlePackageShortCopy,
+            (payload == Returned).then_some((Returned, 1)).as_slice(),
+            label,
+        );
+        assert_eq!(
+            result.verdict,
+            Verdict::Found(reason.signature()),
+            "{label}"
+        );
+        assert_receipts(
+            &result,
+            Stage::OleNativePayload,
+            ReceiptStage::OleNativePayload,
+            &[(payload, 1)],
+            label,
+        );
         assert_precedence(&result, false, label);
-        assert!(!result.limit_reached, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn ole_package_short_copy_cancellation_precedes_the_raw_stream() -> io::Result<()> {
+    let note = long_package_note();
+    let (document, _) = short_package(&note)?;
+    let directory = tempfile::tempdir()?;
+    let visited = std::cell::Cell::new(false);
+    let result = scan_with_file_magic_result(
+        &document,
+        &Options {
+            scan_html: false,
+            ..Options::default()
+        },
+        directory.path(),
+        document_rules(),
+        None,
+        |object, _| {
+            if !object.parents.is_empty() && !object.normalized {
+                assert!(!visited.replace(true));
+                assert!(object.bytes == &note[..2 * PACKAGE_BLOCK]);
+            }
+            Ok(Verdict::Miss)
+        },
+        || {
+            if visited.get() {
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(visited.get());
+    assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::Interrupted));
+    Ok(())
+}
+
+#[test]
+fn ole_package_short_copy_requires_a_single_verified_frame() -> io::Result<()> {
+    let (_, native) = short_package(PACKAGE_NOTE)?;
+    let path = "/\x01Ole10Native";
+    let mut unframed = (PACKAGE_NOTE.len() as u32 + 1).to_le_bytes().to_vec();
+    unframed.extend_from_slice(PACKAGE_NOTE);
+    let mut wrong_outer = native.clone();
+    wrong_outer[..4].copy_from_slice(&0u32.to_le_bytes());
+    let mut v4 = cfb::CompoundFile::create_with_version(cfb::Version::V4, Cursor::new(Vec::new()))?;
+    v4.create_stream(path)?.write_all(&native)?;
+    for (label, document, raw) in [
+        ("unframed", compound(&[(path, &unframed)])?, &unframed),
+        (
+            "outer size",
+            compound(&[(path, &wrong_outer)])?,
+            &wrong_outer,
+        ),
+        (
+            "extra stream",
+            compound(&[(path, &native), ("/Notes", STREAM_NOTE)])?,
+            &native,
+        ),
+        ("version four", v4.into_inner().into_inner(), &native),
+    ] {
+        let mut visits = 0;
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.parents.len() == 1 && !object.normalized {
+                assert!(object.layer.name.is_some(), "{label}");
+                visits += usize::from(object.bytes == raw);
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(visits, 1, "{label}");
+        assert_eq!(result.verdict, Verdict::Miss, "{label}");
+        assert!(result.handler_omission, "{label}");
+        assert_receipts(
+            &result,
+            Stage::OlePackageShortCopy,
+            ReceiptStage::OlePackageShortCopy,
+            &[],
+            label,
+        );
+        assert_precedence(&result, false, label);
         assert_receipts(
             &result,
             Stage::OleNativePayload,

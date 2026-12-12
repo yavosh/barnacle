@@ -290,7 +290,7 @@ The previous local hash controls produced 12 exact findings and two incomplete r
 The updated gate withholds all 14 document findings.
 
 The [internal comparisons](../src/daemon/engine/tests/document_precedence.rs) use daily 28187 CVD and 28197 CLD.
-The internal verdict and any reported name matched stock in 134 paired cases across both generations.
+The internal verdict and any reported name matched stock in 170 paired cases across both generations.
 The cases cover 52 competing document rules, 24 Office header and disabled-parser checks, and six exact-budget checks.
 Ten further comparisons cover a packed AES document. The first four rules on each feed select successive physical dumps.
 The text-only rule produces a miss on both feeds. Barnacle keeps the public verdict incomplete.
@@ -300,6 +300,9 @@ The Word directory checks compare each raw stream separately against the enclosi
 Another 24 comparisons check Word and plain project streams paired with a directory in both insertion orders.
 A report header rule competed with each raw stream and the enclosing document.
 Both scanners selected the same raw stream or document. Local overlays kept all 24 public replies incomplete.
+The 36 Package comparisons tested one byte below, at and above the 8,192-byte and 16,384-byte boundaries.
+Both scanners selected the same copied attachment, raw stream or enclosing document.
+Local overlays kept all 36 public replies incomplete.
 The stored AES controls check the attachment before the page. A separate rule set selects the page alone.
 The workbook controls check the report before the picture and the picture before the enclosing document.
 Two distinct JPEGs compete in both store orders. Both scanners selected the first image on each feed.
@@ -332,22 +335,22 @@ An invalid PDF row blocked each of the eight later Word findings on both feeds.
 A separate document contained two matching notes. Barnacle withheld that finding on both feeds.
 Enabling the cache disabled replay and kept all 45 Office controls per feed incomplete.
 
-The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 48 documents before and after the standard EICAR control.
-It covers 23 PDFs, 17 compound documents and eight Office ZIP packages on each feed.
-Stock selected EICAR in all 192 cases. Barnacle published 186 matching findings and withheld six.
-On the previous 184 cases, Barnacle published 178 matching findings, up from 174.
+The [sibling comparison](../src/daemon/engine/tests/document_precedence.rs) places each of 54 documents before and after the standard EICAR control.
+It covers 23 PDFs, 23 compound documents and eight Office ZIP packages on each feed.
+Stock selected EICAR in all 216 cases. Barnacle published 212 matching findings and withheld four.
+On the previous 192 cases, Barnacle published 188 matching findings, up from 186.
 The original 48 cases now all publish the stock finding.
 Five openable packed AES controls cover revisions 4 through 6, restricted extraction and two attachments.
 Word and plain project documents with rejected directory readers complete both raw visits in either insertion order.
-Three earlier documents on each feed still prevent publication.
+The original short Package and six additional block boundary cases now permit the later finding.
+Two earlier documents on each feed still prevent publication.
 
 | Earlier input | Reason for withholding |
 | --- | --- |
 | Invalid PDF row | The row points outside its object's header and leading whitespace. |
 | Locked PDF | The security handler cannot establish access. |
-| Short Package | The attachment length exceeds the available bytes. |
 
-The internal matcher selected EICAR in all three withheld cases per feed.
+The internal matcher selected EICAR in both withheld cases per feed.
 Reversing the order published the finding before the unqualified document was visited.
 The [stage audit](document-stage-audit.md#earlier-document-siblings) lists the evidence for each completed document.
 These checks apply to finding precedence only. Signed misses remain incomplete.

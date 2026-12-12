@@ -169,7 +169,7 @@ impl Layout {
             && let Some(files) = self.native.get(&folder)
         {
             for &id in files.iter().rev() {
-                if native_payload(doc, directory, &directory.streams[id], prefix, sink)? {
+                if native_payload(doc, directory, &directory.streams[id], false, prefix, sink)? {
                     return Ok(Some(Handling::Stopped));
                 }
             }

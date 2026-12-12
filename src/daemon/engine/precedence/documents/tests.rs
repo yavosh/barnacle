@@ -298,6 +298,66 @@ fn returned_package_requires_the_payload_and_the_raw_stream_in_order() {
 }
 
 #[test]
+fn short_package_requires_the_verified_copy_and_each_applicable_visit() {
+    let empty = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Call(OlePackageShortCopy, Unrecognized),
+        Call(OleNativePayload, Unrecognized),
+        Call(OleOfficeKind, Returned),
+        Child(1),
+        Call(OleStream, Returned),
+        Call(OlePrecedence, Returned),
+        Call(BeforeRawDispatch, Returned),
+        Call(RawTypePrepare, Returned),
+        Call(RawSignatureEvaluation, Returned),
+        Call(RawTypeFinish, Returned),
+        Call(RawTypeDispatch, Unrecognized),
+        Call(AfterRawDispatch, Unrecognized),
+    ];
+    requires_each_step(&empty, |steps| ole(steps, Returned));
+    let mut raw = empty[..6].to_vec();
+    raw.extend([
+        Call(OleStream, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(OleTemporaryPass, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ]);
+    requires_each_step(&raw, |steps| ole(steps, Stopped));
+    for (steps, terminal) in [(empty.as_slice(), Returned), (&raw, Stopped)] {
+        let mut retained = steps.to_vec();
+        retained[2] = Call(OlePackageShortCopy, Returned);
+        assert!(!ole(&retained, terminal));
+        retained[3] = Call(OleNativePayload, Returned);
+        assert!(!ole(&retained, terminal));
+        retained.insert(3, Child(0));
+        assert!(ole(&retained, terminal));
+        retained.swap(3, 6);
+        assert!(!ole(&retained, terminal));
+        retained.swap(3, 6);
+        retained[2] = Call(OlePackageShortCopy, Unrecognized);
+        assert!(!ole(&retained, terminal));
+        retained[2] = Call(OlePackageShortCopy, Incomplete);
+        assert!(!ole(&retained, terminal));
+    }
+    let mut stop = [
+        Call(OleInventory, Returned),
+        Call(OleVbaEligibility, Returned),
+        Call(OlePackageShortCopy, Returned),
+        Child(0),
+        Call(OleNativePayload, Stopped),
+        Call(OlePrecedence, Stopped),
+        Call(BeforeRawDispatch, Stopped),
+    ];
+    assert!(ole(&stop, Stopped));
+    stop[2] = Call(OlePackageShortCopy, Unrecognized);
+    assert!(!ole(&stop, Stopped));
+    stop[2] = Call(OlePackageShortCopy, Returned);
+    stop[4] = Call(OleNativePayload, Incomplete);
+    assert!(!ole(&stop, Stopped));
+}
+
+#[test]
 fn encrypted_returns_require_open_security_and_a_completed_end_hook() {
     let mut calls = [
         Call(BeforeRawDispatch, Returned),

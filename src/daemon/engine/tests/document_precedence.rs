@@ -71,6 +71,70 @@ fn directory_documents() -> io::Result<Vec<(&'static str, Vec<u8>)>> {
     Ok(docs)
 }
 
+const SHORT_PACKAGES: [(&str, usize, usize); 6] = [
+    ("short-block.ole", 8191, 0),
+    ("whole-block.ole", 8192, 8192),
+    ("short-tail.ole", 8193, 8192),
+    ("short-second.ole", 16383, 8192),
+    ("whole-second.ole", 16384, 16384),
+    ("two-blocks.ole", 16385, 16384),
+];
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_short_package_precedence() -> io::Result<()> {
+    use std::io::{Cursor, Read};
+    let later = later_daily_from_env()?;
+    let mut envelopes = String::new();
+    let mut streams = String::new();
+    let mut children = String::new();
+    let mut docs = Vec::new();
+    for (index, (_, available, retained)) in SHORT_PACKAGES.into_iter().enumerate() {
+        let text = vec![b'a' + index as u8; available];
+        let doc = ole_package::package_document_with_size(&text, available as u32 + 1)?;
+        let mut raw = Vec::new();
+        cfb::CompoundFile::open(Cursor::new(&doc))?
+            .open_stream("/\x01Ole10Native")?
+            .read_to_end(&mut raw)?;
+        envelopes += &rule(&doc, "Envelope");
+        streams += &rule(&raw, "Stream");
+        if retained != 0 {
+            children += &rule(&text[..retained], "Retained");
+        }
+        // A final incomplete request must never extend the scanned child.
+        if retained < available {
+            children += &rule(&text, "Partial");
+        }
+        docs.push((doc, retained));
+    }
+    let raw = envelopes.clone() + &streams;
+    let all = raw.clone() + &children;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        for (rules, winner) in [
+            (&all, "Retained.UNOFFICIAL"),
+            (&raw, "Stream.UNOFFICIAL"),
+            (&envelopes, "Envelope.UNOFFICIAL"),
+        ] {
+            let mut f = verified_fixture_with_daily(daily)?;
+            f.config.disable_cache = true;
+            f.write("package.hdb", rules);
+            let cases: Vec<_> = docs
+                .iter()
+                .map(|(doc, retained)| {
+                    let name = if *retained == 0 && winner == "Retained.UNOFFICIAL" {
+                        "Stream.UNOFFICIAL"
+                    } else {
+                        winner
+                    };
+                    (doc.as_slice(), Some(name))
+                })
+                .collect();
+            compare_verified_controls(&f, version, "DisableCache yes\n", &cases)?;
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires pinned Debian clamd and both verified daily generations"]
 fn signed_directory_reader_precedence() -> io::Result<()> {
@@ -821,7 +885,7 @@ fn signed_document_siblings() -> io::Result<()> {
             "short.ole",
             "CL_TYPE_MSOLE2",
             ole_package::package_document_with_size(ORDINARY_PAGE_TEXT, 30)?,
-            None,
+            Some(1),
         ),
         ("page.pdf", "CL_TYPE_PDF", page, Some(1)),
         ("notes.ole", "CL_TYPE_MSOLE2", compound, Some(1)),
@@ -845,6 +909,15 @@ fn signed_document_siblings() -> io::Result<()> {
             Some(1),
         ),
     ];
+    for (index, (name, available, _)) in SHORT_PACKAGES.into_iter().enumerate() {
+        let text = vec![b'a' + index as u8; available];
+        cases.push((
+            name,
+            "CL_TYPE_MSOLE2",
+            ole_package::package_document_with_size(&text, available as u32 + 1)?,
+            Some(1),
+        ));
+    }
     for (name, expected) in [
         ("r4.pdf", Some(1)),
         ("r5.pdf", Some(1)),
