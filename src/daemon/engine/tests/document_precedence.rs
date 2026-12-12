@@ -24,6 +24,11 @@ fn signed_office_member_precedence() -> io::Result<()> {
             )?,
         ));
     }
+    let pdf = include_bytes!("../../../../tests/fixtures/pdf/open/ordinary.pdf");
+    let mut siblings = [("note.pdf", pdf.as_slice()), ("control.txt", EICAR)];
+    let earlier_pdf = zip::zip(&siblings, true, false, false)?;
+    siblings.reverse();
+    let later_pdf = zip::zip(&siblings, true, false, false)?;
     for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
@@ -31,7 +36,11 @@ fn signed_office_member_precedence() -> io::Result<()> {
         {
             let (_daemon, socket) =
                 start_verified_stock(&f, "DisableCache yes\nStreamMaxLength 25M\n", version)?;
-            for (_, bytes) in &cases {
+            for bytes in cases
+                .iter()
+                .map(|(_, bytes)| bytes)
+                .chain([&earlier_pdf, &later_pdf])
+            {
                 assert_eq!(
                     stock::unix_request(&socket, &stock::stream_frame(bytes)?)?,
                     "stream: Eicar-Test-Signature FOUND\0",
@@ -53,6 +62,43 @@ fn signed_office_member_precedence() -> io::Result<()> {
             assert!(
                 matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
             );
+        }
+        for (bytes, saw_pdf) in [(&earlier_pdf, true), (&later_pdf, false)] {
+            let reply = db.scan_checked_observed(
+                bytes.as_slice(),
+                || Ok(()),
+                |result| {
+                    assert_eq!(
+                        result.verdict,
+                        Verdict::Found("Eicar-Test-Signature".into())
+                    );
+                    assert_eq!(result.encountered_types.contains(&"CL_TYPE_PDF"), saw_pdf);
+                },
+            )?;
+            if saw_pdf {
+                assert!(matches!(reply, ScanResult::Incomplete));
+            } else {
+                assert!(
+                    matches!(reply, ScanResult::Found(ref hit) if hit.name == "Eicar-Test-Signature")
+                );
+            }
+        }
+        drop(db);
+        // The same signatures and objects require fresh qualification when caching changes.
+        f.config.disable_cache = false;
+        let changed = Generation::load(&f.config)?;
+        for (_, bytes) in &cases {
+            let reply = changed.scan_checked_observed(
+                bytes.as_slice(),
+                || Ok(()),
+                |result| {
+                    assert_eq!(
+                        result.verdict,
+                        Verdict::Found("Eicar-Test-Signature".into())
+                    );
+                },
+            )?;
+            assert!(matches!(reply, ScanResult::Incomplete));
         }
     }
     Ok(())
@@ -361,6 +407,68 @@ fn signed_xml_attachment_and_sibling_order() -> io::Result<()> {
             } else {
                 assert!(matches!(reply, ScanResult::Found(hit) if hit.name == *winner));
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn signed_document_local_rule_selection() -> io::Result<()> {
+    use office_headers::*;
+    use std::io::{Cursor, Read};
+
+    let later = later_daily_from_env()?;
+    let pdf = include_bytes!("../../../../tests/fixtures/pdf/open/ordinary.pdf");
+    let ppt = include_bytes!("../../../../tests/fixtures/legacy-office/inventory.ppt");
+    let xls = include_bytes!("../../../../tests/fixtures/xls/arithmetic.xls");
+    let image = include_bytes!("../../../../tests/fixtures/xls/dots.png");
+    let mut slide = Vec::new();
+    cfb::CompoundFile::open(Cursor::new(ppt))?
+        .open_stream("/PowerPoint Document")?
+        .read_to_end(&mut slide)?;
+    let note = b"Ordinary inventory receipt.";
+    let package = ole_package::package_document(note)?;
+    let members =
+        rule(note, "PackageNote") + &rule(&slide, "Slide") + &rule(image, "Image") + MEMBER_RULES;
+    let rules = envelopes()?
+        + &rule(ppt, "Slides")
+        + &rule(xls, "Workbook")
+        + &rule(&package, "Package")
+        + &rule(pdf, "PdfEnvelope")
+        + &rule(b"Quarterly statement from accounting.", "PdfNote")
+        + &members;
+    // The PDF envelope runs first. Office processes the children before the envelope.
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        for allowlisted in [false, true] {
+            let mut f = verified_fixture_with_daily(daily)?;
+            f.config.disable_cache = true;
+            f.write("inventory.hdb", &rules);
+            let mut ignored = String::from("PdfEnvelope\n");
+            if allowlisted {
+                f.write("inventory.fp", &members);
+            } else {
+                for line in members.lines() {
+                    ignored.push_str(line.rsplit_once(':').unwrap().1);
+                    ignored.push('\n');
+                }
+            }
+            f.write("inventory.ign2", ignored);
+            let envelope = Some("CoverageGate.OfficeHeader.Envelope.UNOFFICIAL");
+            compare_verified_controls(
+                &f,
+                version,
+                "DisableCache yes\n",
+                &[
+                    (pdf, Some("PdfNote.UNOFFICIAL")),
+                    (DOCX, envelope),
+                    (XLSX, envelope),
+                    (PPTX, envelope),
+                    (&package, Some("Package.UNOFFICIAL")),
+                    (xls, Some("Workbook.UNOFFICIAL")),
+                    (ppt, Some("Slides.UNOFFICIAL")),
+                ],
+            )?;
         }
     }
     Ok(())

@@ -149,10 +149,11 @@ impl Inventory {
         if root[66] != 5 {
             return Ok(None);
         }
-        // The reference follows root sibling links and stream child links.
-        // Our walk only covers storage children and ordinary sibling links.
+        // Stock reads 128 FAT entries per sector. Only version 3 uses that layout.
+        // Our walk also excludes root siblings and stream children.
         let mut out = Self {
-            stock_layout: word(root, 68) == Some(NONE)
+            stock_layout: bytes[26..28] == [3, 0]
+                && word(root, 68) == Some(NONE)
                 && word(root, 72) == Some(NONE)
                 && bytes[32..34] == [6, 0]
                 && word(bytes, 56) == Some(4096),

@@ -333,6 +333,8 @@ pub(super) struct FrameToken {
 
 const MAX_PATTERNS: usize = 256;
 const MAX_ACTIVE_FRAMES: usize = 128;
+const _: () = assert!(MAX_PATTERNS <= u8::MAX as usize + 1);
+const _: () = assert!(MAX_ORDER_STEPS <= u16::MAX as usize);
 
 /// Counts call returns and groups identical object receipts. No count proves parser coverage.
 /// Raw type preparation, finishing, and dispatch retain one aggregate stage.
@@ -473,6 +475,8 @@ impl StageEvidence {
             self.receipts.len() - 1
         };
         if self.order_steps < MAX_ORDER_STEPS {
+            // Charge the receipt itself too, including a map with no call steps.
+            self.order_steps += 1;
             let child = self.order.len() as u16;
             self.order.push(OrderedReceipt {
                 pattern_index: index as u8,

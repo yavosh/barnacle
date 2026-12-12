@@ -43,7 +43,14 @@ An incomplete stage, a consumed stop, or an unexplained termination blocks publi
 
 The [ordered document policy](../src/daemon/engine/precedence/documents.rs) applies to archive-only generations in the Debian corpus profile.
 It requires the exact verified archive digests below, disabled caching, a 25 MiB stream limit and otherwise default settings.
+It verifies the effective scanner modules and matcher options on Linux arm64.
 The gate rejects local overlays, extra files, exclusions and different profiles.
+The configured and resolved scratch paths must still identify the same directory.
+Both paths must fit within 159 bytes.
+Stock uses a [1,024-byte OLE file path buffer](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L843-L894).
+The gate reserves 120 bytes for generated directories and 700 for up to 100 storage folders.
+It reserves another 45 bytes for the file name, separator and terminator.
+This bound excludes path truncation. It cannot guarantee successful writes on a failing filesystem.
 Local-only findings retain their existing policy.
 
 The [ledger](../src/objects/coverage.rs) keeps call order separately from grouped receipt counts.
@@ -66,10 +73,15 @@ Stock [discovers objects in physical order](https://github.com/Cisco-Talos/clama
 The pinned bytecode programs use [read-only PDF APIs](../src/bytecode/program/pdf.rs).
 A verified physical stop can therefore precede an unresolved later object.
 A stale classic table still records an incomplete cross-reference check. Only this diagnostic can accompany a proved immediate PDF stop.
+The [table validator](../src/objects/pdf/xref.rs) must independently confirm the trailer, active objects, generations and free list.
+The declared table position must fall within the table header or the first subsection header.
+Each shifted row must still identify its object header or the whitespace immediately before it.
+Missing table pointers, unresolved references and unrelated offsets block the stop proof.
 The proof bounds the input and each decoded stream to 64 KiB.
 It excludes encrypted, packed, image and incremental paths. No cross-reference exception applies to a clean verdict.
 
-The [compound proof](../src/objects/ole.rs) checks admission and exact consumption of each relevant stream.
+The [compound proof](../src/objects/ole.rs) checks admission and exact consumption of each relevant version 3 stream.
+Version 4 remains unqualified. Stock [reads 128 allocation entries](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L452-L469) even with larger sectors.
 The [selector](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/ole2_extract.c#L1269-L1276) enables a temporary pass for Package, Word, PowerPoint or VBA project names.
 A root [Package runs before VBA](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/scanners.c#L2517-L2557).
 A later Package needs a single storage chain and every earlier raw walk must account for its entire subtree.

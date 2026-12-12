@@ -25,7 +25,10 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
     if result.limit_reached
         || result.handler_omission
         || result.skipped_object
-        || !coverage::corpus_profile(generation.qualification_identity.as_ref())
+        || !coverage::document_profile(
+            generation.qualification_identity.as_ref(),
+            &generation.temporary_directory,
+        )
         || generation.early_raw
         || !generation.disable_cache
     {

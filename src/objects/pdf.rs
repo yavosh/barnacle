@@ -935,7 +935,7 @@ pub(super) fn extract(
         && pdf.qualified_physical_ids
         && pdf.undumped_objects.is_some()
         && if pdf.packed_carriers == 0 {
-            xref::verify_classic(data, &pdf.object_ids, sink)?
+            xref::verify_classic(data, &pdf.object_ids, None, sink)?
         } else {
             hooks::verify_cross_reference_layout(data, &pdf.object_ids, hooks.as_ref(), sink)?
         };
@@ -980,9 +980,15 @@ pub(super) fn extract(
                 .map(|obj| obj.id),
         )
     });
-    let passive = (start == 0 && hooks.as_ref().is_none_or(Hooks::continued))
-        .then(|| precedence::passive_count(data, &pdf))
-        .flatten();
+    let passive = if start == 0
+        && hooks.as_ref().is_none_or(Hooks::continued)
+        && let Some((table, count)) = precedence::inventory(data, &pdf)
+        && xref::verify_classic(data, &pdf.object_ids, Some(table), sink)?
+    {
+        Some(count)
+    } else {
+        None
+    };
     let mut verified = passive.is_some();
     let no_dump = if hooks.is_some() && !verified {
         // Stock PDF bytecode can override the native dump policy.

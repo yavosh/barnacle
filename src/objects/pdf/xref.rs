@@ -5,12 +5,22 @@ use std::{collections::HashMap, io};
 
 const TRAILER_LOOKBACK: usize = 2048;
 
+// Only the bounded physical search can supply the actual table for an
+// immediate stop. Strict cross-reference coverage always uses startxref.
 pub(super) fn verify_classic(
     data: &[u8],
     physical: &HashMap<Id, Option<usize>>,
+    observed: Option<usize>,
     sink: &mut dyn ChildSink,
 ) -> io::Result<bool> {
-    let Some(mut rows) = classic_table(data) else {
+    let Some((declared, table_end)) = classic_table(data) else {
+        return Ok(false);
+    };
+    let start = observed.unwrap_or(declared);
+    if !matches!(data.get(start.saturating_sub(1)), Some(b'\r' | b'\n')) {
+        return Ok(false);
+    }
+    let Some(mut rows) = data.get(start..table_end) else {
         return Ok(false);
     };
     let mut budget = TokenBudget::default();
@@ -45,6 +55,14 @@ pub(super) fn verify_classic(
             let size = trailer_size(remaining, physical, &mut budget, sink)?;
             return Ok(size == Some(next_id) && active == physical.len() && free_list(free, sink)?);
         }
+        // A shifted startxref must still name this header or the first
+        // subsection header. Never accept a pointer into the rows or objects.
+        if next_id == 0
+            && let Some(table) = observed
+            && !(table..table_end - rows.len()).contains(&declared)
+        {
+            return Ok(false);
+        }
         let Some(start) = number(first) else {
             return Ok(false);
         };
@@ -66,7 +84,13 @@ pub(super) fn verify_classic(
                 return Ok(false);
             };
             if used {
-                if id == 0 || physical.get(&(id, generation)) != Some(&Some(offset)) {
+                let Some(&Some(actual)) = physical.get(&(id, generation)) else {
+                    return Ok(false);
+                };
+                if id == 0
+                    || offset != actual
+                        && (observed.is_none() || !same_header(data, offset, actual))
+                {
                     return Ok(false);
                 }
                 active += 1;
@@ -78,6 +102,15 @@ pub(super) fn verify_classic(
             }
         }
     }
+}
+
+// The independent inventory has already proved decimal "number generation obj"
+// headers. A stale pointer may land in that header or its leading whitespace.
+fn same_header(data: &[u8], offset: usize, actual: usize) -> bool {
+    if offset < actual {
+        return data[offset..actual].iter().rev().copied().all(white);
+    }
+    memmem::find(&data[actual..], b"obj").is_some_and(|n| offset < actual + n + 3)
 }
 
 fn free_list(mut free: HashMap<usize, usize>, sink: &mut dyn ChildSink) -> io::Result<bool> {
@@ -95,8 +128,8 @@ fn free_list(mut free: HashMap<usize, usize>, sink: &mut dyn ChildSink) -> io::R
 }
 
 // Stock looks for the last EOF and startxref within the final 2048 bytes.
-// This proof also requires an unsigned offset to the actual classic table.
-fn classic_table(data: &[u8]) -> Option<&[u8]> {
+// Preserve the declared offset separately from the end of the actual table.
+fn classic_table(data: &[u8]) -> Option<(usize, usize)> {
     if !data.starts_with(b"%PDF-") {
         return None;
     }
@@ -119,11 +152,7 @@ fn classic_table(data: &[u8]) -> Option<&[u8]> {
     if !arg.first().copied().is_some_and(white) {
         return None;
     }
-    let start = number(arg.trim_ascii())?;
-    if !matches!(data.get(start.checked_sub(1)?), Some(b'\r' | b'\n')) {
-        return None;
-    }
-    data.get(start..tail_start + marker)
+    Some((number(arg.trim_ascii())?, tail_start + marker))
 }
 
 fn line<'a>(

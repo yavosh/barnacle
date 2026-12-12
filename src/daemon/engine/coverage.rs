@@ -550,6 +550,45 @@ pub(super) fn corpus_profile(identity: Option<&QualificationIdentity>) -> bool {
     )
 }
 
+// Stock handler_writefile uses a 1,024-byte buffer. Reserve two cli_genfname
+// components (including fallback names), 100 storage folders, /<md5>_<u32> and NUL.
+// KeepTemporaryFiles is off, so nested maps reuse the scan directory.
+const DOCUMENT_ROOT_LIMIT: usize = 1024 - 2 * 60 - 100 * 7 - (1 + 32 + 1 + 10) - 1;
+
+/// Both pinned generations produced the same effective modules and matcher options.
+pub(super) fn document_profile(identity: Option<&QualificationIdentity>, scratch: &Path) -> bool {
+    let Some(identity) = identity else {
+        return false;
+    };
+    let effective = EffectiveProfile {
+        objects: Options {
+            map_normalized_script: true,
+            ..Options::default()
+        },
+        dconf_imports: true,
+        load_certificates: true,
+        certificates_loaded: true,
+        phishing_loaded: true,
+        file_magic_loaded: true,
+        section_hashes_loaded: true,
+        import_hashes_loaded: false,
+        allowlist_active: true,
+        scan_limit: 100 << 20,
+        early_raw: false,
+        needs_hashes: true,
+        has_hash_rules: true,
+    };
+    corpus_profile(Some(identity))
+        && identity.effective == effective
+        && identity.build.functionality_level == 213
+        && identity.build.candidate_os == "linux"
+        && identity.build.candidate_arch == "aarch64"
+        && scratch.as_os_str().len() <= DOCUMENT_ROOT_LIMIT
+        && identity.scratch.configured_root.as_os_str().len() <= DOCUMENT_ROOT_LIMIT
+        && identity.scratch.resolved_root.as_os_str().len() <= DOCUMENT_ROOT_LIMIT
+        && identity.scratch.matches_current(scratch)
+}
+
 pub(super) fn permits_clean(
     identity: Option<&QualificationIdentity>,
     scratch_root: &Path,

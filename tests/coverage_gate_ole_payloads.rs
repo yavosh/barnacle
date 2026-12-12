@@ -252,6 +252,40 @@ fn ole_root_package_precedes_the_office_pass() -> io::Result<()> {
     Ok(())
 }
 
+fn large_stream_documents() -> io::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let notes = STREAM_NOTE.repeat(12_000);
+    let make = |version| -> io::Result<Vec<u8>> {
+        let mut document =
+            cfb::CompoundFile::create_with_version(version, Cursor::new(Vec::new()))?;
+        document.create_stream("/Notes")?.write_all(&notes)?;
+        Ok(document.into_inner().into_inner())
+    };
+    Ok((make(cfb::Version::V3)?, make(cfb::Version::V4)?, notes))
+}
+
+#[test]
+fn ole_large_stream_qualifies_only_version_three() -> io::Result<()> {
+    let (v3, v4, notes) = large_stream_documents()?;
+    for (label, document, proven) in [("v3", v3, true), ("v4", v4, false)] {
+        let result = scan_document(&document, &Options::default(), |object| {
+            if object.bytes == notes {
+                return Verdict::Found("note".into());
+            }
+            Verdict::Miss
+        })?;
+        assert_eq!(result.verdict, Verdict::Found("note".into()), "{label}");
+        assert_receipts(
+            &result,
+            Stage::OleStream,
+            ReceiptStage::OleStream,
+            &[(StageOutcome::Stopped, 1)],
+            label,
+        );
+        assert_precedence(&result, proven, label);
+    }
+    Ok(())
+}
+
 #[test]
 fn ole_raw_stream_receipts_distinguish_admission_and_inventory_limits() -> io::Result<()> {
     use StageOutcome::{Incomplete, Returned, Stopped, Unrecognized};
@@ -659,6 +693,29 @@ fn expected_reply(name: Option<&str>) -> String {
         Some(SCAN_SIZE) => format!("stream: {SCAN_SIZE} FOUND\0"),
         Some(name) => format!("stream: CoverageGate.OlePayload.{name}.UNOFFICIAL FOUND\0"),
     }
+}
+
+#[test]
+#[ignore = "requires pinned Debian clamd and both verified daily generations"]
+fn verified_archive_ole_large_stream_versions_match_stock() -> io::Result<()> {
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let (v3, v4, notes) = large_stream_documents()?;
+    let rules = rule(&notes, STREAM)? + &rule(&v3, "V3Envelope")? + &rule(&v4, "V4Envelope")?;
+    for (generation, db, version) in verified_generations(root.path())? {
+        fs::write(db.join("ole-versions.hdb"), &rules)?;
+        let replies = paired_scan(root.path(), &db, version, generation, "", &[&v3, &v4])?;
+        assert_eq!(
+            replies,
+            [
+                (expected_reply(Some(STREAM)), INCOMPLETE.to_owned()),
+                (expected_reply(Some("V4Envelope")), INCOMPLETE.to_owned()),
+            ],
+            "{generation}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

@@ -294,10 +294,23 @@ The internal winner matched stock in all 52 paired cases across both generations
 The cases cover six competing document rules, 24 Office header and disabled-parser checks, and four exact-budget checks.
 The header checks include generic ZIP rules alone and with competing whole-file hashes.
 The remaining 18 cases check XML attachments and both orders of ZIP siblings.
+
+A further 28 [local rule comparisons](../src/daemon/engine/tests/document_precedence.rs) checked which rule wins after suppression.
+Each feed used two configurations for PDF, DOCX, XLSX, PPTX, a compound Package, XLS and PPT.
+Ignoring the PDF envelope rule selected the embedded note.
+Ignoring Office child rules or allowlisting those children selected the enclosing document.
+All internal names matched stock. The overlays kept all 28 public replies incomplete.
+
 The [Debian checks](compatibility/test-corpora.md#debian-corpus-parity) separately compare the four previously withheld signatures on each feed.
 They require the exact internal and public name, including two nested OLE proofs for the PowerPoint case.
 Four more controls use the standard EICAR test string in a Package attachment and three Office ZIP packages.
 Each ZIP control visits an ordinary member before the test string.
+Enabling the cache withholds all four findings on each feed.
+Two sibling orders per feed place an ordinary PDF before or after a standard EICAR control.
+Only the earlier PDF blocks publication.
+The [large compound stream comparison](../tests/coverage_gate_ole_payloads.rs) checks two file versions on both feeds.
+Stock selected the child in version 3 and the envelope in version 4.
+Both local overlays remained incomplete. The native precedence check accepts only version 3.
 
 The earlier traversal revision recorded 1,058 observations, 71 exact published findings, and 987 incomplete replies.
 Those totals predate the document precedence gate.

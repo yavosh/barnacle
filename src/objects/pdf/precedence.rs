@@ -4,9 +4,9 @@
 use super::{Filter, Object, Pdf, TOKEN_BLOCK, Tokens, hooks, number, read_name};
 use memchr::memmem;
 
-/// Count proved non-dumps. A later inline Contents object is still pending if
+/// Identify the physical table and count proved non-dumps. A later inline Contents object is still pending if
 /// extraction ever reaches it. No proof covers a miss or finalization.
-pub(super) fn passive_count(data: &[u8], pdf: &Pdf<'_>) -> Option<usize> {
+pub(super) fn inventory(data: &[u8], pdf: &Pdf<'_>) -> Option<(usize, usize)> {
     if data.len() > TOKEN_BLOCK
         || !matches!(
             data.strip_prefix(b"%PDF-1.")?,
@@ -110,7 +110,7 @@ pub(super) fn passive_count(data: &[u8], pdf: &Pdf<'_>) -> Option<usize> {
                 _ => (),
             }
         }
-        if body.contains(&b'#') || body.contains(&b'%') {
+        if body.contains(&b'#') || body.contains(&b'%') || !references_exist(body, pdf) {
             return None;
         }
         passive += usize::from(!inline);
@@ -132,7 +132,25 @@ pub(super) fn passive_count(data: &[u8], pdf: &Pdf<'_>) -> Option<usize> {
     {
         return None;
     }
-    Some(passive)
+    Some((data.len() - tail.len(), passive))
+}
+
+// Include indirect references outside Contents, such as a page's parent.
+fn references_exist(body: &[u8], pdf: &Pdf<'_>) -> bool {
+    let mut tokens = Tokens { data: body, pos: 0 };
+    let mut last = [None, None];
+    while let Some(token) = tokens.next() {
+        if token == b"R" {
+            let [Some(id), Some(generation)] = last else {
+                return false;
+            };
+            if !pdf.object_ids.contains_key(&(id, generation)) {
+                return false;
+            }
+        }
+        last = [last[1], number(token)];
+    }
+    true
 }
 
 fn inline_hex(value: &[u8]) -> bool {

@@ -92,7 +92,26 @@ fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
     let mut stale = flate_page(ORDINARY_PAGE_CONTENT)?;
     let table = stale.windows(7).position(|w| w == b"xref\n0 ").unwrap();
     // A stale row does not change stock's sequential physical object discovery.
-    stale[table + b"xref\n0 6\n0000000000 65535 f \n".len() + 9] = b'9';
+    let first = table + b"xref\n0 6\n0000000000 65535 f \n".len();
+    stale[first + 9] = b'9';
+    let marker = stale.windows(9).position(|w| w == b"startxref").unwrap();
+    let mut shifted = stale[..marker].to_vec();
+    shifted.extend_from_slice(format!("startxref\n{}\n%%EOF\n", table + 6).as_bytes());
+    let mut outside = stale[..marker].to_vec();
+    outside.extend_from_slice(format!("startxref\n{first}\n%%EOF\n").as_bytes());
+    let mut leading = shifted.clone();
+    leading[first + 9] = b'4';
+    let mut missing = stale[..marker].to_vec();
+    missing.extend_from_slice(b"%%EOF\n");
+    let mut broken_free = shifted.clone();
+    broken_free[table + b"xref\n0 6\n".len() + 9] = b'1';
+    let mut dangling = shifted.clone();
+    let root = dangling.windows(6).position(|w| w == b"/Root ").unwrap();
+    dangling[root + 6] = b'9';
+    let mut wrong_generation = shifted.clone();
+    wrong_generation[first + 15] = b'1';
+    let mut unrelated = shifted.clone();
+    unrelated[first + 8] = b'8';
     let split = split_xref_page()?;
     let replaced = revised_page(true)?;
     let updated = revised_page(false)?;
@@ -106,12 +125,23 @@ fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
     let earlier = document(&[b"<< /Contents <FEFF> >>", direct])?;
     let later = document(&[direct, b"<< /Contents <FEFF> >>"])?;
     let open = include_bytes!("fixtures/pdf/open/ordinary.pdf");
+    let orphan = document(&[b"<< /Parent 9 0 R >>", direct])?;
+    let page = ORDINARY_PAGE_CONTENT;
     for (profile, file, target, proved, xref) in [
         ("direct length", &plain[..], &note[..], true, true),
         ("indirect length", &length, note, true, true),
         ("earlier inline contents", &earlier, note, false, true),
         ("later inline contents", &later, note, true, true),
-        ("stale xref", &stale, ORDINARY_PAGE_CONTENT, true, false),
+        ("missing parent", &orphan, note, false, true),
+        ("stale xref", &stale, page, true, false),
+        ("shifted table and row", &shifted, page, true, false),
+        ("leading whitespace", &leading, page, true, false),
+        ("missing startxref", &missing, page, false, false),
+        ("startxref points to row", &outside, page, false, false),
+        ("invalid free list", &broken_free, page, false, false),
+        ("missing root", &dangling, page, false, false),
+        ("wrong generation", &wrong_generation, page, false, false),
+        ("unrelated offset", &unrelated, page, false, false),
         ("split xref", &split, ORDINARY_PAGE_TEXT, true, true),
         (
             "repeated ID",
