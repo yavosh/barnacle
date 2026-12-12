@@ -1,5 +1,9 @@
 use super::*;
 
+fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
+    super::pdf(steps, terminal, |_| false)
+}
+
 fn requires_each_step(steps: &[ReceiptStep], accept: impl Fn(&[ReceiptStep]) -> bool) {
     assert!(accept(steps));
     for index in 0..steps.len() {
@@ -34,7 +38,7 @@ fn pdf_requires_the_native_proof_and_each_applicable_hook() {
         Call(PdfPrecedence, Stopped),
         Call(AfterRawDispatch, Stopped),
     ];
-    let pdf = |calls: &[ReceiptStep]| super::pdf(calls, Stopped);
+    let pdf = |calls: &[ReceiptStep]| super::pdf(calls, Stopped, |_| false);
     assert!(!pdf(&steps));
     let mut stale = steps.to_vec();
     stale.insert(9, Call(PdfPhysicalOrder, Returned));
@@ -281,6 +285,7 @@ fn returned_pdf_requires_verified_traversal_text_and_end_decision() {
 
 #[test]
 fn classic_pdf_images_require_matching_visits_and_end_hook() {
+    let pdf = |steps: &[ReceiptStep], terminal| super::pdf(steps, terminal, |id| id == 0);
     let calls = [
         Call(BeforeRawDispatch, Returned),
         Call(RawTypePrepare, Returned),
@@ -301,6 +306,18 @@ fn classic_pdf_images_require_matching_visits_and_end_hook() {
         Call(AfterRawDispatch, Returned),
     ];
     requires_each_step(&calls, |steps| pdf(steps, Returned));
+    let mut pair = calls.to_vec();
+    pair.splice(
+        14..14,
+        [
+            Child(1),
+            Call(PdfStream, Returned),
+            Call(PdfHookPostDump, Returned),
+            Call(PdfPhysicalObject, Returned),
+        ],
+    );
+    assert!(pdf(&pair, Returned));
+    assert!(!super::pdf(&pair, Returned, |id| id == 1));
     let mut skipped_end = calls;
     skipped_end[14] = Call(PdfHookEnd, Unrecognized);
     assert!(!pdf(&skipped_end, Returned));
@@ -323,6 +340,7 @@ fn classic_pdf_images_require_matching_visits_and_end_hook() {
         Call(AfterRawDispatch, Stopped),
     ]);
     assert!(pdf(&stop, Stopped));
+    assert!(!super::pdf(&stop, Stopped, |_| false));
     stop[9] = Call(PdfImage, Unrecognized);
     assert!(!pdf(&stop, Stopped));
     stop[9] = Call(PdfImage, Incomplete);

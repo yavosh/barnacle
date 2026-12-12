@@ -88,6 +88,8 @@ For images, the gate requires an unencrypted classic PDF with an exact table and
 Each image needs a direct length, positive dimensions and an eight-bit RGB or grayscale color space.
 The declared raster must fit in 64 KiB. The gate rejects images used as page contents.
 It checks the stored raster size. It does not validate decoded pixels.
+The signed controls use the resource name `/Tile`. An unknown name such as `/Logo` leaves hook flags unresolved.
+The gate then withholds the finding. For DCT images, each stream child must have the JPEG classification.
 [Stock selects image objects](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L1484-L1494) before decoding streams.
 Stored and Flate images produce an exclusion. A single direct `DCT` or `DCTDecode` filter requires a JPEG child visit.
 [Stock counts matching filter names](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L2469-L2482).

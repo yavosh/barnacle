@@ -71,20 +71,19 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                 let [Call(Classification, Returned), calls @ ..] = steps else {
                     return false;
                 };
+                let classified = |id: u16| {
+                    let frame = order[..index].get(usize::from(id))?;
+                    let child = &patterns[usize::from(frame.pattern_index)].pattern;
+                    (child.kind == ReceiptKind::Classified).then_some(child.initial_type)
+                };
+                let is_jpeg = |id| classified(id) == Some("CL_TYPE_JPEG");
                 match kind {
                     "CL_TYPE_MSOLE2" => {
                         if terminal == Stopped && stopping_child.is_none() {
                             return false;
                         }
-                        let classified = |id: u16| {
-                            let frame = order[..index].get(usize::from(id))?;
-                            let child = &patterns[usize::from(frame.pattern_index)].pattern;
-                            (child.kind == ReceiptKind::Classified).then_some(child.initial_type)
-                        };
                         if let Some(report) = workbook_report.take() {
-                            drawing(calls, terminal, report, |id| {
-                                classified(id) == Some("CL_TYPE_JPEG")
-                            })
+                            drawing(calls, terminal, report, is_jpeg)
                         } else {
                             let raw_walk = calls.contains(&Call(OleTemporaryPass, Returned))
                                 || calls.contains(&Call(OleTemporaryPass, Stopped))
@@ -101,7 +100,8 @@ pub(super) fn permits(generation: &Generation, result: &TraversalResult) -> bool
                         }
                     }
                     "CL_TYPE_PDF" => {
-                        (terminal == Returned || stopping_child.is_some()) && pdf(calls, terminal)
+                        (terminal == Returned || stopping_child.is_some())
+                            && pdf(calls, terminal, is_jpeg)
                     }
                     "CL_TYPE_OOXML_WORD" | "CL_TYPE_OOXML_XL" | "CL_TYPE_OOXML_PPT"
                     | "CL_TYPE_ZIP" => zip(
@@ -699,7 +699,7 @@ fn ole(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
     }
 }
 
-fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
+fn pdf(steps: &[ReceiptStep], terminal: StageOutcome, is_jpeg: impl Fn(u16) -> bool) -> bool {
     if !ordered_children(steps) {
         return false;
     }
@@ -798,9 +798,12 @@ fn pdf(steps: &[ReceiptStep], terminal: StageOutcome) -> bool {
         } else {
             false
         };
-        let [Child(_), Call(PdfStream, outcome), rest @ ..] = objects else {
+        let [Child(id), Call(PdfStream, outcome), rest @ ..] = objects else {
             return false;
         };
+        if image && !is_jpeg(*id) {
+            return false;
+        }
         let stopped = |tail: &[ReceiptStep]| {
             terminal == Stopped && matches!(tail, [Call(PdfPhysicalObject, Stopped)])
         };

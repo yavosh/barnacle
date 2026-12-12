@@ -555,18 +555,44 @@ fn stale_page_offsets_require_independent_physical_order() -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn unrelated_offset_requires_known_flags_even_when_the_hook_continues() -> io::Result<()> {
-    use barnacle::objects::{Stage, StageOutcome::*, StageScope, Verdict};
+fn continuing_hook_until_end() -> String {
     // The stream stops before END, so this hook never queries the flag word.
-    let hook = scalar::pdf_hook(scalar::PdfProbe {
+    scalar::pdf_hook(scalar::PdfProbe {
         phase: barnacle::bytecode::PdfPhase::End as u64,
         flags: 0,
         first_offset: None,
         first_size: 0,
         first_byte: b'%',
         stop_pdf: true,
-    });
+    })
+}
+
+#[test]
+fn pdf_image_requires_known_resource_name_with_continuing_hook() -> io::Result<()> {
+    use barnacle::objects::{Stage, StageOutcome::*, StageScope, Verdict};
+    let image = image_and_attachment(Some("DCTDecode"), true, ORDINARY_PAGE_TEXT)?;
+    let mut renamed = image.clone();
+    let at = renamed.windows(5).position(|w| w == b"/Tile").unwrap();
+    renamed[at..at + 5].copy_from_slice(b"/Logo");
+    for (file, proved) in [(&image, 1), (&renamed, 0)] {
+        let (result, visits) = scan_pdf(file, Some(BLUE), Some(continuing_hook_until_end()), 0)?;
+        assert_eq!(visits, [BLUE]);
+        assert_eq!(result.verdict, Verdict::Found("Local".into()));
+        let scope = StageScope::Object("CL_TYPE_PDF");
+        let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
+        assert_eq!(count(Stage::PdfCrossReference, Returned), 1);
+        assert_eq!(count(Stage::PdfHookParsed, Returned), 1);
+        assert_eq!(count(Stage::PdfStream, Stopped), 1);
+        assert_eq!(count(Stage::PdfImage, Returned), proved);
+        assert_eq!(count(Stage::PdfPrecedence, Stopped), proved);
+    }
+    Ok(())
+}
+
+#[test]
+fn unrelated_offset_requires_known_flags_even_when_the_hook_continues() -> io::Result<()> {
+    use barnacle::objects::{Stage, StageOutcome::*, StageScope, Verdict};
+    let hook = continuing_hook_until_end();
     let mut page = flate_page(ORDINARY_PAGE_CONTENT)?;
     let row = page.windows(10).position(|w| w == b"0000000015").unwrap();
     page[row..row + 10].fill(b'0');
