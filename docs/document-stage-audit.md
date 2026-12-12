@@ -391,6 +391,7 @@ The ledger also observes these native document calls.
 | `PdfCrossReference` | The classic table or bounded stream layout reconciles with the discovered physical object IDs and positions. Unverified layouts record `Incomplete`. |
 | `PdfSecurity` | The document security handler returns an access outcome. |
 | `PdfStream` | The recovered stream enters child scanning, produces a stop, is too short to scan, or is denied admission. |
+| `PdfEncryptedDirectory` | The AES layout check records `Returned` when the physical objects, decoded carrier and cross-reference rows agree. A failed check records `Incomplete`. |
 | `PdfPackedDirectory` | An inspected carrier needs the declared member count, nonempty bodies, and a consumed numeric index. Its IDs must be distinct from all discovered physical objects and previously inspected packed members. A verified spaced carrier records `Unrecognized`. Other uninspected carriers record `Incomplete` on normal return. |
 | `PdfPackedMembers` | The deferred member pass records its outcome or the verified exclusion for a spaced carrier. A denied member or page-text view records `Incomplete`, even if the pass can continue. |
 | `PdfPhysicalObject` | Each accounted physical object records its dump or exclusion outcome on the enclosing PDF. A denied selected view, unresolved exclusion, or inventory discrepancy records `Incomplete`. |
@@ -407,11 +408,12 @@ The ledger also observes these native document calls.
 | `OlePrecedence` | A verified stream or attachment stop, or a full pass over eligible ordinary root streams. |
 | `OleInventory` | The compound directory walk finishes, or records incomplete for a failed or partial inventory. |
 | `OleVbaEligibility` | The compound records an exclusion only after the supported inventory shows no stream name that enables stock VBA dispatch. A verified selector records `Returned`. An uncertain inventory records `Incomplete`. |
-| `OleVbaProject` | A sole, verified plain-text project records `Unrecognized`. A short header, binary data or an unresolved VBA directory records `Incomplete`. |
+| `OleVbaProject` | A sole, verified plain-text project records `Unrecognized`. A short header, binary data or a companion stream records `Incomplete`. |
+| `OleVbaDirectory` | For a Word and `dir` pair, verified rejection before report creation records `Unrecognized`. An unresolved directory check records `Incomplete`. |
 | `OleWorkbookSurvey` | Each inspected Book or Workbook stream records whether its BIFF survey reached the exact declared stream boundary. This covers headers, sheet-type prefixes and the complete record bodies. The HWP path records incomplete coverage for workbook candidates it skips. |
 | `OleWorkbookReport` | The bounded BIFF report reaches its generic matcher. Only a returned report can precede a qualified image. |
 | `OleWorkbookImage` | Each matching inline image must enter one child scan. A missing admission or a limit invalidates the proof. |
-| `OleOfficeKind` | Stream classification returns or excludes a sole plain-text project. |
+| `OleOfficeKind` | Stream classification records `Returned` or `Incomplete`. A verified project or directory exclusion records `Unrecognized`. |
 | `OleStream`, `OleNativePayload` | The parent records whether all declared bytes reached an admitted child. A short Package copy records `Incomplete` even if an earlier retained block matches. |
 | `OleMso` | The parent records MSO decoding and child admission. Complete evidence requires decoder completion, exact compressed input consumption, and agreement with the declared output length. |
 | `OleTemporaryPass`, `OleWorkbookPass`, `OlePowerPoint` | Applicable Office-specific pass calls return. |

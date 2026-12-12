@@ -264,15 +264,19 @@ fn packed_aes_rejects_mismatched_directory_and_physical_rows() -> io::Result<()>
     use barnacle::objects::{
         Stage,
         StageOutcome::{Incomplete, Returned, Stopped},
-        StageScope,
+        StageScope, Verdict,
     };
-    use packed_aes::R6;
+    use packed_aes::{CARRIER, PAGE, R6};
     use std::io::Write;
     let scope = StageScope::Object("CL_TYPE_PDF");
     let xref = memchr::memmem::find(R6, b"<< /Type /XRef /Length ").unwrap();
     let length = xref + b"<< /Type /XRef /Length ".len();
-    let stream = physical_stream(R6, b"\n10 0 obj\n");
-    let start = memchr::memmem::find(R6, stream).unwrap();
+    let stream = physical_stream(R6, b"\n10 0 obj\n")
+        .strip_suffix(b"\n")
+        .unwrap();
+    let start = xref + memchr::memmem::find(&R6[xref..], stream).unwrap();
+    let declared = stream.len().to_string();
+    let header = R6[length..start].strip_prefix(declared.as_bytes()).unwrap();
     // Predictor 12 stores differences. Adjust the following row so only the
     // selected packed member index or physical offset disagrees.
     for (id, column) in [(3, 4), (7, 3)] {
@@ -286,11 +290,17 @@ fn packed_aes_rejects_mismatched_directory_and_physical_rows() -> io::Result<()>
         let encoded = encoder.finish()?;
         let mut file = R6[..length].to_vec();
         write!(file, "{}", encoded.len())?;
-        file.extend_from_slice(&R6[length + 2..start]);
+        file.extend_from_slice(header);
         file.extend_from_slice(&encoded);
-        file.extend_from_slice(&R6[start + stream.len() - 1..]);
-        for target in [NOTE, b"absent"] {
-            let (result, _) = aes_scan(&file, target, 8, 65536, true)?;
+        file.extend_from_slice(&R6[start + stream.len()..]);
+        let maps = [CARRIER, NOTE, PAGE, rows.as_slice()];
+        for (target, expected, verdict) in [
+            (NOTE, &maps[..2], Verdict::Found("AES.Control".into())),
+            (b"absent", &maps[..], Verdict::Miss),
+        ] {
+            let (result, visited) = aes_scan(&file, target, 8, 65536, true)?;
+            assert_eq!(visited, expected, "row {id}");
+            assert_eq!(result.verdict, verdict, "row {id}");
             let count = |stage, outcome| result.stage_evidence.count(scope, stage, outcome);
             assert_eq!(count(Stage::PdfSecurity, Returned), 1);
             assert_eq!(count(Stage::PdfEncryptedDirectory, Incomplete), 1);
