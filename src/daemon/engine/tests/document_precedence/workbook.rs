@@ -1,23 +1,31 @@
 //! Compare the mapped BIFF report with stock before admitting any later picture.
 use super::*;
 
-const SHEETS: [usize; 7] = [1, 26, 27, 32, 53, 54, 64];
+const SHEETS: [(usize, &str); 7] = [
+    (1, "ReportPreamble.UNOFFICIAL"),
+    (26, "ReportPreamble.UNOFFICIAL"),
+    (27, "Report27.UNOFFICIAL"),
+    (32, "Report32.UNOFFICIAL"),
+    (53, "Report53.UNOFFICIAL"),
+    (54, "Report54.UNOFFICIAL"),
+    (64, "Report64.UNOFFICIAL"),
+];
 
 // The 117-byte preamble is shared by the one-sheet and 26-sheet controls.
 // The remaining hashes cover the preamble plus one or two flushed blocks.
 const REPORTS: &str = "\
-86a18c17ac9114d9239fff7d0a18d1f4:117:Report
-0ec2536367a92cc33e236643eab33cfb:4213:Report
-09e99dd626f8b1784571a912411dd4b2:4213:Report
-906b94f574d55ab11198893e470aa62b:4213:Report
-b7c983b80eb19602104c7abbe8545592:8309:Report
-ddf782bbf139323f176ca9850cc1d0e1:8309:Report
+86a18c17ac9114d9239fff7d0a18d1f4:117:ReportPreamble
+0ec2536367a92cc33e236643eab33cfb:4213:Report27
+09e99dd626f8b1784571a912411dd4b2:4213:Report32
+906b94f574d55ab11198893e470aa62b:4213:Report53
+b7c983b80eb19602104c7abbe8545592:8309:Report54
+ddf782bbf139323f176ca9850cc1d0e1:8309:Report64
 ";
 
 fn documents() -> io::Result<Vec<Vec<u8>>> {
     SHEETS
         .into_iter()
-        .map(|count| {
+        .map(|(count, _)| {
             let workbook = ole_package::picture_sheets(BLUE, count);
             ole_package::compound(&[("/Workbook", &workbook)])
         })
@@ -40,12 +48,12 @@ fn signed_workbook_report_order() -> io::Result<()> {
         let mut f = verified_fixture_with_daily(daily)?;
         f.config.disable_cache = true;
         f.config.stream_max_length = 25 << 20;
-        let signed = Generation::load(&f.config)?;
+        let mut signed = Generation::load(&f.config)?;
         assert_eq!(signed.version(), version);
         for (rules, target, winner) in [
-            (&reports, None, "Report.UNOFFICIAL"),
-            (&reports, Some(0), "Body.UNOFFICIAL"),
-            (&pictures, Some(7), "Picture.UNOFFICIAL"),
+            (&reports, None, None),
+            (&reports, Some(0), Some("Body.UNOFFICIAL")),
+            (&pictures, Some(7), Some("Picture.UNOFFICIAL")),
         ] {
             let mut local = verified_fixture_with_daily(daily)?;
             local.config.disable_cache = true;
@@ -60,7 +68,8 @@ fn signed_workbook_report_order() -> io::Result<()> {
                     "DisableCache yes\nStreamMaxLength 25M\n",
                     version,
                 )?;
-                for (sheets, doc) in SHEETS.into_iter().zip(&docs) {
+                for ((sheets, report), doc) in SHEETS.into_iter().zip(&docs) {
+                    let winner = winner.unwrap_or(report);
                     assert_eq!(
                         stock::unix_request(&socket, &stock::stream_frame(doc)?)?,
                         format!("stream: {winner} FOUND\0"),
@@ -70,7 +79,8 @@ fn signed_workbook_report_order() -> io::Result<()> {
             }
             let overlay = Generation::load(&local.config)?;
             assert_eq!(overlay.version(), version);
-            for (sheets, doc) in SHEETS.into_iter().zip(&docs) {
+            for ((sheets, report), doc) in SHEETS.into_iter().zip(&docs) {
+                let winner = winner.unwrap_or(report);
                 let mut observed = false;
                 let reply = overlay.scan_checked_observed(
                     doc.as_slice(),
@@ -98,6 +108,12 @@ fn signed_workbook_report_order() -> io::Result<()> {
                             precedence::permits_finding(&signed, r),
                             "{version} {sheets} sheets {winner}"
                         );
+                        for size in [None, Some(8192)] {
+                            let original = coverage::replace_report_block_size(&mut signed, size);
+                            let permitted = precedence::permits_finding(&signed, r);
+                            coverage::replace_report_block_size(&mut signed, original);
+                            assert!(!permitted, "{version} {sheets} sheets {winner} {size:?}");
+                        }
                     },
                 )?;
                 assert!(observed);
@@ -138,7 +154,7 @@ fn signed_workbook_report_returns() -> io::Result<()> {
         }
         let db = Generation::load(&f.config)?;
         assert_eq!(db.version(), version);
-        for (sheets, bytes) in SHEETS.into_iter().zip(&cases) {
+        for ((sheets, _), bytes) in SHEETS.into_iter().zip(&cases) {
             let mut observed = false;
             let reply = db.scan_checked_observed(
                 bytes.as_slice(),

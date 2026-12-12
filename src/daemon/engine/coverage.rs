@@ -572,6 +572,15 @@ pub(super) fn workbook_report_profile(identity: Option<&QualificationIdentity>) 
     identity.is_some_and(|id| id.report_block_size == Some(4096))
 }
 
+#[cfg(test)]
+pub(super) fn replace_report_block_size(
+    generation: &mut super::Generation,
+    size: Option<u64>,
+) -> Option<u64> {
+    let identity = generation.qualification_identity.as_mut().unwrap();
+    std::mem::replace(&mut identity.report_block_size, size)
+}
+
 /// Both pinned generations produced the same effective modules and matcher options.
 pub(super) fn document_profile(identity: Option<&QualificationIdentity>, scratch: &Path) -> bool {
     let Some(identity) = identity else {
