@@ -152,6 +152,13 @@ fn pdf_stream_stop_requires_independent_physical_evidence() -> io::Result<()> {
             true,
             true,
         ),
+        (
+            "encrypted R4 attachment",
+            include_bytes!("fixtures/pdf/open/r4.pdf"),
+            b"Quarterly statement from accounting.",
+            true,
+            true,
+        ),
         ("indirect length", &length, note, true, true),
         ("earlier inline contents", &earlier, note, false, true),
         ("later inline contents", &later, note, true, true),
@@ -305,6 +312,13 @@ fn returned_pdf_requires_exact_table_start_and_completed_children() -> io::Resul
         (
             "encrypted R6",
             include_bytes!("fixtures/pdf/open/r6.pdf"),
+            false,
+            0,
+            true,
+        ),
+        (
+            "encrypted two attachments",
+            include_bytes!("fixtures/pdf/open/two.pdf"),
             false,
             0,
             true,

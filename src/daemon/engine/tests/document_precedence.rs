@@ -3,6 +3,9 @@ use super::*;
 #[path = "../../../../tests/common/office_headers.rs"]
 mod office_headers;
 
+#[path = "../../../../tests/common/pdf_streams.rs"]
+mod pdf_streams;
+
 const EICAR: &[u8] = br"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 
 const PACKED: &[u8] = include_bytes!("../../../../tests/fixtures/pdf/qpdf-object-stream.pdf");
@@ -730,5 +733,62 @@ fn signed_document_siblings() -> io::Result<()> {
         }
         assert!(differences.is_empty(), "{version}: {differences:?}");
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires both verified daily generations"]
+fn signed_pdf_stream_overlay_precedence() -> io::Result<()> {
+    let later = later_daily_from_env()?;
+    let overlays = [pdf_streams::packed_pages()?, pdf_streams::revisions()?];
+    let mut scans = 0;
+    for (daily, version) in [(None, PINNED_VERSION), (Some(&later), LATER_VERSION)] {
+        for overlay in &overlays {
+            for profile in &overlay.profiles {
+                let mut f = verified_fixture_with_daily(daily)?;
+                f.config.disable_cache = true;
+                f.config.bytecode = overlay.bytecode;
+                f.config.bytecode_mode = crate::daemon::config::BytecodeMode::ForceInterpreter;
+                f.config.objects.scan_html = false;
+                if let Some(max) = profile.max_files {
+                    f.config.objects.max_files = max;
+                    f.config.objects.alert_exceeds_max = true;
+                }
+                f.write(overlay.database, &profile.rules);
+                let db = Generation::load(&f.config)?;
+                assert_eq!(db.version(), version);
+                assert!(db.has_archive);
+                for (label, file, winner) in &profile.cases {
+                    let context = format!("{version} {} {label}", profile.label);
+                    let limit = *winner == Some(pdf_streams::FILE_LIMIT);
+                    // In the deferred-page profiles, an unresolved END hook
+                    // prevents finalizing either a miss or a file-count alert.
+                    let pending = overlay.bytecode && (winner.is_none() || limit);
+                    let expected = if pending {
+                        Verdict::Incomplete
+                    } else {
+                        winner.map_or(Verdict::Miss, |name| Verdict::Found(name.into()))
+                    };
+                    let reply = db.scan_checked_observed(
+                        file.as_slice(),
+                        || Ok(()),
+                        |result| {
+                            scans += 1;
+                            assert_eq!(result.verdict, expected, "{context}");
+                            assert_eq!(result.limit_reached, limit, "{context}");
+                            assert_eq!(result.deferred_finding, limit && !pending, "{context}");
+                            assert_eq!(
+                                result.finished,
+                                !pending && (limit || winner.is_none()),
+                                "{context}"
+                            );
+                        },
+                    )?;
+                    assert!(matches!(reply, ScanResult::Incomplete), "{context}");
+                }
+            }
+        }
+    }
+    assert_eq!(scans, 28);
     Ok(())
 }

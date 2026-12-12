@@ -1,7 +1,7 @@
 //! Physical traversal evidence for ClamAV 1.4.3's pdf_find_and_extract_objs.
 //! Stock finds objects by raw markers, sets indirect flags, then extracts in
 //! discovery order. Only an immediate stop can tolerate a shifted table start.
-use super::{Filter, Object, Pdf, TOKEN_BLOCK, Tokens, hooks, number, read_name};
+use super::{Filter, Object, Pdf, TOKEN_BLOCK, Tokens, hooks, number, read_name, xref};
 use memchr::memmem;
 
 /// Identify the physical table and count proved non-dumps. An inline Contents
@@ -136,7 +136,9 @@ pub(super) fn inventory(data: &[u8], pdf: &Pdf<'_>) -> Option<(usize, usize)> {
             != contents
         || pdf.undumped_objects? != passive + pending
         || !tail.starts_with(b"xref")
-        || pdf.security.is_some() && memmem::find(tail, b"/Encrypt ").is_none()
+        || pdf.security.as_ref().is_some_and(|handler| {
+            !xref::visible_security(data, data.len() - tail.len(), handler.dictionary_id)
+        })
         || memmem::find(tail, b"obj").is_some()
         || memmem::find(tail, b"/Prev").is_some()
         || memmem::find(tail, b"/XRefStm").is_some()

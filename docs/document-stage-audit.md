@@ -83,6 +83,8 @@ Image and incremental paths remain unqualified. No cross-reference exception app
 
 The [standard security handler](../src/objects/pdf/security.rs) supplies access evidence for openable, classic AES PDFs.
 The gate requires a direct Standard dictionary, an exact cross-reference table and one complete Flate stream per dump.
+[Stock reads trailer metadata from the last 2,048 bytes](https://github.com/Cisco-Talos/clamav/blob/clamav-1.4.3/libclamav/pdf.c#L3768-L3817).
+The file ID and encryption reference must both be unambiguous in that window.
 Both the AES padding and the compressed input length must agree with the decoded output.
 The filter must precede any supported nested attachment metadata.
 A successful return also requires the encrypted document's end hook.
@@ -399,7 +401,11 @@ The local controls cover stored and decoded carriers, mixed directory outcomes, 
 The [paired controls](../tests/object_pdf_streams.rs) compare ordinary packed pages and an earlier cross-reference finding on both pinned feeds.
 Stock reported eight signature matches, two file-count alerts and four clean replies.
 Barnacle returned incomplete in all 14 cases because these tests add local rules.
-Separate local-only checks verify the deferred page, competing physical stream and exact file count on both engines.
+The [internal checks](../src/daemon/engine/tests/document_precedence.rs) use the [same profiles](../tests/common/pdf_streams.rs) as the daemon comparisons.
+They check the deferred page, competing physical stream, exact file count and file limit on both feeds.
+All eight internal signature names matched stock.
+The other six scans remained incomplete internally because the final hook was unresolved.
+Both file-count cases recorded a limit without finalizing an alert.
 
 ```sh
 cargo test --locked --test object_pdf_streams packed_receipts_account_for_directories_and_deferred_members
@@ -414,12 +420,14 @@ Valid incremental controls repeat an identity across carriers and across physica
 They cover a physical font omitted from dumping, competing findings, and the packed carrier's file-count limit.
 Stock reported ten signature matches, two file-count alerts and two clean replies.
 Barnacle returned incomplete in all 14 cases under the mixed database profile.
-Local-only checks verify the original and revised carrier winners, earlier page text and exact file count.
+The same profiles check the internal winner for each carrier, earlier page text and the exact file count.
+With bytecode disabled, the internal matches, misses and deferred file-count alerts agreed with stock in all 14 cases.
 
 ```sh
 cargo test --locked --test object_pdf_streams packed_receipts_account_for_identity_across_revisions
 cargo test --release --locked --test object_pdf_streams \
   signed_pdf_revisions_keep_stock_precedence -- --ignored --nocapture
+cargo test --release --locked --bin barnacle signed_pdf_stream_overlay_precedence -- --ignored --nocapture
 ```
 
 Stock checks the trailer's cross-reference target before running the pre hook.
